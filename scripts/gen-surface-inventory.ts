@@ -92,9 +92,9 @@ function readJson(rel: RepoRelPath): unknown {
   try {
     return JSON.parse(readText(rel));
   } catch (err) {
-    console.error(`${rel}: failed to read or parse — ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
-    throw new Error('unreachable: process.exit returned');
+    throw new Error(
+      `${rel}: failed to read or parse — ${err instanceof Error ? err.message : err}`
+    );
   }
 }
 
@@ -173,7 +173,6 @@ function lockedSkillRow(name: LockedSkillName, value: unknown): LockedSkillInput
     sourceType: textField(row, lockField('sourceType')),
     skillPath,
     computedHash: textField(row, lockField('computedHash')),
-    present: skillPath !== '' && existsRepo(repoRel(skillPath)),
   };
 }
 

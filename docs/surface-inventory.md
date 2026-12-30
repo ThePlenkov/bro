@@ -4,90 +4,90 @@
 
 Machine source: `contract/surface-inventory.json`. Inputs: `contract/cli.json`, `skills/`, `skills-lock.json`, plugin manifests, conventional agent-command files, and hook manifests.
 
-Counts: 78 CLI entries, 2 declared facades, 10 groups, 64 skills, 4 agent-host command contributions, 35 hook activation edges.
+Counts: 78 CLI entries, 2 declared argv-shape facades, 10 groups, 30 facade→implementation edges, 64 skills, 4 agent-host command contributions, 35 hook activation edges.
 
 ## 1. Commands and subcommands
 
-| entry | group | hidden | aliasOf | facade | skill | declared subcommands | summary |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `react` | `review` | — | — | — | `act` | — | React to a PR or review finding: &lt;target&gt; &lt;+1\|-1\|emoji&gt; |
-| `debt` | `review` | — | — | — | `debt` | `status`, `next`, `stats`, `trend`, `import` | Review-debt pipeline: collect\|status\|stats\|trend\|prs\|list\|mark\|set\|sync\|next\|watch\|import |
-| `act` | `review` | — | — | — | `act` | `status`, `annotations`, `dismiss` | Open-PR loop: status\|annotations\|wait\|rearm\|threads\|resolve\|defer\|reply\|merge\|dismiss |
-| `merge` | `review` | — | — | — | `act` | — | Full merge cycle as one verb: ready → gate → automerge → retro [--bead\|--no-retro] |
-| `ship` | `pipeline` | — | — | — | `ship` | `status` | Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle |
-| `test` | `flow` | — | — | — | — | — | Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb) |
-| `convoy` | `flow` | — | — | — | `convoy` | `next` | Convoy execution over beads molecules: status\|next\|done\|pour\|list\|run |
-| `next` | `flow` | — | — | — | `next` | — | Claim + emit the top ready bead — the autonomous backlog loop |
-| `loop` | `flow` | — | — | — | `loop` | — | Autonomous backlog runner — claim → agent → gate → close → repeat |
-| `watchdog` | `flow` | — | — | — | `watchdog` | — | Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json] |
-| `pipeline` | `pipeline` | — | — | — | — | `run`, `accept`, `answer`, `delegate`, `wake` | Pipeline surface — run\|accept\|answer\|delegate\|wake: queue→run starter, verdict store, judge delegation, settled-run waker |
-| `fleet` | `fleet` | — | — | — | — | `can-spawn`, `hosts`, `leases`, `walls` | Fleet view — mols × steps × agents × worktrees × PRs; walls [--json \| clear &lt;account&gt; \| --all]; leases [--json \| release &lt;key&gt;]; hosts [--json] |
-| `archive` | `fleet` | — | — | — | — | `status`, `run`, `prune` | Git-linked session archival: status\|run\|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive |
-| `sessions` | `fleet` | — | — | — | — | `resume` | Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json] |
-| `mode` | `fleet` | — | — | — | `mode` | `get`, `list`, `clear`, `render` | Per-session behaviour mode — observe \| plan \| code \| review \| orchestrate; get, set, list, clear, render snapshots [--json] |
-| `claim` | `fleet` | — | — | — | — | `release`, `list` | Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json] |
-| `delegate` | `fleet` | — | — | — | `delegate` | — | Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach) |
-| `agents` | `fleet` | — | — | — | `agents` | `status` | Agent supervisor — status\|up\|down over the orchestrator connectors |
-| `status` | `fleet` | — | — | — | `status` | — | The compact live board — beads + fleet + drill + git [--json\|--deep] |
-| `notify` | `comms` | — | — | — | `notify` | — | Drop an event into the session mailbox — drained into context by the next postTool probe |
-| `msg` | `comms` | — | — | — | `msg` | — | Message a fleet session — ledger-resolved &lt;host&gt;:&lt;sid&gt;\|sid\|agentId\|orchestrator; inbox file on proven hosts + events record |
-| `sinks` | `comms` | — | — | — | — | — | Outbound event sinks — list configured webhooks, send a probe [list\|test] |
-| `watch` | `review` | — | — | — | `watch` | — | Orchestrator heartbeat — mols × act gates × fleet snapshot [--once\|--every N\|--notify\|--json\|install\|uninstall] |
-| `drive` | `review` | — | — | — | `drive` | — | Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once\|--every N\|--no-merge] |
-| `daemon` | `fleet` | — | — | — | `daemon` | — | Project-scoped supervisor — owns the drive pass long-term [up\|status\|down\|run --every N] |
-| `resume` | `fleet` | — | — | — | `resume` | — | Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run\|--json] |
-| `serve` | `fleet` | — | — | — | `serve` | — | Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N] |
-| `provider` | `fleet` | — | — | — | `provider` | — | Claude-facing Messages-API plane — host listener + url\|token\|env wiring helpers |
-| `mcp` | `fleet` | — | — | — | `mcp` | — | Stdio MCP server over the read planes — bro_&lt;plane&gt;_&lt;read&gt; tools |
-| `pulse` | `fleet` | — | — | — | `pulse` | — | Session-owned metronome — tick + mailbox beat every S seconds [S\|--no-notify\|--json\|-- &lt;cmd&gt;…] |
-| `bus` | `comms` | — | — | — | — | — | Local event bus — serve/publish/subscribe agent events by topic |
-| `check` | — | — | — | — | `check` | — | Run the repo sverka workflow — per-step stats + findings [--json] |
-| `cleanup` | `review` | — | — | — | — | — | Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run] |
-| `drill` | `work` | — | — | — | `drill` | — | Scoped descent over beads: down\|up\|current\|tree\|list\|report\|distill |
-| `unwind` | `work` | — | `drill up` | — | — | — | Alias for `drill up` |
-| `queue` | `work` | — | — | — | — | — | Frame-scoped intake queue: ls\|drill\|bump\|rm — rank-ordered items that promote to frames |
-| `retrospect` | `self` | — | — | — | `wtf` | — | Self-correction: capture\|record\|status\|list\|schema |
-| `wtf` | `self` | — | `retrospect capture` | yes | — | — | Alias for `retrospect capture` — vent, verbatim |
-| `learn` | `self` | — | — | — | `learn` | — | Self-improvement loop — lessons: add\|list\|show\|forget\|promote\|capture\|probe |
-| `profile` | `self` | — | — | — | — | — | Composable bro profile — core ⊕ config layers: personality + behavior [--json] |
-| `goal` | `work` | — | — | — | `goal` | — | Session-scoped completion goal — status\|pause\|resume\|clear, or &lt;condition&gt; to set; hooks remind + judge-verdict |
-| `skills` | `self` | — | — | — | `skills` | `sync`, `list` | Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync\|list] |
-| `judge` | `self` | — | — | — | `judge` | — | Calibrated decision judge — decide smoke test over systemone + llm-judge |
-| `dogfood` | `self` | — | — | — | `dogfood` | — | Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict |
-| `benchmark` | `self` | — | — | — | `dogfood` | — | Paired bare-vs-BRO workflow outcome benchmarks |
-| `guard` | `self` | — | — | — | — | — | Declarative prompt guards — list resolved declarations [--json] |
-| `docs` | — | yes | — | — | `docs` | — | Doc-type dispatch — `bro &lt;verb&gt; &lt;noun\|ref&gt;` (bro &lt;verb&gt; store\|task) |
-| `work` | `work` | — | — | — | `work` | — | Parallel-friendly worktrees: enter\|leave\|list\|prune |
-| `stack` | `flow` | — | — | — | `stack` | — | Stacked bead→worktree→PR chains: push\|list\|sync\|publish\|merge |
-| `stamp` | `work` | — | — | — | — | — | Attribute shared-output writes — record/read the last build stamp |
-| `spec` | `spec` | — | — | — | `sdd` | — | Spec-driven development policy: status\|show\|list\|check\|drift\|lint\|key\|new\|migrate\|tree\|init |
-| `hooks` | — | yes | — | — | — | — | Agent lifecycle hooks |
-| `telemetry` | `fleet` | — | `hooks perf` | yes | — | — | Hook + command latency report — perf journal rollup [--session &lt;id&gt;] [--json] |
-| `trace` | `fleet` | — | — | — | `trace` | — | &lt;ref&gt; → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals |
-| `otel` | `fleet` | — | — | — | `otel` | `status`, `test`, `on`, `off` | Hook-first telemetry — status\|test\|on\|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl) |
-| `acp-worker` | — | yes | — | — | — | — | ACP provider spawn unit — backends exec this; never typed |
-| `herdr` | — | yes | — | — | — | — | Herdr bridge — pane-facing helpers (status-view); spawned, never typed |
-| `acp` | `fleet` | — | — | — | `acp` | `proxy` | ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- &lt;agent cmd&gt;` the cascade edge |
-| `providers` | `self` | — | — | — | `providers` | — | Provider registry — models catalog as &lt;provider&gt;/&lt;model&gt; [name…] |
-| `router` | — | — | — | — | `brouter` | — | The model router — the served catalog and the clients it renders for: models\|clients\|client &lt;id&gt; [--write] |
-| `setup` | — | — | — | — | — | — | Wire bro into the current repo |
-| `doctor` | — | — | — | — | — | — | Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json] |
-| `rig` | `fleet` | — | — | — | `rig` | `status`, `next` | Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync\|status\|watch\|install |
-| `sync` | `work` | — | — | — | `sync` | — | Push/pull artifact dirs on refs/bro/data [--pull] |
-| `sweep` | `work` | — | — | — | `sweep` | `open` | Bead lifecycle sweep: open\|status\|distill\|run — stale-open close, harvest, archive → prune |
-| `groom` | `work` | — | — | — | `groom` | — | Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in) |
-| `update` | `self` | — | — | — | `update` | — | Self-update: source checkout → build → pinned global install → refresh installed/stale host clients |
-| `query` | `plan` | — | — | — | `query` | — | Cross-provider GraphQL plan — `bro query &lt;plan.toml&gt;` or `kind = "query"` via `bro run` |
-| `ask` | `plan` | — | — | — | `ask` | — | Ask advisors — `bro ask --role search "prompt"` or `kind = "ask"` via `bro run` |
-| `mesh` | `mesh` | — | — | — | `mesh` | `inbox`, `wait` | Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings |
-| `request` | `mesh` | — | — | — | — | — | Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo) |
-| `wait` | — | — | — | — | — | — | Dep-plane watcher — `bro wait external:&lt;rig&gt;:&lt;id&gt;` polls the dep stores, verdict = exit code (specs/cross-repo) |
-| `run` | `plan` | — | — | — | — | — | Execute a plan file — `kind` routes to the owning plugin |
-| `exec` | `work` | — | — | — | `exec` | — | Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj) |
-| `plan` | `plan` | — | — | — | — | — | Plan contract — kinds, schema versions, shipped JSON Schemas: list\|validate\|describe |
-| `plugins` | — | — | — | — | — | — | The BroPlugin registry — plugins for bro (commands, skills, config) |
-| `clients` | — | — | — | — | `clients` | — | Agents that use bro — install matrix + adapters: list\|install\|uninstall &lt;client&gt; |
-| `contract` | — | yes | — | — | — | — | The CLI surface as data — dump\|check\|gen over the registry |
+| entry | group | hidden | aliasOf | argv-shape facade | approximate layer | bare flags | skill | declared subcommands | summary |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `react` | `review` | — | — | — | implementation-plugin | `--remove`, `--json`, `--tsv` | `act` | — | React to a PR or review finding: &lt;target&gt; &lt;+1\|-1\|emoji&gt; |
+| `debt` | `review` | — | — | — | implementation-plugin | — | `debt` | `status`, `next`, `stats`, `trend`, `import` | Review-debt pipeline: collect\|status\|stats\|trend\|prs\|list\|mark\|set\|sync\|next\|watch\|import |
+| `act` | `review` | — | — | — | facade-plugin | — | `act` | `status`, `annotations`, `dismiss` | Open-PR loop: status\|annotations\|wait\|rearm\|threads\|resolve\|defer\|reply\|merge\|dismiss |
+| `merge` | `review` | — | — | — | implementation-plugin | `--bead &lt;id&gt;`, `--no-retro` | `act` | — | Full merge cycle as one verb: ready → gate → automerge → retro [--bead\|--no-retro] |
+| `ship` | `pipeline` | — | — | — | implementation-plugin | `--dry-run`, `--json` | `ship` | `status` | Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle |
+| `test` | `flow` | — | — | — | implementation-plugin | `--e2e` | — | — | Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb) |
+| `convoy` | `flow` | — | — | — | implementation-plugin | — | `convoy` | `next` | Convoy execution over beads molecules: status\|next\|done\|pour\|list\|run |
+| `next` | `flow` | — | — | — | implementation-plugin | `--list`, `--json`, `--global`, `--label &lt;a,b&gt;` | `next` | — | Claim + emit the top ready bead — the autonomous backlog loop |
+| `loop` | `flow` | — | — | — | implementation-plugin | — | `loop` | — | Autonomous backlog runner — claim → agent → gate → close → repeat |
+| `watchdog` | `flow` | — | — | — | implementation-plugin | `--json` | `watchdog` | — | Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json] |
+| `pipeline` | `pipeline` | — | — | — | facade-plugin | — | — | `run`, `accept`, `answer`, `delegate`, `wake` | Pipeline surface — run\|accept\|answer\|delegate\|wake: queue→run starter, verdict store, judge delegation, settled-run waker |
+| `fleet` | `fleet` | — | — | — | facade-plugin | `--json`, `--live`, `--every N` | — | `can-spawn`, `hosts`, `leases`, `walls` | Fleet view — mols × steps × agents × worktrees × PRs; walls [--json \| clear &lt;account&gt; \| --all]; leases [--json \| release &lt;key&gt;]; hosts [--json] |
+| `archive` | `fleet` | — | — | — | implementation-plugin | — | — | `status`, `run`, `prune` | Git-linked session archival: status\|run\|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive |
+| `sessions` | `fleet` | — | — | — | implementation-plugin | `--json`, `--project`, `--all`, `--host &lt;h&gt;`, `--live`, `--tree` | — | `resume` | Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json] |
+| `mode` | `fleet` | — | — | — | implementation-plugin | `--json`, `--session &lt;sid&gt;`, `--host &lt;h&gt;`, `--mode &lt;m&gt;` | `mode` | `get`, `list`, `clear`, `render` | Per-session behaviour mode — observe \| plan \| code \| review \| orchestrate; get, set, list, clear, render snapshots [--json] |
+| `claim` | `fleet` | — | — | — | implementation-plugin | `--json`, `--session &lt;sid&gt;`, `--host &lt;h&gt;`, `--ttl &lt;sec&gt;`, `--exclusive`, `--shared`, `--project`, `--resource &lt;prefix&gt;` | — | `release`, `list` | Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json] |
+| `delegate` | `fleet` | — | — | — | implementation-plugin | `--wait`, `--detach`, `--prompt &lt;text&gt;`, `--prompt-file &lt;file&gt;`, `--provider &lt;name&gt;`, `--class &lt;name&gt;`, `--model &lt;m&gt;`, `--timeout &lt;sec&gt;`, `--connector &lt;name&gt;`, `--worktree &lt;path&gt;`, `--auto-approve`, `--beads-dir &lt;dir&gt;`, `--json` | `delegate` | — | Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach) |
+| `agents` | `fleet` | — | — | — | implementation-plugin | — | `agents` | `status` | Agent supervisor — status\|up\|down over the orchestrator connectors |
+| `status` | `fleet` | — | — | — | implementation-plugin | `--json`, `--deep` | `status` | — | The compact live board — beads + fleet + drill + git [--json\|--deep] |
+| `notify` | `comms` | — | — | — | implementation-plugin | — | `notify` | — | Drop an event into the session mailbox — drained into context by the next postTool probe |
+| `msg` | `comms` | — | — | — | implementation-plugin | `--kind &lt;k&gt;`, `--in-reply-to &lt;r&gt;`, `--key &lt;k&gt;` | `msg` | — | Message a fleet session — ledger-resolved &lt;host&gt;:&lt;sid&gt;\|sid\|agentId\|orchestrator; inbox file on proven hosts + events record |
+| `sinks` | `comms` | — | — | — | implementation-plugin | — | — | — | Outbound event sinks — list configured webhooks, send a probe [list\|test] |
+| `watch` | `review` | — | — | — | implementation-plugin | `--json`, `--once` | `watch` | — | Orchestrator heartbeat — mols × act gates × fleet snapshot [--once\|--every N\|--notify\|--json\|install\|uninstall] |
+| `drive` | `review` | — | — | — | implementation-plugin | — | `drive` | — | Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once\|--every N\|--no-merge] |
+| `daemon` | `fleet` | — | — | — | implementation-plugin | — | `daemon` | — | Project-scoped supervisor — owns the drive pass long-term [up\|status\|down\|run --every N] |
+| `resume` | `fleet` | — | — | — | implementation-plugin | `--json`, `--dry-run` | `resume` | — | Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run\|--json] |
+| `serve` | `fleet` | — | — | — | host-adapter | — | `serve` | — | Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N] |
+| `provider` | `fleet` | — | — | — | host-adapter | — | `provider` | — | Claude-facing Messages-API plane — host listener + url\|token\|env wiring helpers |
+| `mcp` | `fleet` | — | — | — | host-adapter | — | `mcp` | — | Stdio MCP server over the read planes — bro_&lt;plane&gt;_&lt;read&gt; tools |
+| `pulse` | `fleet` | — | — | — | implementation-plugin | — | `pulse` | — | Session-owned metronome — tick + mailbox beat every S seconds [S\|--no-notify\|--json\|-- &lt;cmd&gt;…] |
+| `bus` | `comms` | — | — | — | implementation-plugin | — | — | — | Local event bus — serve/publish/subscribe agent events by topic |
+| `check` | — | — | — | — | implementation-plugin | — | `check` | — | Run the repo sverka workflow — per-step stats + findings [--json] |
+| `cleanup` | `review` | — | — | — | implementation-plugin | — | — | — | Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run] |
+| `drill` | `work` | — | — | — | facade-plugin | — | `drill` | — | Scoped descent over beads: down\|up\|current\|tree\|list\|report\|distill |
+| `unwind` | `work` | — | `drill up` | — | facade-plugin | — | — | — | Alias for `drill up` |
+| `queue` | `work` | — | — | — | implementation-plugin | — | — | — | Frame-scoped intake queue: ls\|drill\|bump\|rm — rank-ordered items that promote to frames |
+| `retrospect` | `self` | — | — | — | implementation-plugin | — | `wtf` | — | Self-correction: capture\|record\|status\|list\|schema |
+| `wtf` | `self` | — | `retrospect capture` | yes | implementation-plugin | — | — | — | Alias for `retrospect capture` — vent, verbatim |
+| `learn` | `self` | — | — | — | implementation-plugin | — | `learn` | — | Self-improvement loop — lessons: add\|list\|show\|forget\|promote\|capture\|probe |
+| `profile` | `self` | — | — | — | implementation-plugin | — | — | — | Composable bro profile — core ⊕ config layers: personality + behavior [--json] |
+| `goal` | `work` | — | — | — | implementation-plugin | — | `goal` | — | Session-scoped completion goal — status\|pause\|resume\|clear, or &lt;condition&gt; to set; hooks remind + judge-verdict |
+| `skills` | `self` | — | — | — | implementation-plugin | — | `skills` | `sync`, `list` | Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync\|list] |
+| `judge` | `self` | — | — | — | implementation-plugin | — | `judge` | — | Calibrated decision judge — decide smoke test over systemone + llm-judge |
+| `dogfood` | `self` | — | — | — | implementation-plugin | — | `dogfood` | — | Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict |
+| `benchmark` | `self` | — | — | — | implementation-plugin | — | `dogfood` | — | Paired bare-vs-BRO workflow outcome benchmarks |
+| `guard` | `self` | — | — | — | implementation-plugin | — | — | — | Declarative prompt guards — list resolved declarations [--json] |
+| `docs` | — | yes | — | — | bootstrap-core | — | `docs` | — | Doc-type dispatch — `bro &lt;verb&gt; &lt;noun\|ref&gt;` (bro &lt;verb&gt; store\|task) |
+| `work` | `work` | — | — | — | facade-plugin | — | `work` | — | Parallel-friendly worktrees: enter\|leave\|list\|prune |
+| `stack` | `flow` | — | — | — | implementation-plugin | — | `stack` | — | Stacked bead→worktree→PR chains: push\|list\|sync\|publish\|merge |
+| `stamp` | `work` | — | — | — | implementation-plugin | — | — | — | Attribute shared-output writes — record/read the last build stamp |
+| `spec` | `spec` | — | — | — | facade-plugin | — | `sdd` | — | Spec-driven development policy: status\|show\|list\|check\|drift\|lint\|key\|new\|migrate\|tree\|init |
+| `hooks` | — | yes | — | — | host-adapter | — | — | — | Agent lifecycle hooks |
+| `telemetry` | `fleet` | — | `hooks perf` | yes | host-adapter | — | — | — | Hook + command latency report — perf journal rollup [--session &lt;id&gt;] [--json] |
+| `trace` | `fleet` | — | — | — | implementation-plugin | — | `trace` | — | &lt;ref&gt; → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals |
+| `otel` | `fleet` | — | — | — | implementation-plugin | — | `otel` | `status`, `test`, `on`, `off` | Hook-first telemetry — status\|test\|on\|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl) |
+| `acp-worker` | — | yes | — | — | host-adapter | — | — | — | ACP provider spawn unit — backends exec this; never typed |
+| `herdr` | — | yes | — | — | host-adapter | — | — | — | Herdr bridge — pane-facing helpers (status-view); spawned, never typed |
+| `acp` | `fleet` | — | — | — | host-adapter | `--provider &lt;name&gt;`, `--class &lt;name&gt;` | `acp` | `proxy` | ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- &lt;agent cmd&gt;` the cascade edge |
+| `providers` | `self` | — | — | — | implementation-plugin | — | `providers` | — | Provider registry — models catalog as &lt;provider&gt;/&lt;model&gt; [name…] |
+| `router` | — | — | — | — | implementation-plugin | — | `brouter` | — | The model router — the served catalog and the clients it renders for: models\|clients\|client &lt;id&gt; [--write] |
+| `setup` | — | — | — | — | bootstrap-core | — | — | — | Wire bro into the current repo |
+| `doctor` | — | — | — | — | bootstrap-core | — | — | — | Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json] |
+| `rig` | `fleet` | — | — | — | implementation-plugin | — | `rig` | `status`, `next` | Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync\|status\|watch\|install |
+| `sync` | `work` | — | — | — | implementation-plugin | — | `sync` | — | Push/pull artifact dirs on refs/bro/data [--pull] |
+| `sweep` | `work` | — | — | — | implementation-plugin | — | `sweep` | `open` | Bead lifecycle sweep: open\|status\|distill\|run — stale-open close, harvest, archive → prune |
+| `groom` | `work` | — | — | — | implementation-plugin | — | `groom` | — | Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in) |
+| `update` | `self` | — | — | — | bootstrap-core | — | `update` | — | Self-update: source checkout → build → pinned global install → refresh installed/stale host clients |
+| `query` | `plan` | — | — | — | implementation-plugin | — | `query` | — | Cross-provider GraphQL plan — `bro query &lt;plan.toml&gt;` or `kind = "query"` via `bro run` |
+| `ask` | `plan` | — | — | — | facade-plugin | — | `ask` | — | Ask advisors — `bro ask --role search "prompt"` or `kind = "ask"` via `bro run` |
+| `mesh` | `mesh` | — | — | — | facade-plugin | — | `mesh` | `inbox`, `wait` | Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings |
+| `request` | `mesh` | — | — | — | implementation-plugin | — | — | — | Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo) |
+| `wait` | — | — | — | — | implementation-plugin | `external:&lt;rig&gt;:&lt;id&gt;…`, `--json`, `--every &lt;sec&gt;`, `--timeout &lt;sec&gt;` | — | — | Dep-plane watcher — `bro wait external:&lt;rig&gt;:&lt;id&gt;` polls the dep stores, verdict = exit code (specs/cross-repo) |
+| `run` | `plan` | — | — | — | implementation-plugin | — | — | — | Execute a plan file — `kind` routes to the owning plugin |
+| `exec` | `work` | — | — | — | implementation-plugin | — | `exec` | — | Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj) |
+| `plan` | `plan` | — | — | — | facade-plugin | — | — | — | Plan contract — kinds, schema versions, shipped JSON Schemas: list\|validate\|describe |
+| `plugins` | — | — | — | — | bootstrap-core | — | — | — | The BroPlugin registry — plugins for bro (commands, skills, config) |
+| `clients` | — | — | — | — | bootstrap-core | — | `clients` | — | Agents that use bro — install matrix + adapters: list\|install\|uninstall &lt;client&gt; |
+| `contract` | — | yes | — | — | bootstrap-core | — | — | — | The CLI surface as data — dump\|check\|gen over the registry |
 
 ### Tree
 
@@ -259,6 +259,43 @@ Counts: 78 CLI entries, 2 declared facades, 10 groups, 64 skills, 4 agent-host c
 | `pipeline` | `pipeline` | `ship` | member | yes | yes | — |
 | `pipeline` | `pipeline` | `pipeline` | host | — | — | — |
 
+### Facade-plugin → implementation-plugin edges
+
+These edges are today's structural approximation: a non-alias plugin hosted inside a same-named facade plugin's group namespace. Groups without a same-named host expose the namespace but have no current facade-plugin owner to emit an edge from.
+
+| facade plugin | implementation plugin | group | evidence | hidden |
+| --- | --- | --- | --- | --- |
+| `fleet` | `archive` | `fleet` | group-member-namespace | — |
+| `fleet` | `sessions` | `fleet` | group-member-namespace | — |
+| `fleet` | `mode` | `fleet` | group-member-namespace | — |
+| `fleet` | `claim` | `fleet` | group-member-namespace | — |
+| `fleet` | `delegate` | `fleet` | group-member-namespace | — |
+| `fleet` | `agents` | `fleet` | group-member-namespace | — |
+| `fleet` | `status` | `fleet` | group-member-namespace | — |
+| `fleet` | `daemon` | `fleet` | group-member-namespace | — |
+| `fleet` | `resume` | `fleet` | group-member-namespace | — |
+| `fleet` | `serve` | `fleet` | group-member-namespace | — |
+| `fleet` | `provider` | `fleet` | group-member-namespace | — |
+| `fleet` | `mcp` | `fleet` | group-member-namespace | — |
+| `fleet` | `pulse` | `fleet` | group-member-namespace | — |
+| `fleet` | `trace` | `fleet` | group-member-namespace | — |
+| `fleet` | `otel` | `fleet` | group-member-namespace | — |
+| `fleet` | `acp` | `fleet` | group-member-namespace | — |
+| `fleet` | `rig` | `fleet` | group-member-namespace | — |
+| `work` | `drill` | `work` | group-member-namespace | — |
+| `work` | `queue` | `work` | group-member-namespace | — |
+| `work` | `goal` | `work` | group-member-namespace | — |
+| `work` | `stamp` | `work` | group-member-namespace | — |
+| `work` | `sync` | `work` | group-member-namespace | — |
+| `work` | `sweep` | `work` | group-member-namespace | — |
+| `work` | `groom` | `work` | group-member-namespace | — |
+| `work` | `exec` | `work` | group-member-namespace | — |
+| `plan` | `query` | `plan` | group-member-namespace | — |
+| `plan` | `ask` | `plan` | group-member-namespace | — |
+| `plan` | `run` | `plan` | group-member-namespace | — |
+| `mesh` | `request` | `mesh` | group-member-namespace | — |
+| `pipeline` | `ship` | `pipeline` | group-member-namespace | — |
+
 ## 4. Skills
 
 | kind | skill | path | present | CLI entries declaring it | external source |
@@ -317,16 +354,16 @@ Counts: 78 CLI entries, 2 declared facades, 10 groups, 64 skills, 4 agent-host c
 | local | `watchdog` | skills/watchdog | yes | `watchdog` | — |
 | local | `work` | skills/work | yes | `work` | — |
 | local | `wtf` | skills/wtf | yes | `retrospect` | — |
-| locked-external | `configuring-codescene-mcp` | skills/configuring-codescene-mcp/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `explaining-code-health` | skills/explaining-code-health/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `guiding-refactoring-with-code-health` | skills/guiding-refactoring-with-code-health/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `installing-and-activating-codescene-mcp` | skills/installing-and-activating-codescene-mcp/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `making-the-business-case-for-code-health` | skills/making-the-business-case-for-code-health/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `prioritizing-technical-debt` | skills/prioritizing-technical-debt/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `risk-based-testing-with-code-health` | skills/risk-based-testing-with-code-health/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `routing-work-with-code-ownership` | skills/routing-work-with-code-ownership/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `safeguarding-ai-generated-code` | skills/safeguarding-ai-generated-code/SKILL.md | — | — | codescene-oss/codescene-mcp-server |
-| locked-external | `typesafe-ai` | skills/typesafe-ai/SKILL.md | — | — | typesafe-ai/skills |
+| locked-external | `configuring-codescene-mcp` | skills/configuring-codescene-mcp/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `explaining-code-health` | skills/explaining-code-health/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `guiding-refactoring-with-code-health` | skills/guiding-refactoring-with-code-health/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `installing-and-activating-codescene-mcp` | skills/installing-and-activating-codescene-mcp/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `making-the-business-case-for-code-health` | skills/making-the-business-case-for-code-health/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `prioritizing-technical-debt` | skills/prioritizing-technical-debt/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `risk-based-testing-with-code-health` | skills/risk-based-testing-with-code-health/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `routing-work-with-code-ownership` | skills/routing-work-with-code-ownership/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `safeguarding-ai-generated-code` | skills/safeguarding-ai-generated-code/SKILL.md | not tracked | — | codescene-oss/codescene-mcp-server |
+| locked-external | `typesafe-ai` | skills/typesafe-ai/SKILL.md | not tracked | — | typesafe-ai/skills |
 
 All CLI skill references resolve to a local or locked skill row.
 

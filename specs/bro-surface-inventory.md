@@ -8,6 +8,19 @@ Petr's review question for the CLI architecture is not answerable from root help
 
 The inventory is descriptive. It records what exists today; it does not ratify the future core boundary. The classification table in `specs/bro-381-classification-draft.md` consumes it and remains a human-reviewed draft.
 
+## 1.1 Governing vision refinement
+
+Petr refined the target model verbatim:
+
+> "bro - single cli, facades - are plugins too, like bro work, bro ask, bro search, bro drill, and so on.. those are generic plugins introducing facades + fallback implementation (in some cases). End plugins implement these facades (introduce bro facade dependencies). Bro cli to come by default with marketplace where we can enable certain plugins and these plugins will enable corresponding facades.. that's how bro becomes truly extendable and hackable. I need to have this matrix respecting my vision."
+
+The matrix therefore carries an approximate layer dimension (`bootstrap-core`, `facade-plugin`, `implementation-plugin`, `host-adapter`) and explicit facade-plugin → implementation-plugin edges where today's structure supports them. This is still evidence, not ratification: the inference basis is emitted per row so Petr can challenge the split.
+
+Do not confuse the two uses of “facade” in the inventory:
+
+- `facade: true` in `contract/cli.json` means **argv-shape dispatch is not exact alias equivalence** (the `wtf`/`telemetry` metadata contract).
+- `facade-plugin` in the layer dimension means the **capability facade plugin** from Petr's target architecture (for example `work`, `ask`, or `drill`).
+
 ## 2. Generated artifacts
 
 `npm run gen:surface` writes exactly two committed artifacts:
@@ -32,12 +45,12 @@ The owning input for every row is explicit in the JSON row (`source` / `path` / 
 
 ## 4. Inventory sections
 
-The JSON document has six top-level inventory sections, matching the review questions in bro-381:
+The human document has six inventory sections, matching the review questions in bro-381. The machine document carries the same sections plus a `facadeEdges` edge collection that backs the facade/implementation part of section 3:
 
-1. **commands** — every CLI contract entry, including hidden and aliased rows, with group/host membership, flags, owning plugin entry, spellings, declared subcommands, and deprecation metadata.
-2. **facades** — every contract entry with `facade: true`. A facade is a spelling that dispatches by argv shape rather than exact alias equivalence; it is not exact-alias metadata.
-3. **groups** — capability groups, their host plugin, and member edges showing which plugin entry contributes which command into the group's namespace.
-4. **skills** — local skills, locked external skills, and reverse edges from CLI entries that declare `skill`.
+1. **commands** — every CLI contract entry, including hidden and aliased rows, with group/host membership, bare-command flags, owning plugin entry, spellings, declared subcommands, deprecation metadata, approximate layer, and the evidence for that layer inference.
+2. **facades** — every contract entry with `facade: true`. This section remains about argv-shape dispatch facades, not the broader facade-plugin layer.
+3. **groups** — capability groups, their host plugin, member edges showing which plugin entry contributes which command into the group's namespace, and facade-plugin → implementation-plugin edges. Today's edge approximation uses non-alias members hosted inside a same-named facade plugin's group namespace; groups without a same-named host expose the missing facade-owner question rather than inventing one.
+4. **skills** — local skills, locked external skills, and reverse edges from CLI entries that declare `skill`. Locked `skillPath` values are upstream source paths, not checkout paths. Installation state under `.agents/skills` is machine-local and intentionally not part of the committed reproducible inventory (`present: null` for locked rows).
 5. **agentCommands** — commands or agents contributed to agent hosts through plugin manifests or conventional command directories.
 6. **hooks** — host/plugin activation edges: which host plugin activates which lifecycle event, matcher, launcher command, and normalized bro hook name when one can be extracted.
 
@@ -47,7 +60,7 @@ The JSON document has six top-level inventory sections, matching the review ques
 
 > This command is a facade: it dispatches by argv shape rather than exact alias equivalence.
 
-The contract dump serializes the field into `contract/cli.json`. It is additive metadata and does not alter dispatch. Commands that are exact aliases continue to use only `aliasOf` plus fixed `argvPrefix`. Commands whose behavior depends on the user's argv shape must declare `facade: true` so review tooling can distinguish intentional facades from incorrect alias claims.
+The contract dump serializes the field into `contract/cli.json`. It is additive metadata and does not alter dispatch. Commands that are exact aliases continue to use only `aliasOf` plus fixed `argvPrefix`. Commands whose behavior depends on the user's argv shape must declare `facade: true` so review tooling can distinguish intentional argv-shape facades from incorrect alias claims. This metadata alone does not make a plugin a capability `facade-plugin` in the layer model.
 
 ## 6. Freshness contract
 

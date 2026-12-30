@@ -9,7 +9,7 @@ export interface CliSubContractRow {
   json?: string;
 }
 
-export interface CliContractRow {
+export interface CliContractRow extends CliSubContractRow {
   subs?: Record<string, CliSubContractRow>;
 }
 
@@ -49,7 +49,6 @@ export interface LockedSkillInput {
   sourceType: string;
   skillPath: string;
   computedHash: string;
-  present: boolean;
 }
 
 export interface ManifestInput {
@@ -98,6 +97,8 @@ interface SubcommandInventory {
   json: string | null;
 }
 
+type SurfaceLayer = 'bootstrap-core' | 'facade-plugin' | 'implementation-plugin' | 'host-adapter';
+
 interface CommandInventoryEntry {
   name: string;
   ownerPlugin: string;
@@ -115,6 +116,11 @@ interface CommandInventoryEntry {
   configKey: string | null;
   spellings: string[];
   argvPrefix: string[];
+  flags: string[];
+  exits: string[];
+  json: string | null;
+  layer: SurfaceLayer;
+  layerBasis: string;
   subcommands: SubcommandInventory[];
 }
 
@@ -145,11 +151,20 @@ interface GroupInventoryEntry {
   members: GroupMemberEdge[];
 }
 
+interface FacadeImplementationEdge {
+  facadePlugin: string;
+  implementationPlugin: string;
+  group: string;
+  evidence: 'group-member-namespace';
+  hidden: boolean;
+  external: boolean;
+}
+
 interface SkillInventoryEntry {
   name: string;
   kind: 'local' | 'locked-external';
   path: string;
-  present: boolean;
+  present: boolean | null;
   description: string | null;
   source: string | null;
   sourceType: string | null;
@@ -218,6 +233,7 @@ export interface SurfaceInventory {
   };
   facades: FacadeInventoryEntry[];
   groups: GroupInventoryEntry[];
+  facadeEdges: FacadeImplementationEdge[];
   skills: {
     entries: SkillInventoryEntry[];
     missingCommandSkillRefs: Array<{ command: string; skill: string }>;
@@ -258,7 +274,69 @@ function subcommands(row: ContractCommandInput): SubcommandInventory[] {
   }));
 }
 
+const BOOTSTRAP_CORE_COMMANDS = new Set([
+  'clients',
+  'contract',
+  'docs',
+  'doctor',
+  'plugins',
+  'setup',
+  'update',
+]);
+const HOST_ADAPTER_COMMANDS = new Set([
+  'acp',
+  'acp-worker',
+  'herdr',
+  'hooks',
+  'mcp',
+  'provider',
+  'serve',
+]);
+const VISION_FACADE_COMMANDS = new Set(['act', 'ask', 'drill', 'search']);
+
+function directLayerOf(
+  row: ContractCommandInput
+): Pick<CommandInventoryEntry, 'layer' | 'layerBasis'> {
+  if (HOST_ADAPTER_COMMANDS.has(row.name)) {
+    return { layer: 'host-adapter', layerBasis: 'host transport/protocol edge' };
+  }
+  if (BOOTSTRAP_CORE_COMMANDS.has(row.name)) {
+    return {
+      layer: 'bootstrap-core',
+      layerBasis: 'config, contract, marketplace, or dispatch seed',
+    };
+  }
+  if (row.group === row.name) {
+    return {
+      layer: 'facade-plugin',
+      layerBasis: 'same-named group host with namespace fallthrough',
+    };
+  }
+  if (VISION_FACADE_COMMANDS.has(row.name)) {
+    return { layer: 'facade-plugin', layerBasis: "facade example in Petr's refined vision" };
+  }
+  return {
+    layer: 'implementation-plugin',
+    layerBasis: 'default behavioral plugin pending ratification',
+  };
+}
+
+function layerOf(
+  row: ContractCommandInput,
+  commands: Record<string, ContractCommandInput>
+): Pick<CommandInventoryEntry, 'layer' | 'layerBasis'> {
+  if (row.aliasOf === undefined) return directLayerOf(row);
+  const target = own(commands, row.aliasOf.split(' ')[0] ?? '');
+  if (target === undefined || target.name === row.name) return directLayerOf(row);
+  const inherited = directLayerOf(target);
+  return {
+    layer: inherited.layer,
+    layerBasis: `spelling inherits layer from ${target.name}`,
+  };
+}
+
 function commandEntries(contract: ContractInput): CommandInventoryEntry[] {
+  const commands = contract.commands ?? {};
   return commandRows(contract).map(row => ({
     name: row.name,
     ownerPlugin: row.name,
@@ -276,6 +354,10 @@ function commandEntries(contract: ContractInput): CommandInventoryEntry[] {
     configKey: row.configKey ?? null,
     spellings: row.spellings ?? [],
     argvPrefix: row.argvPrefix ?? [],
+    flags: Object.keys(row.contract?.flags ?? {}),
+    exits: Object.keys(row.contract?.exits ?? {}),
+    json: row.contract?.json ?? null,
+    ...layerOf(row, commands),
     subcommands: subcommands(row),
   }));
 }
@@ -363,6 +445,25 @@ function groupEntries(contract: ContractInput): GroupInventoryEntry[] {
   });
 }
 
+function facadeImplementationEdges(contract: ContractInput): FacadeImplementationEdge[] {
+  const commands = contract.commands ?? {};
+  return Object.entries(contract.groups ?? {}).flatMap(([group, row]) => {
+    const members = row.members ?? [];
+    if (!members.includes(group)) return [];
+    return members
+      .filter(member => member !== group)
+      .filter(member => own(commands, member)?.aliasOf === undefined)
+      .map(member => ({
+        facadePlugin: group,
+        implementationPlugin: member,
+        group,
+        evidence: 'group-member-namespace' as const,
+        hidden: own(commands, member)?.hidden === true,
+        external: own(commands, member)?.external === true,
+      }));
+  });
+}
+
 function skillEntries(
   input: SurfaceInput,
   entries: CommandInventoryEntry[]
@@ -384,7 +485,7 @@ function skillEntries(
     name: skill.name,
     kind: 'locked-external' as const,
     path: skill.skillPath,
-    present: skill.present,
+    present: null,
     description: null,
     source: skill.source,
     sourceType: skill.sourceType,
@@ -746,6 +847,7 @@ export function buildSurfaceInventory(input: SurfaceInput): SurfaceInventory {
     },
     facades: facadeEntries(entries),
     groups: groupEntries(input.contract),
+    facadeEdges: facadeImplementationEdges(input.contract),
     skills: {
       entries: skillEntries(input, entries),
       missingCommandSkillRefs: missingSkillRefs(input, entries),
@@ -793,6 +895,8 @@ function commandSummaryRows(inventory: SurfaceInventory): unknown[][] {
     yesNo(entry.hidden),
     entry.aliasOf === null ? '—' : `\`${entry.aliasOf}\``,
     yesNo(entry.facade),
+    entry.layer,
+    entry.flags.map(flag => `\`${flag}\``),
     entry.skill === null ? '—' : `\`${entry.skill}\``,
     entry.subcommands.map(sub => `\`${sub.name}\``),
     entry.summary,
@@ -841,14 +945,29 @@ function groupRows(inventory: SurfaceInventory): unknown[][] {
   );
 }
 
+function presenceCell(value: boolean | null): string {
+  if (value === null) return 'not tracked';
+  return yesNo(value);
+}
+
 function skillRows(inventory: SurfaceInventory): unknown[][] {
   return inventory.skills.entries.map(skill => [
     skill.kind,
     `\`${skill.name}\``,
     skill.path,
-    yesNo(skill.present),
+    presenceCell(skill.present),
     skill.commandRefs.map(name => `\`${name}\``),
     skill.source,
+  ]);
+}
+
+function facadeEdgeRows(inventory: SurfaceInventory): unknown[][] {
+  return inventory.facadeEdges.map(edge => [
+    `\`${edge.facadePlugin}\``,
+    `\`${edge.implementationPlugin}\``,
+    `\`${edge.group}\``,
+    edge.evidence,
+    yesNo(edge.hidden),
   ]);
 }
 
@@ -897,11 +1016,11 @@ export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
 
 Machine source: \`contract/surface-inventory.json\`. Inputs: \`contract/cli.json\`, \`skills/\`, \`skills-lock.json\`, plugin manifests, conventional agent-command files, and hook manifests.
 
-Counts: ${inventory.commands.count} CLI entries, ${inventory.facades.length} declared facades, ${inventory.groups.length} groups, ${inventory.skills.entries.length} skills, ${inventory.agentCommands.entries.length} agent-host command contributions, ${inventory.hooks.length} hook activation edges.
+Counts: ${inventory.commands.count} CLI entries, ${inventory.facades.length} declared argv-shape facades, ${inventory.groups.length} groups, ${inventory.facadeEdges.length} facade→implementation edges, ${inventory.skills.entries.length} skills, ${inventory.agentCommands.entries.length} agent-host command contributions, ${inventory.hooks.length} hook activation edges.
 
 ## 1. Commands and subcommands
 
-${table(['entry', 'group', 'hidden', 'aliasOf', 'facade', 'skill', 'declared subcommands', 'summary'], commandSummaryRows(inventory))}
+${table(['entry', 'group', 'hidden', 'aliasOf', 'argv-shape facade', 'approximate layer', 'bare flags', 'skill', 'declared subcommands', 'summary'], commandSummaryRows(inventory))}
 
 ### Tree
 
@@ -914,6 +1033,12 @@ ${table(['facade', 'group', 'aliasOf', 'machine-readable evidence'], facadeRows(
 ## 3. Groups and member edges
 
 ${table(['group', 'host plugin', 'contributing plugin entry', 'edge', 'modifies group namespace', 'modifies host namespace', 'hidden'], groupRows(inventory))}
+
+### Facade-plugin → implementation-plugin edges
+
+These edges are today's structural approximation: a non-alias plugin hosted inside a same-named facade plugin's group namespace. Groups without a same-named host expose the namespace but have no current facade-plugin owner to emit an edge from.
+
+${table(['facade plugin', 'implementation plugin', 'group', 'evidence', 'hidden'], facadeEdgeRows(inventory))}
 
 ## 4. Skills
 

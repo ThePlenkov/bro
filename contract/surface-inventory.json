@@ -54,6 +54,19 @@
           "review react"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--remove",
+          "--json",
+          "--tsv"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -76,6 +89,11 @@
           "review debt"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "status",
@@ -162,6 +180,11 @@
           "review act"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "facade example in Petr's refined vision",
         "subcommands": [
           {
             "name": "status",
@@ -225,6 +248,18 @@
           "review merge"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--bead <id>",
+          "--no-retro"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -247,6 +282,18 @@
           "pipeline ship"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--dry-run",
+          "--json"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "status",
@@ -282,6 +329,17 @@
           "flow test"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--e2e"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -304,6 +362,11 @@
           "flow convoy"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "next",
@@ -340,6 +403,20 @@
           "flow next"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--list",
+          "--json",
+          "--global",
+          "--label <a,b>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/next.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -362,6 +439,11 @@
           "flow loop"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -384,6 +466,16 @@
           "flow watchdog"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/watchdog.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -405,6 +497,11 @@
           "pipeline"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
         "subcommands": [
           {
             "name": "run",
@@ -507,6 +604,18 @@
           "fleet"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--live",
+          "--every N"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/fleet.schema.json",
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
         "subcommands": [
           {
             "name": "can-spawn",
@@ -578,6 +687,11 @@
           "fleet archive"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "status",
@@ -641,6 +755,22 @@
           "fleet sessions"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--project",
+          "--all",
+          "--host <h>",
+          "--live",
+          "--tree"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/sessions.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "resume",
@@ -679,6 +809,20 @@
           "fleet mode"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--session <sid>",
+          "--host <h>",
+          "--mode <m>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/mode.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "get",
@@ -726,6 +870,24 @@
           "fleet claim"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--session <sid>",
+          "--host <h>",
+          "--ttl <sec>",
+          "--exclusive",
+          "--shared",
+          "--project",
+          "--resource <prefix>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/claim.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "release",
@@ -761,6 +923,28 @@
           "fleet delegate"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--wait",
+          "--detach",
+          "--prompt <text>",
+          "--prompt-file <file>",
+          "--provider <name>",
+          "--class <name>",
+          "--model <m>",
+          "--timeout <sec>",
+          "--connector <name>",
+          "--worktree <path>",
+          "--auto-approve",
+          "--beads-dir <dir>",
+          "--json"
+        ],
+        "exits": [
+          "0",
+          "1"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -783,6 +967,11 @@
           "fleet agents"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "status",
@@ -819,6 +1008,16 @@
           "fleet status"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--deep"
+        ],
+        "exits": [
+          "0"
+        ],
+        "json": "schemas/cli/fleet-status.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -841,6 +1040,11 @@
           "comms notify"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -863,6 +1067,18 @@
           "comms msg"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--kind <k>",
+          "--in-reply-to <r>",
+          "--key <k>"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -885,6 +1101,11 @@
           "comms sinks"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -907,6 +1128,17 @@
           "review watch"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--once"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/watch.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -929,6 +1161,11 @@
           "review drive"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -951,6 +1188,11 @@
           "fleet daemon"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -973,6 +1215,17 @@
           "fleet resume"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--dry-run"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/fleet-resume.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -995,6 +1248,11 @@
           "fleet serve"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
         "subcommands": []
       },
       {
@@ -1017,6 +1275,11 @@
           "fleet provider"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
         "subcommands": []
       },
       {
@@ -1039,6 +1302,11 @@
           "fleet mcp"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
         "subcommands": []
       },
       {
@@ -1061,6 +1329,11 @@
           "fleet pulse"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1083,6 +1356,11 @@
           "comms bus"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1104,6 +1382,11 @@
           "check"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1126,6 +1409,11 @@
           "review cleanup"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1148,6 +1436,11 @@
           "work drill"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "facade example in Petr's refined vision",
         "subcommands": []
       },
       {
@@ -1172,6 +1465,11 @@
         "argvPrefix": [
           "up"
         ],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "spelling inherits layer from drill",
         "subcommands": []
       },
       {
@@ -1194,6 +1492,11 @@
           "work queue"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1216,6 +1519,11 @@
           "self retrospect"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1238,6 +1546,11 @@
           "self wtf"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "spelling inherits layer from retrospect",
         "subcommands": []
       },
       {
@@ -1260,6 +1573,11 @@
           "self learn"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1282,6 +1600,11 @@
           "self profile"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1304,6 +1627,11 @@
           "work goal"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1326,6 +1654,11 @@
           "self skills"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "sync",
@@ -1374,6 +1707,11 @@
           "self judge"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1396,6 +1734,11 @@
           "self dogfood"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1418,6 +1761,11 @@
           "self benchmark"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1440,6 +1788,11 @@
           "self guard"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1461,6 +1814,11 @@
           "docs"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
         "subcommands": []
       },
       {
@@ -1482,6 +1840,11 @@
           "work"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
         "subcommands": []
       },
       {
@@ -1504,6 +1867,11 @@
           "flow stack"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1526,6 +1894,11 @@
           "work stamp"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1547,6 +1920,11 @@
           "spec"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
         "subcommands": []
       },
       {
@@ -1568,6 +1946,11 @@
           "hooks"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
         "subcommands": []
       },
       {
@@ -1590,6 +1973,11 @@
           "fleet telemetry"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "spelling inherits layer from hooks",
         "subcommands": []
       },
       {
@@ -1612,6 +2000,11 @@
           "fleet trace"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1634,6 +2027,14 @@
           "fleet otel"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "status",
@@ -1695,6 +2096,11 @@
           "acp-worker"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
         "subcommands": []
       },
       {
@@ -1716,6 +2122,11 @@
           "herdr"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
         "subcommands": []
       },
       {
@@ -1738,6 +2149,18 @@
           "fleet acp"
         ],
         "argvPrefix": [],
+        "flags": [
+          "--provider <name>",
+          "--class <name>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
         "subcommands": [
           {
             "name": "proxy",
@@ -1771,6 +2194,11 @@
           "self providers"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1792,6 +2220,11 @@
           "router"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1813,6 +2246,11 @@
           "setup"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
         "subcommands": []
       },
       {
@@ -1834,6 +2272,11 @@
           "doctor"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
         "subcommands": []
       },
       {
@@ -1856,6 +2299,11 @@
           "fleet rig"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "status",
@@ -1904,6 +2352,11 @@
           "work sync"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1926,6 +2379,11 @@
           "work sweep"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": [
           {
             "name": "open",
@@ -1961,6 +2419,11 @@
           "work groom"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -1983,6 +2446,11 @@
           "self update"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
         "subcommands": []
       },
       {
@@ -2005,6 +2473,11 @@
           "plan query"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -2027,6 +2500,11 @@
           "plan ask"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "facade example in Petr's refined vision",
         "subcommands": []
       },
       {
@@ -2048,6 +2526,11 @@
           "mesh"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
         "subcommands": [
           {
             "name": "inbox",
@@ -2097,6 +2580,11 @@
           "mesh request"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -2118,6 +2606,22 @@
           "wait"
         ],
         "argvPrefix": [],
+        "flags": [
+          "external:<rig>:<id>…",
+          "--json",
+          "--every <sec>",
+          "--timeout <sec>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2",
+          "3",
+          "4"
+        ],
+        "json": "schemas/cli/wait.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -2140,6 +2644,11 @@
           "plan run"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -2162,6 +2671,14 @@
           "work exec"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [
+          "2",
+          "130"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
         "subcommands": []
       },
       {
@@ -2183,6 +2700,11 @@
           "plan"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
         "subcommands": []
       },
       {
@@ -2204,6 +2726,11 @@
           "plugins"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
         "subcommands": []
       },
       {
@@ -2225,6 +2752,11 @@
           "clients"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
         "subcommands": []
       },
       {
@@ -2246,6 +2778,11 @@
           "contract"
         ],
         "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
         "subcommands": []
       }
     ],
@@ -3528,6 +4065,248 @@
       ]
     }
   ],
+  "facadeEdges": [
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "archive",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "sessions",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "mode",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "claim",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "delegate",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "agents",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "status",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "daemon",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "resume",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "serve",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "provider",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "mcp",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "pulse",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "trace",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "otel",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "acp",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "rig",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "drill",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "queue",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "goal",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "stamp",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "sync",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "sweep",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "groom",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "exec",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "plan",
+      "implementationPlugin": "query",
+      "group": "plan",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "plan",
+      "implementationPlugin": "ask",
+      "group": "plan",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "plan",
+      "implementationPlugin": "run",
+      "group": "plan",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "mesh",
+      "implementationPlugin": "request",
+      "group": "mesh",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "pipeline",
+      "implementationPlugin": "ship",
+      "group": "pipeline",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    }
+  ],
   "skills": {
     "entries": [
       {
@@ -4227,7 +5006,7 @@
         "name": "configuring-codescene-mcp",
         "kind": "locked-external",
         "path": "skills/configuring-codescene-mcp/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4238,7 +5017,7 @@
         "name": "explaining-code-health",
         "kind": "locked-external",
         "path": "skills/explaining-code-health/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4249,7 +5028,7 @@
         "name": "guiding-refactoring-with-code-health",
         "kind": "locked-external",
         "path": "skills/guiding-refactoring-with-code-health/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4260,7 +5039,7 @@
         "name": "installing-and-activating-codescene-mcp",
         "kind": "locked-external",
         "path": "skills/installing-and-activating-codescene-mcp/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4271,7 +5050,7 @@
         "name": "making-the-business-case-for-code-health",
         "kind": "locked-external",
         "path": "skills/making-the-business-case-for-code-health/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4282,7 +5061,7 @@
         "name": "prioritizing-technical-debt",
         "kind": "locked-external",
         "path": "skills/prioritizing-technical-debt/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4293,7 +5072,7 @@
         "name": "risk-based-testing-with-code-health",
         "kind": "locked-external",
         "path": "skills/risk-based-testing-with-code-health/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4304,7 +5083,7 @@
         "name": "routing-work-with-code-ownership",
         "kind": "locked-external",
         "path": "skills/routing-work-with-code-ownership/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4315,7 +5094,7 @@
         "name": "safeguarding-ai-generated-code",
         "kind": "locked-external",
         "path": "skills/safeguarding-ai-generated-code/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "codescene-oss/codescene-mcp-server",
         "sourceType": "github",
@@ -4326,7 +5105,7 @@
         "name": "typesafe-ai",
         "kind": "locked-external",
         "path": "skills/typesafe-ai/SKILL.md",
-        "present": false,
+        "present": null,
         "description": null,
         "source": "typesafe-ai/skills",
         "sourceType": "github",

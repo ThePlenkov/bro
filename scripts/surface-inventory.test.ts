@@ -23,7 +23,10 @@ function input(overrides: Partial<SurfaceInput> = {}): SurfaceInput {
           group: 'self',
           summary: 'Self-correction',
           hidden: false,
-          contract: { subs: { capture: {}, status: {} } },
+          contract: {
+            flags: { '--json': 'machine output' },
+            subs: { capture: {}, status: {} },
+          },
         },
         wtf: {
           name: 'wtf',
@@ -58,6 +61,8 @@ test('command entries carry owner, facade, group, and subcommand edges', () => {
     retrospect?.subcommands.map(sub => sub.name),
     ['capture', 'status']
   );
+  assert.deepEqual(retrospect?.flags, ['--json']);
+  assert.equal(retrospect?.layer, 'implementation-plugin');
 });
 
 test('group edges identify facade aliases that modify a group namespace', () => {
@@ -114,6 +119,30 @@ function hookFixtureInput(): SurfaceInput {
     ],
   });
 }
+
+test('facade implementation edges use hosted group namespaces and skip aliases', () => {
+  const fixture = input();
+  fixture.contract.groups = { work: { members: ['work', 'drill', 'unwind'] } };
+  fixture.contract.commands = {
+    work: { name: 'work', group: 'work', summary: 'work host', hidden: false },
+    drill: { name: 'drill', group: 'work', summary: 'drill facade', hidden: false },
+    unwind: {
+      name: 'unwind',
+      group: 'work',
+      summary: 'exact alias',
+      aliasOf: 'drill up',
+      hidden: false,
+    },
+  };
+  const inventory = buildSurfaceInventory(fixture);
+  assert.deepEqual(
+    inventory.facadeEdges.map(edge => `${edge.facadePlugin}->${edge.implementationPlugin}`),
+    ['work->drill']
+  );
+  const drill = inventory.commands.entries.find(entry => entry.name === 'drill');
+  assert.equal(drill?.layer, 'facade-plugin');
+  assert.equal(drill?.layerBasis, "facade example in Petr's refined vision");
+});
 
 test('hook extraction normalizes nested host shapes and launcher targets', () => {
   const inventory = buildSurfaceInventory(hookFixtureInput());
