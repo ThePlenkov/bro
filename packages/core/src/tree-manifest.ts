@@ -130,7 +130,7 @@ function decodeEntryName(walk: Walk, bytes: Buffer): string {
   try {
     return UTF8_FATAL.decode(bytes);
   } catch {
-    const rel = [...walk.segments, `<invalid-utf8:${bytes.toString('hex')}>`].join('/');
+    const rel = [...walk.segments, `invalid-utf8:${bytes.toString('hex')}`].join('/');
     throw new PluginTreeError({ code: 'plugin.path_invalid', treePath: rel, detail: DETAILS.notUtf8 });
   }
 }
