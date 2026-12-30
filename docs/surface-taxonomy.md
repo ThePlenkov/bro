@@ -24,9 +24,11 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 ### CLI commands by current group and plugin
 
+`package/plugin evidence` names the command's owner plugin and the dominant domain package when one exists. Command registration and much command glue still live in `packages/cli`; this column is provenance evidence, not a claim that the command is already packaged as a target plugin.
+
 #### `review` — 7 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro review act | act | act | status, annotations, wait, merge, rearm, threads, notes, resolve, defer, handoff, reply, dismiss | facade-plugin | no | act | Open-PR loop: status\|annotations\|wait\|rearm\|threads\|resolve\|defer\|reply\|merge\|dismiss |
 | bro review cleanup | cleanup | cli | — | implementation-plugin | no | cleanup | Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run] |
@@ -38,7 +40,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 #### `flow` — 6 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro flow convoy | convoy | convoy | status, next, done, claim, pour, list, wait, run | implementation-plugin | no | convoy | Convoy execution over beads molecules: status\|next\|done\|pour\|list\|run |
 | bro flow loop | loop | loop | install, uninstall | implementation-plugin | no | loop | Autonomous backlog runner — claim → agent → gate → close → repeat |
@@ -49,7 +51,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 #### `fleet` — 19 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro fleet acp | acp | acp | proxy | host-adapter | no | acp | ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- &lt;agent cmd&gt;` the cascade edge |
 | bro fleet agents | agents | cli | status, up, run, down, steer, log, prune | implementation-plugin | no | agents | Agent supervisor — status\|up\|down over the orchestrator connectors |
@@ -61,7 +63,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 | bro fleet mcp | mcp | mcp | — | host-adapter | no | mcp | Stdio MCP server over the read planes — bro_&lt;plane&gt;_&lt;read&gt; tools |
 | bro fleet mode | mode | cli | get, set, list, clear, render | implementation-plugin | no | mode | Per-session behaviour mode — observe \| plan \| code \| review \| orchestrate; get, set, list, clear, render snapshots [--json] |
 | bro fleet otel | otel | otel | status, test, on, off | implementation-plugin | no | otel | Hook-first telemetry — status\|test\|on\|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl) |
-| bro fleet provider | provider | cli/server | serve, url, token, env | host-adapter | no | provider | Claude-facing Messages-API plane — host listener + url\|token\|env wiring helpers |
+| bro fleet provider | provider | cli/server | serve, ensure, url, token, env | host-adapter | no | provider | Claude-facing Messages-API plane — host listener + url\|token\|env wiring helpers |
 | bro fleet pulse | pulse | cli | — | implementation-plugin | no | pulse | Session-owned metronome — tick + mailbox beat every S seconds [S\|--no-notify\|--json\|-- &lt;cmd&gt;…] |
 | bro fleet resume | resume | cli | — | implementation-plugin | no | resume | Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run\|--json] |
 | bro fleet rig | rig | rig | sync, status, next, watch, install, uninstall | implementation-plugin | no | rig | Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync\|status\|watch\|install |
@@ -73,7 +75,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 #### `work` — 10 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro work drill | drill | drill | down, up, current, tree, list, park, wake, waiting, report, distill | facade-plugin | no | drill | Scoped descent over beads: down\|up\|current\|tree\|list\|report\|distill |
 | bro work exec | exec | cli/hooks | shell command | implementation-plugin | no | exec | Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj) |
@@ -88,7 +90,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 #### `self` — 11 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro self benchmark | benchmark | cli/dogfood | corpus, run, report | implementation-plugin | no | benchmark | Paired bare-vs-BRO workflow outcome benchmarks |
 | bro self dogfood | dogfood | cli | scenarios, run, status, report, benchmark | implementation-plugin | no | dogfood | Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict |
@@ -104,7 +106,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 #### `comms` — 4 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro comms bus | bus | core | serve, publish, subscribe, status | implementation-plugin | no | bus | Local event bus — serve/publish/subscribe agent events by topic |
 | bro comms msg | msg | cli | — | implementation-plugin | no | msg | Message a fleet session — ledger-resolved &lt;host&gt;:&lt;sid&gt;\|sid\|agentId\|orchestrator; inbox file on proven hosts + events record |
@@ -113,7 +115,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 #### `plan` — 4 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro plan ask | ask | ask | direct prompt, plan | facade-plugin | no | ask | Ask advisors — `bro ask --role search "prompt"` or `kind = "ask"` via `bro run` |
 | bro plan | plan | cli/plan | list, validate, describe | facade-plugin | no | plan | Plan contract — kinds, schema versions, shipped JSON Schemas: list\|validate\|describe |
@@ -122,27 +124,27 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 
 #### `mesh` — 2 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro mesh | mesh | mesh | me, peers list/add/remove, pull, inbox, request, claim, done, accept, reject, wait | facade-plugin | no | — | Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings |
 | bro mesh request | request | cli | — | implementation-plugin | no | request | Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo) |
 
 #### `spec` — 1 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro spec | spec | spec | status, show, list, check, drift, lint, key, new, migrate, tree, init | facade-plugin | no | — | Spec-driven development policy: status\|show\|list\|check\|drift\|lint\|key\|new\|migrate\|tree\|init |
 
 #### `pipeline` — 2 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro pipeline | pipeline | pipeline | run, accept, answer, delegate, wake | facade-plugin | no | — | Pipeline surface — run\|accept\|answer\|delegate\|wake: queue→run starter, verdict store, judge delegation, settled-run waker |
 | bro pipeline ship | ship | cli | status, abandon | implementation-plugin | no | ship | Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle |
 
 #### `ungrouped` — 12 command families
 
-| command | owner plugin | implementation package | subcommands / operands | layer | hidden | other spellings | current summary |
+| command | owner plugin | package/plugin evidence | subcommands / operands | layer | hidden | other spellings | current summary |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | bro acp-worker | acp-worker | acp | spawn unit | host-adapter | yes | — | ACP provider spawn unit — backends exec this; never typed |
 | bro check | check | cli | — | implementation-plugin | no | — | Run the repo sverka workflow — per-step stats + findings [--json] |
@@ -151,7 +153,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 | bro docs | docs | cli | internal dispatch | bootstrap-core | yes | — | Doc-type dispatch — `bro &lt;verb&gt; &lt;noun\|ref&gt;` (bro &lt;verb&gt; store\|task) |
 | bro doctor | doctor | cli | — | bootstrap-core | no | — | Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json] |
 | bro herdr | herdr | herdr-kit | status-view, session-view | host-adapter | yes | — | Herdr bridge — pane-facing helpers (status-view); spawned, never typed |
-| bro hooks | hooks | cli/hooks | internal hook dispatch | host-adapter | yes | — | Agent lifecycle hooks |
+| bro hooks | hooks | cli/hooks | event dispatch, install, uninstall, perf, status | host-adapter | yes | — | Agent lifecycle hooks |
 | bro plugins | plugins | cli + agent-plugins | list, install, uninstall | bootstrap-core | no | — | The BroPlugin registry — plugins for bro (commands, skills, config) |
 | bro router | router | cli | models, clients, providers, client, spawn-decide | implementation-plugin | no | — | The model router — the served catalog and the clients it renders for: models\|clients\|client &lt;id&gt; [--write] |
 | bro setup | setup | cli | — | bootstrap-core | no | — | Wire bro into the current repo |
