@@ -640,6 +640,24 @@ function finishInvocation(timing: InvocationTiming, outcome: InvocationOutcome):
   };
 }
 
+type InvocationContextBuild = { ok: true; context: HookContext } | { ok: false; message: string };
+
+function buildInvocationContext(
+  state: DispatchState,
+  phase: HookPhase,
+  pluginId: string,
+  emissionIsOpen: () => boolean
+): InvocationContextBuild {
+  try {
+    return { ok: true, context: contextFor(state, phase, pluginId, emissionIsOpen) };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `hook invocation context could not be constructed: ${errorText(err)}`,
+    };
+  }
+}
+
 async function invokePhase(
   state: DispatchState,
   phase: HookPhase,
@@ -660,7 +678,9 @@ async function invokePhase(
     return finish(undefined, true, 'locked handler has no registered implementation');
   }
   let emissionOpen = true;
-  const context = contextFor(state, phase, pluginId, () => emissionOpen);
+  const built = buildInvocationContext(state, phase, pluginId, () => emissionOpen);
+  if (!built.ok) return finish(undefined, true, built.message);
+  const { context } = built;
   try {
     const invoked = await invokeWithTimeout(handler, context, state.contract.timeoutMs);
     if (!invoked.ok) return finish(undefined, true, invoked.message, invoked.timedOut);

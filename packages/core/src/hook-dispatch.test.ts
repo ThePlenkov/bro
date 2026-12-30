@@ -495,6 +495,24 @@ test('a plugin cannot smuggle a classification key into an attention candidate',
   assert.match(result.veto?.message ?? '', /malformed result/);
 });
 
+test('a transform invocation context failure fails closed', async () => {
+  const handlers = new Map<string, HookPluginHandlers>([
+    [
+      '',
+      {
+        transform: () => {
+          throw new Error('handler must never run');
+        },
+      },
+    ],
+  ]);
+  const result = await dispatchForTest(ordering({ transform: [''] }), handlers);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.failure?.code, 'hook.transform_error');
+  assert.match(result.failure?.message ?? '', /invocation context could not be constructed/);
+  assert.equal(result.journal.handlers[0]?.code, 'hook.transform_error');
+});
+
 test('validate context has no emit while transform emission is queued with provenance', async () => {
   let validateEmit: unknown = 'present';
   const handlers = new Map<string, HookPluginHandlers>([
