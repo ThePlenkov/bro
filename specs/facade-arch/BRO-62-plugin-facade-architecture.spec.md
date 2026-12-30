@@ -68,7 +68,7 @@ of adversarial fusion audit, verdict "ready for spec-writing, zero blockers").
 ## Children
 
 | spec | owns |
-|---|---|
+| --- | --- |
 | BRO-63 slot-contract-resolution | slot shapes, setup algorithm, lockfile, runtime integrity |
 | BRO-64 ts-config-trust | defineConfig, layering, TOFU lifecycle, safe mode |
 | BRO-65 marketplace-namespaces | registry-as-git, multi-source, @broject namespace, aliases |

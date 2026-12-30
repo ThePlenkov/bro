@@ -79,7 +79,7 @@ per source before tagged-union fan-out, never as a cross-source merged limit.
 `task` is the agent's daily mutation and read surface for discrete work.
 
 | slot | contract |
-|---|---|
+| --- | --- |
 | `task.command` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
 | `task.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
 
@@ -94,16 +94,16 @@ type Task = { id:ID; revision:string; title:string; body?:string; type:TaskType;
 type NewTask = { title:string; body?:string; type?:TaskType; priority?:0|1|2|3|4; labels?:string[]; parent?:ID; deferUntil?:string };
 type TaskPatch = { title?:string; body?:string|null; type?:TaskType; priority?:0|1|2|3|4; labels?:string[]; parent?:ID|null; deferUntil?:string|null };
 type TaskCommandInput =
-  | { op:"create"; task:NewTask; actor:Actor; idempotencyKey:string }
-  | { op:"update"; id:ID; patch:TaskPatch; baseRevision:string; actor:Actor }
-  | { op:"claim"|"release"|"reopen"|"delete"; id:ID; actor:Actor }
-  | { op:"close"; id:ID; resolution:CloseResolution; actor:Actor; idempotencyKey:string }
-  | { op:"comment"; id:ID; body:string; actor:Actor; idempotencyKey:string }
-  | { op:"link"|"unlink"; link:TaskLink; actor:Actor };
+| { op:"create"; task:NewTask; actor:Actor; idempotencyKey:string } |
+| { op:"update"; id:ID; patch:TaskPatch; baseRevision:string; actor:Actor } |
+| { op:"claim" | "release" | "reopen" | "delete"; id:ID; actor:Actor } |
+| { op:"close"; id:ID; resolution:CloseResolution; actor:Actor; idempotencyKey:string } |
+| { op:"comment"; id:ID; body:string; actor:Actor; idempotencyKey:string } |
+| { op:"link" | "unlink"; link:TaskLink; actor:Actor }; |
 type TaskQueryInput =
-  | { op:"get"; id:ID } | { op:"ready"; actor?:string; limit:number }
-  | { op:"list"; status?:TaskStatus[]; labels?:string[]; assignee?:string; limit:number }
-  | { op:"dependencies"; id:ID; direction:"incoming"|"outgoing"|"both"; depth:number };
+| { op:"get"; id:ID } | { op:"ready"; actor?:string; limit:number } |
+| { op:"list"; status?:TaskStatus[]; labels?:string[]; assignee?:string; limit:number } |
+| { op:"dependencies"; id:ID; direction:"incoming" | "outgoing" | "both"; depth:number }; |
 ```
 
 Create defaults are type `task`, priority `2`, status `open`, and no labels.
@@ -143,7 +143,7 @@ or close tasks. The bd inventory also maps cluster-10 read intelligence here;
 its boundary is visibly unresolved in Open points rather than silently absorbed.
 
 | slot | contract |
-|---|---|
+| --- | --- |
 | `project.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
 
 ```ts
@@ -178,7 +178,7 @@ mutations are commands; observers attach to the event slot. Event observers are
 not the backend implementation and are never required for a mutation to commit.
 
 | slot | contract |
-|---|---|
+| --- | --- |
 | `coordinate.command` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
 | `coordinate.events` | `event` 1.0.0; modes `["multi"]`; phases `["observe"]`; maxReentrancyDepth `0`; timeout 2,000 ms |
 
@@ -190,19 +190,19 @@ type Lease = { key:string; owner:Actor; token:string; acquiredAt:string; expires
 type MergeLease = Lease & { lane:string };
 type CoordinateEvent = { type:"coordinate.gate_changed"|"coordinate.lease_changed"|"coordinate.merge_slot_changed"|"coordinate.state_changed"; at:string; actor:Actor; objectId:string; after:unknown };
 type CoordinateCommandInput =
-  | { op:"capabilities" }
-  | { op:"gate.create"; kind:GateKind; target:Record<string,unknown>; actor:Actor; idempotencyKey:string }
-  | { op:"gate.check"; id:ID; actor:Actor }
-  | { op:"gate.satisfy"|"gate.fail"|"gate.cancel"; id:ID; actor:Actor; reason?:string }
-  | { op:"lease.acquire"; key:string; ttlMs:number; actor:Actor }
-  | { op:"lease.heartbeat"; key:string; token:string; ttlMs:number; actor:Actor }
-  | { op:"lease.release"; key:string; token:string; actor:Actor }
-  | { op:"lease.reclaim"; key:string; ttlMs:number; evidence:string; actor:Actor }
-  | { op:"merge.acquire"; lane:string; ttlMs:number; actor:Actor }
-  | { op:"merge.heartbeat"; lane:string; token:string; ttlMs:number; actor:Actor }
-  | { op:"merge.release"; lane:string; token:string; actor:Actor }
-  | { op:"state.get"; dimension:string; key:string; actor:Actor }
-  | { op:"state.put"; dimension:string; key:string; value:unknown; baseRevision?:string; actor:Actor };
+| { op:"capabilities" } |
+| { op:"gate.create"; kind:GateKind; target:Record<string,unknown>; actor:Actor; idempotencyKey:string } |
+| { op:"gate.check"; id:ID; actor:Actor } |
+| { op:"gate.satisfy" | "gate.fail" | "gate.cancel"; id:ID; actor:Actor; reason?:string } |
+| { op:"lease.acquire"; key:string; ttlMs:number; actor:Actor } |
+| { op:"lease.heartbeat"; key:string; token:string; ttlMs:number; actor:Actor } |
+| { op:"lease.release"; key:string; token:string; actor:Actor } |
+| { op:"lease.reclaim"; key:string; ttlMs:number; evidence:string; actor:Actor } |
+| { op:"merge.acquire"; lane:string; ttlMs:number; actor:Actor } |
+| { op:"merge.heartbeat"; lane:string; token:string; ttlMs:number; actor:Actor } |
+| { op:"merge.release"; lane:string; token:string; actor:Actor } |
+| { op:"state.get"; dimension:string; key:string; actor:Actor } |
+| { op:"state.put"; dimension:string; key:string; value:unknown; baseRevision?:string; actor:Actor }; |
 ```
 
 `capabilities` returns `{gateKinds:GateKind[], maxStateBytes:number}`. Human,
@@ -245,7 +245,7 @@ is the strongest bd mapping and a primary dogfood target.
 one template encoding, not the contract and never a requirement.
 
 | slot | contract |
-|---|---|
+| --- | --- |
 | `workflow.command` | `command` 1.0.0; modes `["single"]`; timeout 30,000 ms |
 
 ```ts
@@ -255,9 +255,9 @@ type WorkflowNode = { key:string; title:string; body?:string; type?:TaskType; pr
 type WorkRef = { backend:string; id:ID; kind:"task"|"external" };
 type WorkflowInstance = { id:ID; templateName:string; templateHash:string; variables:Record<string,string|number|boolean>; status:"running"|"complete"|"cancelled"; nodes:{key:string; work?:WorkRef; state:"pending"|"created"|"closed"|"cancelled"}[] };
 type WorkflowCommandInput =
-  | { op:"instantiate"; template?:WorkflowTemplate; templateRef?:string; variables:Record<string,unknown>; actor:Actor; idempotencyKey:string }
-  | { op:"status"; instance:ID; actor:Actor }
-  | { op:"cancel"; instance:ID; actor:Actor; reason?:string };
+| { op:"instantiate"; template?:WorkflowTemplate; templateRef?:string; variables:Record<string,unknown>; actor:Actor; idempotencyKey:string } |
+| { op:"status"; instance:ID; actor:Actor } |
+| { op:"cancel"; instance:ID; actor:Actor; reason?:string }; |
 ```
 
 Exactly one of `template` or `templateRef` is present. Inline templates use the
@@ -301,7 +301,7 @@ must warn when the write implementation is inactive for query; that is visible
 operator configuration, not a gap to hide.
 
 | slot | contract |
-|---|---|
+| --- | --- |
 | `memory.write` | `command` 1.0.0; modes `["single"]`; timeout 5,000 ms |
 | `memory.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
 
@@ -310,11 +310,11 @@ type MemoryScope = "global"|"project"|"local"|"session";
 type MemoryKind = "note"|"kv"|"episode"|"lesson";
 type MemoryRecord = { id:ID; revision:string; key?:string; kind:MemoryKind; content:string; tags:string[]; scope:MemoryScope; createdAt:string; updatedAt:string; forgottenAt?:string };
 type MemoryWriteInput =
-  | { op:"remember"; key?:string; kind:"note"|"kv"|"episode"; content:string; tags?:string[]; scope:MemoryScope; baseRevision?:string; actor:Actor; idempotencyKey:string }
-  | { op:"forget"; id:ID; actor:Actor; reason?:string };
+| { op:"remember"; key?:string; kind:"note" | "kv" | "episode"; content:string; tags?:string[]; scope:MemoryScope; baseRevision?:string; actor:Actor; idempotencyKey:string } |
+| { op:"forget"; id:ID; actor:Actor; reason?:string }; |
 type MemoryQueryInput =
-  | { op:"get"; id:ID; includeForgotten?:boolean } | { op:"get-key"; key:string; scope?:MemoryScope; includeForgotten?:boolean }
-  | { op:"recall"; text:string; match?:"substring"|"semantic"; kinds?:MemoryKind[]; tags?:string[]; scope?:MemoryScope; includeForgotten?:boolean; limit:number };
+| { op:"get"; id:ID; includeForgotten?:boolean } | { op:"get-key"; key:string; scope?:MemoryScope; includeForgotten?:boolean } |
+| { op:"recall"; text:string; match?:"substring" | "semantic"; kinds?:MemoryKind[]; tags?:string[]; scope?:MemoryScope; includeForgotten?:boolean; limit:number }; |
 ```
 
 `remember` is upsert when `key` is present and create otherwise; `kv` requires
@@ -351,15 +351,15 @@ store can be an additional query provider without becoming the write store.
 does not create a storage-administration or log-management API.
 
 | slot | contract |
-|---|---|
+| --- | --- |
 | `audit.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
 
 ```ts
 type AuditObjectKind = "task"|"gate"|"lease"|"merge_slot"|"state"|"workflow"|"memory";
 type AuditEvent = { id:ID; at:string; sequence?:number; actor:Actor; action:string; object:{kind:AuditObjectKind; id:ID}; details:{before?:unknown; after?:unknown; reason?:string; [key:string]:unknown}; nativeEventId?:string };
 type AuditQueryInput =
-  | { op:"tail"; since?:string; until?:string; actions?:string[]; objectKind?:AuditObjectKind; objectId?:ID; limit:number }
-  | { op:"history"|"provenance"; objectKind:AuditObjectKind; objectId:ID; limit:number };
+| { op:"tail"; since?:string; until?:string; actions?:string[]; objectKind?:AuditObjectKind; objectId?:ID; limit:number } |
+| { op:"history" | "provenance"; objectKind:AuditObjectKind; objectId:ID; limit:number }; |
 ```
 
 Every implementation filling a mutating work slot must record enough normalized
@@ -395,7 +395,7 @@ probed only through documented inputs and must fail `unsupported` when absent.
 Passing one facade's tests never substitutes for another's.
 
 | facade | mandatory non-bd vectors |
-|---|---|
+| --- | --- |
 | `task` | create/get/defaults; stale revision; same-actor and double-actor claim; release; close/reopen; idempotent retry; link direction; cycle rejection; ready exclusion; comments; delete making `get` miss; tagged multi-source provenance |
 | `project` | fixed two-level tree, diamond dependency, blocked leaf; exact rollup counts; descendant deduplication; legacy cycle reporting; blocked/actionable partition |
 | `coordinate` | truthful capabilities; one winner in competing acquire; wrong-token heartbeat; wrong-owner release; reclaim before/after expiry; merge exclusion; state CAS; timer/human gates; terminal immutability; event names and payloads |

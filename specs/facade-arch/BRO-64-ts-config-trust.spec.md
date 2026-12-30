@@ -144,7 +144,7 @@ they are the operator's own machine and the operator's own risk.
 The content hash of a config file covers the transitive closure of its
 relative imports within the repository:
 
-```
+```text
 configHash(path) = sha256(canonical)
 canonical = concatenation, sorted by normalized repo-relative path, of
             "<relpath>\0<sha256(file bytes)>\0" for every file in the closure

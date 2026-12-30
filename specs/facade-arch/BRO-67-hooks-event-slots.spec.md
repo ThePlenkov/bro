@@ -58,9 +58,9 @@ keys in lexicographic order by UTF-16 code unit and numbers serialized by
 
 ```ts
 type JsonValue =
-  | string | number | boolean | null
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+| string | number | boolean | null |
+| JsonValue[] |
+| { [key: string]: JsonValue }; |
 
 interface HookContext {
   eventId: string;
@@ -82,9 +82,9 @@ transform and observe handlers. Validate handlers receive no `emit`.
 
 ```ts
 type ValidateResult =
-  | void
-  | { decision: "allow" }
-  | { decision: "veto"; code: string; message: string; details?: JsonValue };
+| void |
+| { decision: "allow" } |
+| { decision: "veto"; code: string; message: string; details?: JsonValue }; |
 
 type TransformResult = void | { payload: JsonValue }; // complete replacement
 type ObserveResult = void;
@@ -248,13 +248,13 @@ The core catalog uses the `@broject` namespace required for everything
 shipping in bro itself. Each id is both event name and canonical slot id.
 
 | slot id | phases | depth cap | payload contract | veto effect |
-|---|---|---:|---|---|
+| --- | --- | ---: | --- | --- |
 | `@broject/event.session.start` | validate, transform, observe | 0 | `{ session: { id, host }, invocation: { argv, cwd, repoPath? }, extensions? }` | session initialization is refused |
-| `@broject/event.session.end` | observe | 0 | `{ session: { id }, reason: "completed" \| "failed" \| "aborted", exitCode?, extensions? }` | none |
+| `@broject/event.session.end` | observe | 0 | `{ session: { id }, reason: "completed" \|"failed" \|"aborted", exitCode?, extensions? }` | none |
 | `@broject/event.command.pre` | validate, transform, observe | 0 | `{ command: { id, name, argv, cwd }, sessionId?, extensions? }` | command is not executed |
 | `@broject/event.command.post` | transform, observe | 0 | `{ command: { id, name, argv, cwd }, sessionId?, result: { exitCode, durationMs }, error?: { code, message }, extensions? }` | none |
 | `@broject/event.gate.pre` | validate, transform, observe | 0 | `{ gate: { id, kind, action, target? }, sessionId?, extensions? }` | gate action is not attempted |
-| `@broject/event.gate.post` | observe | 0 | `{ gate: { id, kind, action, target? }, sessionId?, result: { decision: "pass" \| "fail" \| "blocked", reasons: string[] }, durationMs, extensions? }` | none |
+| `@broject/event.gate.post` | observe | 0 | `{ gate: { id, kind, action, target? }, sessionId?, result: { decision: "pass" \|"fail" \|"blocked", reasons: string[] }, durationMs, extensions? }` | none |
 
 Scalar fields are strings unless numeric type is explicit; `exitCode` is an
 integer and `durationMs` is a non-negative number. `argv` and `reasons` are

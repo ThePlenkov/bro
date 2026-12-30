@@ -34,7 +34,7 @@ decision, steps 1–3.
 
 ```ts
 export type TrustTier =
-  | "core" | "verified" | "org" | "local" | "untrusted" | "distilled";
+| "core" | "verified" | "org" | "local" | "untrusted" | "distilled"; |
 ```
 
 The tier is a fact about **origin**, assigned at setup time — never
@@ -42,7 +42,7 @@ self-declared by the plugin, never upgraded by the plugin, never inferred
 at runtime. A plugin manifest field claiming a tier is ignored.
 
 | tier | origin | what it may fill |
-|---|---|---|
+| --- | --- | --- |
 | `core` | ships inside bro itself | everything |
 | `verified` | reviewed in the official registry, hash-pinned and signature-verified | everything, including agent-hooks and core-hooks |
 | `org` | private registry sources the operator explicitly added to config | everything |

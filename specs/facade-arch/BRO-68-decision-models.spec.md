@@ -35,7 +35,7 @@ through the same machinery as everything else; the mechanical defaults live
 in bootstrap-core so the system boots with zero decision-model plugins.
 
 | role | slot id | job | context budget | invocation | cardinality / fallback |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | arbiter | `decide.arbiter` | attention allocation: what the agent sees in hooks | hundreds of tokens per decision | frequent, async/precomputed only — never synchronous in a hook | single; v1 unfilled by design, static priority table is the fallback |
 | advisor | `decide.advisor` | expert audit on request | tens of thousands of tokens | rare, manual operator/agent invocation only | single; unfilled = advisor commands loudly unavailable |
 | scorer | `decide.scorer` | arena evaluation per rubric | medium | per arena run, inside the arena harness only | single; unfilled = verification-grounded (deterministic) scoring only |

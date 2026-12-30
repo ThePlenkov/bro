@@ -210,7 +210,7 @@ is a mirror, not a jointly authored tracker.
 Endpoints in this table are relative to `/repos/{owner}/{repo}`.
 
 | operation | endpoint |
-|---|---|
+| --- | --- |
 | read parent | `GET /issues/{issue_number}/parent` |
 | list sub-issues | `GET /issues/{parent_number}/sub_issues` |
 | attach/reparent | `POST /issues/{parent_number}/sub_issues` with `sub_issue_id`, `replace_parent: true` |
