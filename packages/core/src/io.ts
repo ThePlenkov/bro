@@ -3,7 +3,7 @@
  *  that code funnels through this module so the dynamic-path surface is
  *  auditable in one place instead of spread across consumers.
  *
- *  Three path classes reach this seam, and all are safe by construction:
+ *  Four path classes reach this seam, and all are safe by construction:
  *
  *  1. Operator-named setup plumbing — the `.bro/bro.lock` path and its
  *     temporary sibling under a caller-resolved root. The operator (or
@@ -17,6 +17,10 @@
  *     absolute paths and dot segments before joining below the plugin
  *     root, then uses the non-following lstat view on every tree
  *     component so a symlink cannot redirect the read outside the tree.
+ *  4. Root-contained config closures — the setup-config scanner starts at
+ *     an operator-named config path, resolves only statically declared
+ *     module specifiers, and realpath-checks restricted closures before
+ *     reading. The scanner's caller owns the root boundary.
  *
  *  The legacy fs calls elsewhere in core predate this seam and migrate
  *  into it as their slices are touched — do not replicate the old
@@ -31,7 +35,9 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  statSync,
   writeFileSync,
   type Dirent,
 } from 'node:fs';
@@ -108,6 +114,30 @@ export function ioLstatKind(path: string): IoLstatKind {
     directory: stat.isDirectory(),
     symbolicLink: stat.isSymbolicLink(),
   };
+}
+
+export type IoPathKind = 'file' | 'directory' | 'other';
+
+/** Classify a scanner-resolved path, following a symlink to the target it
+ *  names. Absence is null; permission and I/O errors remain loud. */
+export function ioPathKind(path: string): IoPathKind | null {
+  try {
+    const stat = statSync(path);
+    if (stat.isFile()) return 'file';
+    if (stat.isDirectory()) return 'directory';
+    return 'other';
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+/** Canonical target of a scanner-resolved path. The caller compares this
+ *  with its ownership boundary before any content is trusted. */
+export function ioRealpath(path: string): string {
+  // NOSONAR tssecurity:S8707 — root-contained scanner path; boundary checked by the config resolver
+  return realpathSync(path);
 }
 
 /** Directory entries of a root-contained walk directory, with filenames

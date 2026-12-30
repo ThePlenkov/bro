@@ -621,6 +621,37 @@ export {
 } from './resolution.ts';
 export { readResolutionInputFile } from './resolution-input.ts';
 export type { ResolutionInputFile } from './resolution-input.ts';
+export {
+  composeConfig,
+  layerSetupConfigs,
+  validateSetupConfigShape,
+} from './setup-config.ts';
+export type { BroSetupConfig, SetupConfigPreset } from './setup-config.ts';
+export {
+  evaluateSetupConfigFile,
+  hashSetupConfigFile,
+} from './setup-config-eval.ts';
+export type {
+  SetupConfigEvalOptions,
+  SetupConfigEvaluation,
+  SetupConfigHash,
+  VerifiedPresetResolver,
+} from './setup-config-eval.ts';
+export {
+  discoverSetupConfigFiles,
+  globalSetupConfigPath,
+  loadSetupConfig,
+  setupRepoRoot,
+} from './setup-config-load.ts';
+export type {
+  LoadSetupConfigOptions,
+  LoadedSetupConfigLayer,
+  SetupConfigDiscoveryOptions,
+  SetupConfigFileHit,
+  SetupConfigLayer,
+  SetupConfigLoadResult,
+  SetupConfigTrustClass,
+} from './setup-config-load.ts';
 export type {
   EmittedResolution,
   EventPhase,
