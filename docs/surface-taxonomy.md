@@ -66,7 +66,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 | bro fleet provider | provider | cli/server | serve, ensure, url, token, env | host-adapter | no | provider | Claude-facing Messages-API plane — host listener + url\|token\|env wiring helpers |
 | bro fleet pulse | pulse | cli | — | implementation-plugin | no | pulse | Session-owned metronome — tick + mailbox beat every S seconds [S\|--no-notify\|--json\|-- &lt;cmd&gt;…] |
 | bro fleet resume | resume | cli | — | implementation-plugin | no | resume | Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run\|--json] |
-| bro fleet rig | rig | rig | sync, status, next, watch, install, uninstall | implementation-plugin | no | rig | Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync\|status\|watch\|install |
+| bro fleet rig | rig | cli + rig | sync, status, next, watch, install, uninstall | implementation-plugin | no | rig | Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync\|status\|watch\|install; `next` is the lifecycle re-entry engine |
 | bro fleet serve | serve | cli/server | — | host-adapter | no | serve | Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N] |
 | bro fleet sessions | sessions | cli | resume | implementation-plugin | no | sessions | Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json] |
 | bro fleet status | status | cli + session-store | — | implementation-plugin | no | status | The compact live board — beads + fleet + drill + git [--json\|--deep] |
@@ -84,7 +84,7 @@ Inventory caveat: PR #1894 is machine-generated and complete for command familie
 | bro work queue | queue | cli | add/enqueue, ls, drill, bump, rm | implementation-plugin | no | queue | Frame-scoped intake queue: ls\|drill\|bump\|rm — rank-ordered items that promote to frames |
 | bro work stamp | stamp | cli/buildstamp | read, record | implementation-plugin | no | stamp | Attribute shared-output writes — record/read the last build stamp |
 | bro work sweep | sweep | cli | status, open, distill, run | implementation-plugin | no | sweep | Bead lifecycle sweep: open\|status\|distill\|run — stale-open close, harvest, archive → prune |
-| bro work sync | sync | cli/data-ref | push default, pull | implementation-plugin | no | sync | Push/pull artifact dirs on refs/bro/data [--pull] |
+| bro work sync | sync | cli/data-ref | push default, pull | implementation-plugin | no | sync | Push/pull artifact dirs on refs/bro/data [--pull]; when `sync.beads` is enabled (default), replicate configured task stores on both push and pull |
 | bro work unwind | unwind | drill | alias of drill up | facade-plugin | no | unwind | Alias for `drill up` |
 | bro work | work | cli | enter, leave, list, prune | facade-plugin | no | — | Parallel-friendly worktrees: enter\|leave\|list\|prune |
 
@@ -375,9 +375,9 @@ Sorted by target facade. “Composing” means the command may call more than on
 | comms | bro comms notify | facade verb | mailbox write |
 | comms | bro comms sinks | facade verb | outbound sink inspection/probe |
 | learning | bro work drill | facade verb; split tree reads | frames capture result/prevention knowledge; pure hierarchy reads can project through project |
-| learning | bro self learn | facade verb | lesson CRUD/capture/probe; BRO-71 excludes lessons from memory.write |
+| learning | bro self learn | facade verb | lesson CRUD/capture/probe; current lessons live in bd kv, and BRO-71 excludes lesson/drill state from memory.write |
 | learning | bro work queue | facade verb; possible task projection | frame intake and promotion; open question whether this is generic task ordering |
-| learning | bro self retrospect | facade verb | retro capture/record/status are learning artifact lifecycle; prevention actions write task |
+| learning | bro self retrospect | facade verb | retro capture/record/status are learning artifact lifecycle; current retro/wtf/prevention records are task beads, including memory-sink prevention intents |
 | provider | bro self providers | facade verb | provider catalog, models, registration, smoke tests |
 | provider | bro plan query | facade verb | raw connector query fan-out is provider infrastructure, not work data |
 | core | bro check | core | repository verification machinery |
@@ -389,14 +389,14 @@ Sorted by target facade. “Composing” means the command may call more than on
 | core | bro plan | transitional core; then retire | plan schema registry is superseded by typed slot contracts unless Petr keeps human plan files |
 | core | bro plugins | bootstrap core | plugin registry inspection/install |
 | core | bro self profile | core config projection | composition of config layers belongs to config machinery |
-| core | bro fleet rig | core | installation freshness/self-maintenance, not work data |
+| core + workflow | bro fleet rig | split command | sync/status/watch/install are installation freshness/self-maintenance; `next` is lifecycle re-entry and belongs with workflow/session orchestration |
 | core | bro setup | bootstrap core | setup/resolution/lockfile writer |
 | core | bro spec | core spec machinery | spec system remains core per audit charter |
 | core | bro flow test | core | developer verification lane, not an agent work facade |
 | core | bro self update | core | self-update and host refresh |
 | retire/merge | bro acp-worker | retire as typed command | spawn unit remains an internal artifact of provider/session implementations |
 | retire/merge | bro plan run | merge into owning facades | generic kind-dispatched plans conflict with typed slot invocation; keep only as transition adapter |
-| retire/merge | bro work sync | retire as facade | artifact/data-ref push-pull is backend storage administration forbidden by BRO-71; keep inside implementations or mirror machinery |
+| retire/merge | bro work sync | retire as facade | artifact/data-ref push-pull plus configured task-store replication are backend storage administration forbidden as a user facade by BRO-71; keep inside implementations or mirror machinery |
 | retire/merge | bro work unwind | merge into drill | one alias is not a facade |
 | retire/merge | bro self wtf | merge into retrospect capture | alias retained only as compatibility shim |
 
@@ -442,7 +442,7 @@ Sorted by target facade. “Composing” means the command may call more than on
 | providers | @broject/providers | Provider bindings for bro — the typed provider registry's per-kind clients (systemone typed calls, openai-compat chat, acp sessions, cli command templates); consumers stay vendor-blind | convert to provider implementation/registry plugin |
 | query | @broject/query | Cross-provider GraphQL query plans for bro — raw fan-out over connectors, deterministic merged results | merge into provider plane or retain as raw-query implementation — open judgment call |
 | retro | @broject/retro | Retrospect engine for bro — TOML retro plans fan prevention actions out to beads, skills, rules | convert to learning implementation plugin |
-| rig | @broject/rig | bro lifecycle engine — the re-entry verdict and fleet ownership plane over durable state (specs bro-oy3k1, bro-jamp7) | merge into core lifecycle/update machinery — machine maintenance is not domain work |
+| rig | @broject/rig | bro lifecycle engine — the re-entry verdict, convoy/loop/drive runner policies, fixer helpers, and fleet/worktree ownership checks over durable state (specs bro-oy3k1, bro-jamp7) | split — runner policies move to workflow implementations, drive/fixer policy to review implementations composed with session spawning, and ownership/worktree checks to session/workspace implementations |
 | router-routes | @broject/router-routes | router-routes — the route table: TOML routes, the candidate builder, and the resolver | merge into brouter — routing table is internal implementation detail |
 | router-store | @broject/router-store | router-store — the router's own ledger: the health facts a route decision reads | merge into brouter — outcome ledger is internal implementation detail |
 | session-store | @broject/session-store | session-store facade — backend-neutral bro session storage contract | split contract from backends; absorb ahp-session-store as one backend |
@@ -457,7 +457,6 @@ Sorted by target facade. “Composing” means the command may call more than on
 - `acpx` → `acp`: ACP packaging currently has two axes without a documented contract difference.
 - `command` → bootstrap-core: the command primitive is seed machinery, not a capability plugin.
 - `brose` → `brotocol` or internal-only library: markdown templating has no independent agent facade.
-- `rig` → core lifecycle/update machinery: checkout freshness is installation maintenance, not domain work.
 
 ### Split proposals
 
@@ -467,6 +466,7 @@ Sorted by target facade. “Composing” means the command may call more than on
 - `session-store`: split the backend-neutral contract from bd/file/AHP implementations.
 - `acp`: split protocol/model libraries from host-adapter edges and spawn units.
 - `agent-plugins`: keep host adapters separate from one another; do not let a shared adapter core become a runtime resolution mechanism.
+- `rig`: separate the `bro rig` checkout-refresh command from `@broject/rig`'s lifecycle engine; the package splits across workflow, review, session, and workspace implementations rather than moving into update machinery.
 
 ### Retire or demote
 
@@ -484,7 +484,7 @@ Sorted by target facade. “Composing” means the command may call more than on
 4. Are TOML plan files (`bro run`, `bro plan`, `kind = ...`) a permanent user authoring format or only migration glue?
 5. Confirm facade-first machine naming (`bro <facade> <op>`) and the retirement schedule for flat/group aliases.
 6. Should `serve`, `provider`, `mcp`, and `acp` be modeled as server facade projections, host adapters, or both with separate package boundaries?
-7. Does `memory.write` ever store retro episodes, or are all retro/lesson artifacts exclusively owned by `learning`?
+7. BRO-71 allows `memory.write` for `kind:"episode"` but forbids lesson/drill writes; current code stores lessons in bd kv and retros as task beads. Ratify whether retrospective process episodes may move to `memory.write` as episodes, or whether `learning` owns all retrospective artifacts.
 8. Is `bro sync` eliminated outright, or is artifact synchronization part of tracker/backend mirroring under BRO-72?
 9. Do `check` and `test` remain core verification commands, or is a verification/quality facade required?
 10. What exactly is the mesh facade after BRO-73 assigns cross-instance coordination semantics to `coordinate`?
@@ -499,19 +499,20 @@ Ordering follows dependency, not command count. A cluster migrates only when its
 | 1 | hook bus and audit skeleton | hooks, otel, guard, exec, trace, telemetry | BRO-67; event catalog and audit provenance needed before facade mutations | catalog events emit with provenance; no model import edge from hooks |
 | 2 | coordinate | claim, wait, goal, parts of watch/fleet/pulse | BRO-71; strongest bd mapping; required by merge lanes, gates, network coordination | non-bd conformance vectors plus bd backend pass |
 | 3 | task and project | next, sweep, status, parts of drill/queue | BRO-71; coordinate task gates need task ids; project reads replace bd graph access | task/project conformance green without bd; direct bd calls removed from migrated commands |
-| 4 | workflow | convoy, pipeline, loop, ship, remaining plan/run transition | task + coordinate; workflow creates tasks and waits on gates | one bd workflow backend and one non-bd conformance backend pass |
-| 5 | learning and memory | retrospect, wtf alias, learn, drill, queue | task exists for prevention actions; memory/write boundary must be ratified | lesson/retro ownership explicit; memory write/query fan-out conformance green |
-| 6 | review | react, debt, act, merge, drive, PR-side ship evidence | coordinate merge lanes; session spawn for drive; provider only where judge participates | GitHub and GitLab implementations pass the same review contract |
-| 7 | session and workspace | fleet, sessions, mode, agents, delegate, daemon, resume, pulse, archive; work, stack, cleanup, groom, stamp | gap specs required; review drive and workflow runners need spawn/worktree primitives | session/workspace contracts ratified and two host/worktree backends pass |
-| 8 | comms | notify, msg, sinks, bus | session identity and hook event plane | mailbox/bus/sink operations are slot-backed with trust enforcement |
-| 9 | provider and decision | providers, router, ask, query, judge, watchdog | provider invocation cannot be a hook hot path; decision roles come from BRO-68 | decide.router/advisor contracts green; hook hot-path dependency check proves no model call |
-| 10 | mesh | mesh, request, external-wait target resolution | coordinate network semantics from BRO-73; task/workflow ids stable | two-instance claim propagation and request lifecycle pass |
-| 11 | arena | dogfood, benchmark | session, provider, decision scorer, workspace isolation | frozen runner executes repeated three-arm experiment and exports BRO-20 rows |
-| 12 | skills lifecycle | skills | filled slot table and trust quarantine must exist before dormancy is meaningful | active/dormant projection is lockfile-only; no runtime rescan |
-| 13 | mirror and server/MCP projections | serve, mcp, provider listener, BRO-72 mirror commands | mirror writes depend on task/audit; server/MCP project every prior filled slot | endpoint/tool list exactly matches lockfile projection; no endpoint without a filled slot |
+| 4 | session/workspace prerequisite spine | — (no command migration) | gap specs and minimal spawn/worktree implementations are prerequisites for workflow runners and review drive | session/workspace contracts ratified; minimal spawn/worktree conformance passes |
+| 5 | workflow | convoy, pipeline, loop, ship, remaining plan/run transition | task + coordinate + session/workspace prerequisite spine; workflow creates tasks and waits on gates | one bd workflow backend and one non-bd conformance backend pass |
+| 6 | learning and memory | retrospect, wtf alias, learn, drill, queue | task exists for prevention actions; BRO-71's memory.write boundary must be implemented | lesson/retro ownership explicit; memory write/query fan-out conformance green |
+| 7 | review | react, debt, act, merge, drive, PR-side ship evidence | coordinate merge lanes plus session spawn for drive; provider only where judge participates | GitHub and GitLab implementations pass the same review contract |
+| 8 | session and workspace command migration | fleet, sessions, mode, agents, delegate, daemon, resume, pulse, archive; work, stack, cleanup, groom, stamp | prerequisite spine exists; remaining supervisor/session/worktree commands migrate without changing facade contracts | two host/worktree backends pass; no direct session-store or raw worktree access remains in migrated commands |
+| 9 | comms | notify, msg, sinks, bus | session identity and hook event plane | mailbox/bus/sink operations are slot-backed with trust enforcement |
+| 10 | provider and decision | providers, router, ask, query, judge, watchdog | provider invocation cannot be a hook hot path; decision roles come from BRO-68 | decide.router/advisor contracts green; hook hot-path dependency check proves no model call |
+| 11 | mesh | mesh, request, external-wait target resolution | coordinate network semantics from BRO-73; task/workflow ids stable | two-instance claim propagation and request lifecycle pass |
+| 12 | arena | dogfood, benchmark | session, provider, decision scorer, workspace isolation | frozen runner executes repeated three-arm experiment and exports BRO-20 rows |
+| 13 | skills lifecycle | skills | filled slot table and trust quarantine must exist before dormancy is meaningful | active/dormant projection is lockfile-only; no runtime rescan |
+| 14 | mirror and server/MCP projections | serve, mcp, provider listener, BRO-72 mirror commands | mirror writes depend on task/audit; server/MCP project every prior filled slot | endpoint/tool list exactly matches lockfile projection; no endpoint without a filled slot |
 
 Migration rule: do not migrate a command by renaming it. A command is migrated only when its implementation calls the typed facade contract, its backend access is inside a locked implementation plugin, and its output carries provenance. Aliases may persist, but the implementation path must not.
 
 ## Decision summary
 
-Petr must ratify: the 19-facade list or amend it; the gap-spec owners; facade-first naming; the plan-file retirement policy; the storage-administration retirement of `bro sync`; and the ownership of drill/queue/goal. Everything else in this document is mechanical derivation from those decisions.
+Petr must ratify: the 19-facade list or amend it; the gap-spec owners; facade-first naming; the plan-file retirement policy; the storage-administration retirement of `bro sync`; the memory/learning episode boundary; and the ownership of drill/queue/goal. Everything else in this document is mechanical derivation from those decisions.
