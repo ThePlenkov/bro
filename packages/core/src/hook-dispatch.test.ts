@@ -538,6 +538,32 @@ test('validate context has no emit while transform emission is queued with prove
   });
 });
 
+test('emission admission reports unknown slot before depth rejection', async () => {
+  const target = '@broject/event.not-locked';
+  const handlers = new Map<string, HookPluginHandlers>([
+    [
+      'emitter',
+      {
+        transform: context => {
+          context.emit?.({ slotId: target, payload: {} });
+        },
+      },
+    ],
+  ]);
+  const lock = lockWith(Object.fromEntries([[SIGNAL_ID, ordering({ transform: ['emitter'] })]]));
+  const result = await dispatcher({ handlers, lock }).dispatch({
+    slotId: SIGNAL_ID,
+    payload: commandPayload(),
+    depth: 1,
+    emittedBy: { pluginId: 'parent-plugin', eventId: 'parent-event' },
+  });
+  assert.equal(result.emitted.length, 0);
+  assert.deepEqual(
+    result.emissionRejections.map(rejection => rejection.code),
+    ['hook.event_unknown_slot']
+  );
+});
+
 test('emission to a locked slot without an event contract fails closed', async () => {
   const target = '@broject/event.uncontracted';
   const handlers = new Map<string, HookPluginHandlers>([

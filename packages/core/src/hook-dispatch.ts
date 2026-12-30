@@ -555,19 +555,19 @@ function acceptEmission(
   event: HookEmission,
   emittedBy: { pluginId: string; eventId: string }
 ): void {
-  if (state.depth === 1) {
-    emissionRejection(state, emittedBy, {
-      targetSlotId: event.slotId,
-      code: 'hook.reentrancy_depth_exceeded',
-      reason: 'a depth-1 emission would create depth 2',
-    });
-    return;
-  }
   if (!lockedSlotKnown(state, event.slotId)) {
     emissionRejection(state, emittedBy, {
       targetSlotId: event.slotId,
       code: 'hook.event_unknown_slot',
       reason: 'target slot is absent from the locked hook table',
+    });
+    return;
+  }
+  if (state.depth === 1) {
+    emissionRejection(state, emittedBy, {
+      targetSlotId: event.slotId,
+      code: 'hook.reentrancy_depth_exceeded',
+      reason: 'a depth-1 emission would create depth 2',
     });
     return;
   }
