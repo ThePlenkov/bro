@@ -584,11 +584,11 @@ export type {
 export {
   defaultBroLockPath,
   emitBroLockResolution,
-  readResolutionInputFile,
   resolveBroLock,
   runBroLockSetup,
   SetupResolutionError,
 } from './resolution.ts';
+export { readResolutionInputFile } from './resolution-input.ts';
 export type {
   EmittedResolution,
   EventPhase,

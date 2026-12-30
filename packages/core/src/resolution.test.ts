@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +10,7 @@ import {
   type SlotContract,
 } from './slot-contract.ts';
 import {
+  defaultBroLockPath,
   emitBroLockResolution,
   type HookOrderHints,
   type ResolutionPlugin,
@@ -17,6 +19,7 @@ import {
   resolveBroLock,
   runBroLockSetup,
 } from './resolution.ts';
+import { readResolutionInputFile } from './resolution-input.ts';
 import { tmpDir } from './testtmp.ts';
 import { hashPluginTree } from './tree-manifest.ts';
 
@@ -61,15 +64,24 @@ function plugin(
   ref: string,
   slot: string,
   semver = '^2',
-  origin?: ResolutionPlugin['origin'],
-  phases?: ('validate' | 'transform' | 'observe')[]
+  options: {
+    origin?: ResolutionPlugin['origin'];
+    phases?: ('validate' | 'transform' | 'observe')[];
+  } = {}
 ): ResolutionPlugin {
   const artifact = makeArtifact(ref.slice(1).replace('/', '-'));
+  const origin = options.origin ?? {
+    type: 'file',
+    path: artifact.path,
+    treeHash: artifact.treeHash,
+  };
   return {
     ref,
     version: '1.0.0',
-    origin: origin ?? { type: 'file', path: artifact.path, treeHash: artifact.treeHash },
-    implements: [{ slot, semver, ...(phases === undefined ? {} : { phases }) }],
+    origin,
+    implements: [
+      { slot, semver, ...(options.phases === undefined ? {} : { phases: options.phases }) },
+    ],
   };
 }
 
@@ -90,9 +102,7 @@ function distilledPlugin(
   artifact: { path: string; treeHash: string }
 ): ResolutionPlugin {
   return plugin(ref, QUERY.id, '^2', {
-    type: 'distilled',
-    path: artifact.path,
-    treeHash: artifact.treeHash,
+    origin: { type: 'distilled', path: artifact.path, treeHash: artifact.treeHash },
   });
 }
 
@@ -180,12 +190,14 @@ test('step 1 leaves registry network fetch to BRO-65 with a structured diagnosti
 test('verified-tier signatures are behind the verifier seam; absence is a structured not-implemented failure', () => {
   const artifact = makeArtifact('verified');
   const p = plugin('@broject/search-a', QUERY.id, '^2', {
-    type: 'registry',
-    registry: 'official',
-    source: 'official',
-    artifactPath: artifact.path,
-    treeHash: artifact.treeHash,
-    signature: 'sig',
+    origin: {
+      type: 'registry',
+      registry: 'official',
+      source: 'official',
+      artifactPath: artifact.path,
+      treeHash: artifact.treeHash,
+      signature: 'sig',
+    },
   });
   assert.equal(
     errorCode(() => resolveBroLock(input({ contracts: [QUERY], plugins: [p], slots: {} }))),
@@ -213,12 +225,14 @@ test('step 2 assigns trust tiers from origin, including explicit untrusted insta
   const plugins = rows.map(([registry, _tier], index) => {
     const artifact = makeArtifact(`tier-${registry}`);
     return plugin(`@broject/p${index}`, QUERY.id, '^2', {
-      type: 'registry',
-      registry,
-      source: registry,
-      artifactPath: artifact.path,
-      treeHash: artifact.treeHash,
-      signature: 'sig',
+      origin: {
+        type: 'registry',
+        registry,
+        source: registry,
+        artifactPath: artifact.path,
+        treeHash: artifact.treeHash,
+        signature: 'sig',
+      },
     });
   });
   const verifier = { verifyVerifiedSignature: () => ({ ok: true }) as const };
@@ -233,10 +247,12 @@ test('step 2 assigns trust tiers from origin, including explicit untrusted insta
   );
   const localArtifact = makeArtifact('local-untrusted');
   const untrusted = plugin('@broject/u', QUERY.id, '^2', {
-    type: 'file',
-    path: localArtifact.path,
-    treeHash: localArtifact.treeHash,
-    untrusted: true,
+    origin: {
+      type: 'file',
+      path: localArtifact.path,
+      treeHash: localArtifact.treeHash,
+      untrusted: true,
+    },
   });
   const explicit = resolveBroLock(input({ contracts, plugins: [untrusted], slots: {} }));
   assert.equal(explicit.lock.plugins['@broject/u']?.trustTier, 'untrusted');
@@ -244,18 +260,15 @@ test('step 2 assigns trust tiers from origin, including explicit untrusted insta
 
 test('step 3 denies untrusted artifacts event slots and host-adapter hooks', () => {
   const artifact = makeArtifact('untrusted-event');
-  const p = plugin(
-    '@broject/hooks',
-    EVENT.id,
-    '^1',
-    {
+  const p = plugin('@broject/hooks', EVENT.id, '^1', {
+    origin: {
       type: 'file',
       path: artifact.path,
       treeHash: artifact.treeHash,
       untrusted: true,
     },
-    ['transform']
-  );
+    phases: ['transform'],
+  });
   assert.equal(
     errorCode(() =>
       resolveBroLock(
@@ -312,6 +325,52 @@ test('an exact approved distilled tree hash passes the quarantine gate', () => {
   });
   assert.deepEqual(result.lock.slots[QUERY.id]?.active, [p.ref]);
   assert.deepEqual(result.diagnostics, []);
+});
+
+test('approval entries without the owned approval record shape do not approve artifacts', () => {
+  const artifact = makeArtifact('invalid-approval-distilled');
+  const storeDir = tmpDir('bro-invalid-approvals-');
+  writeFileSync(
+    join(storeDir, 'approved-distilled.json'),
+    JSON.stringify({
+      schema: 'bro.approved-distilled.v1',
+      approvals: { [artifact.treeHash]: null },
+    })
+  );
+  const p = distilledPlugin('@broject/distilled-search', artifact);
+  const result = resolveBroLock(activeQueryInput(p), {
+    approvalStorePath: join(storeDir, 'approved-distilled.json'),
+  });
+  assert.equal(result.diagnostics[0]?.code, 'trust.approval_store_invalid');
+  assert.equal(result.diagnostics[1]?.code, 'trust.distilled_quarantined');
+  assert.deepEqual(result.lock.slots[QUERY.id]?.active, []);
+});
+
+test('resolution input files fail malformed JSON and malformed plugin shapes structurally', () => {
+  const dir = tmpDir('bro-resolution-input-');
+  const malformed = join(dir, 'malformed.json');
+  writeFileSync(malformed, '{not json');
+  assert.equal(
+    errorCode(() => readResolutionInputFile(malformed)),
+    'config.input_invalid'
+  );
+  const badPlugins = join(dir, 'bad-plugins.json');
+  writeFileSync(badPlugins, JSON.stringify({ plugins: 'not-an-array' }));
+  assert.equal(
+    errorCode(() => readResolutionInputFile(badPlugins)),
+    'config.input_invalid'
+  );
+  const badOrigin = join(dir, 'bad-origin.json');
+  writeFileSync(
+    badOrigin,
+    JSON.stringify({
+      plugins: [{ ref: '@broject/a', version: '1', origin: { type: 'file' }, implements: [] }],
+    })
+  );
+  assert.equal(
+    errorCode(() => readResolutionInputFile(badOrigin)),
+    'config.input_invalid'
+  );
 });
 
 test('step 4 accepts the current major and explicit shimMajors, disabling incompatible implementations', () => {
@@ -400,7 +459,7 @@ function hookPlugin(
   name: string,
   phases: ('validate' | 'transform' | 'observe')[]
 ): ResolutionPlugin {
-  return plugin(`@broject/${name}`, EVENT.id, '^1', undefined, phases);
+  return plugin(`@broject/${name}`, EVENT.id, '^1', { phases });
 }
 
 function eventInput(
@@ -476,6 +535,10 @@ test('step 6 rejects unknown hint plugins, non-transform phases, and dead phase 
     'hook.order_unknown_plugin'
   );
   assert.equal(
+    errorCode(() => resolveBroLock(eventInput([a], { transform: { before: { [absent]: [] } } }))),
+    'hook.order_unknown_plugin'
+  );
+  assert.equal(
     errorCode(() => resolveBroLock(eventInput([a], { observe: { before: {} } }))),
     'hook.order_unknown_phase'
   );
@@ -524,6 +587,62 @@ test('aliases expand active references and ordering hints into the locked qualif
   assert.deepEqual(result.lock.aliases, { alpha: a.ref, beta: b.ref });
 });
 
+test('aliases deduplicate after expansion and dangling targets fail setup', () => {
+  const p = plugin('@broject/search-a', QUERY.id);
+  const result = resolveBroLock(
+    input({
+      contracts: [QUERY],
+      plugins: [p],
+      aliases: { search: p.ref },
+      slots: { [QUERY.id]: { mode: 'multi', active: ['search', p.ref] } },
+    })
+  );
+  assert.deepEqual(result.lock.slots[QUERY.id]?.active, [p.ref]);
+  assert.equal(
+    errorCode(() => resolveBroLock(input({ aliases: { missing: '@broject/absent' } }))),
+    'registry.alias_dangling'
+  );
+});
+
+test('slot aliases colliding with qualified keys and exclusivity key collisions fail loudly', () => {
+  assert.equal(
+    errorCode(() =>
+      resolveBroLock(
+        input({
+          contracts: [QUERY],
+          aliases: { 'search.provider': QUERY.id },
+          slots: {
+            'search.provider': { mode: 'multi', active: [] },
+            [QUERY.id]: { mode: 'multi', active: [] },
+          },
+        })
+      )
+    ),
+    'config.duplicate_slot'
+  );
+  const a = plugin('@broject/a', QUERY.id);
+  const b = plugin('@broject/b', QUERY.id);
+  assert.equal(
+    errorCode(() =>
+      resolveBroLock(
+        input({
+          contracts: [QUERY],
+          plugins: [a, b],
+          aliases: { alpha: a.ref },
+          slots: {
+            [QUERY.id]: {
+              mode: 'multi',
+              active: [a.ref, b.ref],
+              exclusiveWith: { [a.ref]: [], alpha: [b.ref] },
+            },
+          },
+        })
+      )
+    ),
+    'config.exclusivity_violation'
+  );
+});
+
 test('--check fails when canonical content differs, ignoring only generatedAt', () => {
   const dir = tmpDir('bro-resolution-check-');
   const lockPath = join(dir, 'bro.lock');
@@ -533,6 +652,15 @@ test('--check fails when canonical content differs, ignoring only generatedAt', 
     errorCode(() =>
       emitBroLockResolution(resolveBroLock(input({ coreVersion: '9.9.9' })), lockPath, {
         check: true,
+      })
+    ),
+    'lockfile.check_failed'
+  );
+  assert.equal(
+    errorCode(() =>
+      emitBroLockResolution(resolveBroLock(input({ coreVersion: '9.9.9' })), lockPath, {
+        check: true,
+        dryRun: true,
       })
     ),
     'lockfile.check_failed'
@@ -562,6 +690,19 @@ test('unknown projection keys are preserved verbatim across setups while fresh o
     'bro-68.priorityTable': { rows: [2] },
     'bro-99.unknown': { keep: true },
   });
+});
+
+test('the default lock path belongs to the current linked worktree, not the main checkout', () => {
+  const root = tmpDir('bro-worktree-lock-');
+  const main = join(root, 'main');
+  const linked = join(root, 'linked');
+  mkdirSync(main, { recursive: true });
+  execFileSync('git', ['init'], { cwd: main, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'bro@example.com'], { cwd: main });
+  execFileSync('git', ['config', 'user.name', 'bro test'], { cwd: main });
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], { cwd: main, stdio: 'ignore' });
+  execFileSync('git', ['worktree', 'add', '-b', 'linked', linked], { cwd: main, stdio: 'ignore' });
+  assert.equal(defaultBroLockPath(linked), join(linked, '.bro', 'bro.lock'));
 });
 
 test('plugin tree faults surface as structured setup diagnostics', () => {

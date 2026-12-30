@@ -8,7 +8,7 @@
  * install records and facade contracts as data; the same data produces a
  * byte-identical lock modulo generatedAt.
  */
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   type BroLock,
   canonicalLockJson,
@@ -17,7 +17,7 @@ import {
   writeBroLockAtomic,
 } from './bro-lock.ts';
 import { broStateDir } from './modes.ts';
-import { mainWorktreeRoot } from './git.ts';
+import { gitTry } from './git.ts';
 import { ioReadText } from './io.ts';
 import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
 import { validateSlotContract } from './slot-contract.ts';
@@ -132,14 +132,17 @@ export interface SetupResolutionResult {
   summary: ResolutionSummary;
 }
 
-interface VerifiedPlugin {
+interface VerifiedArtifact {
   input: ResolutionPlugin;
   ref: string;
   version: string;
   originLabel: string;
-  trustTier: TrustTier;
   treeHash: string;
   manifest: ManifestEntry[];
+}
+
+interface VerifiedPlugin extends VerifiedArtifact {
+  trustTier: TrustTier;
 }
 
 interface Candidate {
@@ -290,7 +293,7 @@ function validateOrigin(plugin: ResolutionPlugin): void {
 function verifyOneArtifact(
   plugin: ResolutionPlugin,
   verifier: VerifiedSignatureVerifier | undefined
-): VerifiedPlugin {
+): VerifiedArtifact {
   const path = artifactPath(plugin.origin);
   if (path === null) {
     fatal(
@@ -312,7 +315,6 @@ function verifyOneArtifact(
     ref: plugin.ref,
     version: plugin.version,
     originLabel: originLabel(plugin.origin),
-    trustTier: 'local',
     treeHash: tree.treeHash,
     manifest: tree.entries,
   };
@@ -426,6 +428,21 @@ interface ApprovalStore {
   malformed: boolean;
 }
 
+function validApprovalRecord(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return ['approvedAt', 'approvedBy', 'source'].every(key => {
+    const field = Object.getOwnPropertyDescriptor(value, key)?.value;
+    return typeof field === 'string' && field !== '';
+  });
+}
+
+function validApprovalStore(value: unknown): value is { approvals: Record<string, unknown> } {
+  if (!isObject(value)) return false;
+  if (value.schema !== 'bro.approved-distilled.v1') return false;
+  if (!isObject(value.approvals)) return false;
+  return Object.values(value.approvals).every(validApprovalRecord);
+}
+
 function readApprovalStore(path: string): ApprovalStore {
   let text: string;
   try {
@@ -435,8 +452,8 @@ function readApprovalStore(path: string): ApprovalStore {
   }
   try {
     const parsed: unknown = JSON.parse(text);
-    const approvals = isObject(parsed) && isObject(parsed.approvals) ? parsed.approvals : {};
-    return { approved: new Set(Object.keys(approvals)), malformed: !isObject(parsed) };
+    if (!validApprovalStore(parsed)) return { approved: new Set(), malformed: true };
+    return { approved: new Set(Object.keys(parsed.approvals)), malformed: false };
   } catch {
     return { approved: new Set(), malformed: true };
   }
@@ -550,7 +567,7 @@ function expandRefIfAliased(ref: string, aliases: AliasMap): string {
 function validateAliases(aliases: Record<string, string>): AliasMap {
   const map = new Map(Object.entries(aliases));
   for (const [key, target] of byBytes(Object.entries(aliases), ([x]) => x)) {
-    if (!target.startsWith('@') || map.has(target)) {
+    if (!target.startsWith('@')) {
       fatal(
         diagnostic(
           'registry.alias_dangling',
@@ -570,12 +587,25 @@ function normalizeActive(active: string | string[]): string[] {
   return [...new Set(list)];
 }
 
+function mergeExclusiveWith(
+  exclusiveWith: Record<string, string[]> | undefined,
+  aliases: AliasMap
+): Record<string, string[]> {
+  const merged = new Map<string, string[]>();
+  for (const [plugin, others] of Object.entries(exclusiveWith ?? {})) {
+    const key = expandRefIfAliased(plugin, aliases);
+    const expanded = others.map(other => expandRefIfAliased(other, aliases));
+    merged.set(key, [...new Set([...(merged.get(key) ?? []), ...expanded])].sort(comparePathBytes));
+  }
+  return Object.fromEntries(byBytes([...merged.entries()], ([key]) => key));
+}
+
 function buildSlotWork(
   slots: Record<string, SlotResolutionConfig>,
   contracts: Map<string, SlotContract>,
   aliases: AliasMap
 ): SlotWork[] {
-  return byBytes(Object.entries(slots), ([id]) => id).map(([rawId, config]) => {
+  const configured = byBytes(Object.entries(slots), ([id]) => id).map(([rawId, config]) => {
     const id = rawId.startsWith('@') ? rawId : expandRef(rawId, aliases);
     const contract = contracts.get(id);
     if (contract === undefined) {
@@ -585,16 +615,25 @@ function buildSlotWork(
         })
       );
     }
-    const configuredActive = normalizeActive(config.active).map(ref => expandRef(ref, aliases));
-    const exclusiveWith = Object.fromEntries(
-      Object.entries(config.exclusiveWith ?? {}).map(([plugin, others]) => [
-        expandRefIfAliased(plugin, aliases),
-        others.map(other => expandRefIfAliased(other, aliases)),
-      ])
+    const configuredActive = normalizeActive(
+      normalizeActive(config.active).map(ref => expandRef(ref, aliases))
     );
+    const exclusiveWith = mergeExclusiveWith(config.exclusiveWith, aliases);
     const normalized = { ...config, active: configuredActive, exclusiveWith };
     return { id, contract, config: normalized, configuredActive, active: [], disabled: [] };
   });
+  const ids = new Set<string>();
+  for (const work of configured) {
+    if (ids.has(work.id)) {
+      fatal(
+        diagnostic('config.duplicate_slot', `slot ${work.id} is configured more than once`, {
+          slot: work.id,
+        })
+      );
+    }
+    ids.add(work.id);
+  }
+  return configured;
 }
 
 function findBinding(plugin: VerifiedPlugin, slot: string): PluginImplementationFact | undefined {
@@ -818,6 +857,23 @@ function validateHintPlugin(
   }
 }
 
+function hintNames(hints: HookOrderHints): string[] {
+  const before = Object.entries(hints.before ?? {}).flatMap(([key, targets]) => [key, ...targets]);
+  const after = Object.entries(hints.after ?? {}).flatMap(([key, targets]) => [key, ...targets]);
+  return [...new Set([...before, ...after])].sort(comparePathBytes);
+}
+
+function validateHintNames(
+  work: SlotWork,
+  hints: HookOrderHints,
+  activeFacts: Map<string, PluginImplementationFact>,
+  aliases: AliasMap
+): void {
+  for (const name of hintNames(hints)) {
+    validateHintPlugin(work, expandRefIfAliased(name, aliases), activeFacts);
+  }
+}
+
 function validateHintEdges(
   work: SlotWork,
   edges: Edge[],
@@ -839,7 +895,7 @@ function topoSortTransform(vertices: string[], edges: Edge[], slot: string): str
     (position.get(a) ?? 0) - (position.get(b) ?? 0);
   const outgoing = new Map<string, string[]>();
   const indegree = new Map(vertices.map(ref => [ref, 0]));
-  for (const edge of [...new Map(edges.map(e => [`${e.from}${e.to}`, e])).values()]) {
+  for (const edge of [...new Map(edges.map(e => [JSON.stringify([e.from, e.to]), e])).values()]) {
     outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
     indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1);
   }
@@ -923,8 +979,24 @@ function hookOrdering(
   };
   if (work.contract.shape !== 'event') return empty;
   const hints = orderHints(work.config);
+  validateHintNames(work, hints, activeFacts, aliases);
   const edges = validateHintEdges(work, hintEdges(hints), activeFacts, aliases);
   return { ...empty, transform: topoSortTransform(empty.transform, edges, work.id) };
+}
+
+function validateAliasTargets(
+  aliases: AliasMap,
+  contracts: Map<string, SlotContract>,
+  plugins: Map<string, VerifiedPlugin>
+): void {
+  for (const [alias, target] of byBytes([...aliases.entries()], ([key]) => key)) {
+    if (contracts.has(target) || plugins.has(target)) continue;
+    fatal(
+      diagnostic('registry.alias_dangling', `alias ${alias} targets unknown ref ${target}`, {
+        details: { alias, target },
+      })
+    );
+  }
 }
 
 interface ConfiguredSlotResolution {
@@ -973,6 +1045,7 @@ export function resolveBroLock(
   const aliases = validateAliases(input.aliases ?? {});
   const verified = verifyAndTierPlugins(plugins, env.signatureVerifier);
   const pluginMap = new Map(verified.map(p => [p.ref, p]));
+  validateAliasTargets(aliases, contractMap, pluginMap);
   const warnings: SetupDiagnostic[] = [];
   const quarantined = applyTierGate(verified, contractMap, env.approvalStorePath, warnings);
   const works = buildSlotWork(input.slots ?? {}, contractMap, aliases);
@@ -1010,8 +1083,15 @@ export function resolveBroLock(
 
 /** Resolve the lock path BRO-63 owns: `<repo>/.bro/bro.lock` in a
  *  worktree, otherwise the machine state lock outside repositories. */
+function currentWorktreeRoot(cwd: string): string | null {
+  const probed = gitTry(['-C', cwd, 'rev-parse', '--show-toplevel']);
+  if (probed.code !== 0) return null;
+  const root = probed.out.trim();
+  return root === '' ? null : root;
+}
+
 export function defaultBroLockPath(cwd = process.cwd()): string {
-  const repo = mainWorktreeRoot(cwd);
+  const repo = currentWorktreeRoot(cwd);
   if (repo !== null) return join(repo, '.bro', 'bro.lock');
   const state = broStateDir();
   if (state === null) {
@@ -1038,9 +1118,6 @@ export function emitBroLockResolution(
   lockPath: string,
   options: { check?: boolean; dryRun?: boolean } = {}
 ): EmittedResolution {
-  if (options.dryRun === true) {
-    return { ...result, lockPath, outcome: 'planned' };
-  }
   if (options.check === true) {
     const existing = readBroLock(lockPath);
     if (existing === null) {
@@ -1058,6 +1135,9 @@ export function emitBroLockResolution(
       );
     }
     return { ...result, lockPath, outcome: 'check-ok' };
+  }
+  if (options.dryRun === true) {
+    return { ...result, lockPath, outcome: 'planned' };
   }
   writeBroLockAtomic(lockPath, result.lock);
   return { ...result, lockPath, outcome: 'written' };
@@ -1078,6 +1158,8 @@ export function runBroLockSetup(
 ): EmittedResolution {
   const result = resolveBroLock(input, env);
   const lockPath = env.lockPath ?? defaultBroLockPath(env.cwd ?? process.cwd());
+  // Read the previous lock even for dry-run: BRO-63's preservation rule
+  // means those unknown projections are part of the write being planned.
   const previous = readBroLock(lockPath);
   if (previous !== null) {
     // Unknown projection keys are preserved verbatim across setups; the
@@ -1085,30 +1167,4 @@ export function runBroLockSetup(
     result.lock.projections = { ...previous.projections, ...result.lock.projections };
   }
   return emitBroLockResolution(result, lockPath, { check: env.check, dryRun: env.dryRun });
-}
-
-/** Read the explicit JSON resolution input used by the transitional CLI
- *  surface. This is operator-named setup plumbing, so it goes through the
- *  same guarded io seam as the lockfile itself. */
-function anchorArtifactPaths(input: SetupResolutionInput, base: string): SetupResolutionInput {
-  const anchor = (path: string): string => (isAbsolute(path) ? path : resolve(base, path));
-  const plugins = (input.plugins ?? []).map(plugin => {
-    const origin = plugin.origin;
-    if (origin.type === 'file' || origin.type === 'distilled') {
-      return { ...plugin, origin: { ...origin, path: anchor(origin.path) } };
-    }
-    if (origin.artifactPath !== undefined) {
-      return { ...plugin, origin: { ...origin, artifactPath: anchor(origin.artifactPath) } };
-    }
-    return plugin;
-  });
-  return { ...input, plugins };
-}
-
-export function readResolutionInputFile(path: string): SetupResolutionInput {
-  const parsed: unknown = JSON.parse(ioReadText(path));
-  if (!isObject(parsed)) {
-    fatal(diagnostic('config.input_invalid', `${path} must contain a JSON object`));
-  }
-  return anchorArtifactPaths(parsed as unknown as SetupResolutionInput, dirname(resolve(path)));
 }
