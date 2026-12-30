@@ -93,8 +93,8 @@ function readJson(rel: RepoRelPath): unknown {
   } catch (err) {
     console.error(`${rel}: failed to read or parse — ${err instanceof Error ? err.message : err}`);
     process.exit(1);
+    throw new Error('unreachable: process.exit returned');
   }
-  return undefined;
 }
 
 const MANIFESTS = [
