@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   activatedHookName,
   buildSurfaceInventory,
+  frontmatterDescription,
   generatedSkillSource,
   invocationFromCommandMarkdown,
   renderSurfaceMarkdown,
@@ -175,6 +176,7 @@ test('small extraction helpers are deterministic', () => {
     invocationFromCommandMarkdown('commands/models.md', '---\n---\n\n!`bro providers models`'),
     '/models'
   );
+  assert.equal(frontmatterDescription('---\ndescription: "quoted use"\n---\n'), 'quoted use');
 });
 
 test('markdown rendering includes the six inventory sections', () => {

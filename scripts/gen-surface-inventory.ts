@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildSurfaceInventory,
   type ContractInput,
+  frontmatterDescription,
   type LockedSkillInput,
   renderSurfaceMarkdown,
   type SurfaceInput,
@@ -128,17 +129,24 @@ const HOOK_FILES = [
   { host: 'cursor', plugin: 'bro', path: 'plugins/cursor/bro/hooks/hooks.json' },
 ] as const;
 
+function skillDescription(path: RepoRelPath, present: boolean): string | undefined {
+  if (!present) return undefined;
+  return frontmatterDescription(readText(path)) ?? undefined;
+}
+
 function localSkills() {
   const rows = [];
   for (const dirent of listRepoDirents(repoRel('skills')).sort((a, b) =>
     a.name.localeCompare(b.name)
   )) {
     if (!dirent.isDirectory()) continue;
-    const path = `skills/${dirent.name}/SKILL.md`;
+    const skillMd = repoRel(`skills/${dirent.name}/SKILL.md`);
+    const hasSkillMd = existsRepo(skillMd);
     rows.push({
       name: dirent.name,
       path: `skills/${dirent.name}`,
-      hasSkillMd: existsRepo(repoRel(path)),
+      hasSkillMd,
+      description: skillDescription(skillMd, hasSkillMd),
     });
   }
   return rows;

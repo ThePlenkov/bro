@@ -562,13 +562,27 @@ export function generatedSkillSource(text: string): string | null {
   return match === null ? null : match[1];
 }
 
-function frontmatterDescription(text: string): string | null {
+function yamlScalar(value: string): string {
+  if (/^".*"$/.test(value)) {
+    try {
+      return JSON.parse(value) as string;
+    } catch {
+      return value.slice(1, -1);
+    }
+  }
+  if (/^'.*'$/.test(value)) return value.slice(1, -1).replaceAll("''", "'");
+  return value;
+}
+
+/** Read the one-line YAML description scalar used by skill/command frontmatter. */
+export function frontmatterDescription(text: string): string | null {
   if (!text.startsWith('---\n')) return null;
   const end = text.indexOf('\n---', 4);
   if (end < 0) return null;
   for (const line of text.slice(4, end).split('\n')) {
     if (line.startsWith('description:')) {
-      return line.slice('description:'.length).trim() || null;
+      const value = line.slice('description:'.length).trim();
+      return value === '' ? null : yamlScalar(value);
     }
   }
   return null;
