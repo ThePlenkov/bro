@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { compareCodeUnits } from './compare.ts';
 import { git } from './git.ts';
 import { gitBytes } from './git-bytes.ts';
-import { ioLstatKind, ioPathKind, ioReadRegularFileBytes } from './io.ts';
+import { ioLstatKind, ioReadRegularFileBytes } from './io.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 
 export type JsonValue =
@@ -381,11 +381,8 @@ function readDirtyEntry(repoPath: string, row: DirtyPathRow): string {
   const path = join(repoPath, row.path);
   try {
     const kind = ioLstatKind(path);
-    if (kind.directory) {
-      if (ioPathKind(join(path, '.git')) === null) {
-        throw new Error(`dirty gitlink is not an initialized worktree: ${row.path}`);
-      }
-      return computeRepoStateHash(path);
+    if (!kind.regularFile) {
+      throw new Error(`dirty path has no BRO-67 byte encoding: ${row.path}`);
     }
     return sha256Bytes(ioReadRegularFileBytes(path).bytes);
   } catch (err) {
@@ -399,10 +396,9 @@ function readDirtyEntry(repoPath: string, row: DirtyPathRow): string {
  * the HEAD commit id followed, for every dirty path sorted by UTF-8 bytes, by
  * exactly `<path>\0<sha256(file bytes)>\0`. A tracked deletion contributes
  * `<path>\0deleted\0`; that literal cannot collide with lowercase hex.
- * Untracked files are dirty. A dirty gitlink directory contributes the
- * recursive repository-state hash of that initialized nested worktree. Other
- * non-regular entries fail loudly rather than inventing bytes the spec does
- * not define. An unchanged clean worktree therefore hashes only the
+ * Untracked files are dirty. Non-regular dirty entries — including symlinks
+ * and dirty gitlink directories — fail loudly because BRO-67 defines no byte
+ * encoding for them. An unchanged clean worktree therefore hashes only the
  * fixed-length HEAD id.
  */
 export function computeRepoStateHash(repoPath: string): string {

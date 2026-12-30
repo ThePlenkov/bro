@@ -259,7 +259,7 @@ test('computeRepoStateHash includes untracked file bytes in UTF-8 byte-path orde
   );
 });
 
-test('computeRepoStateHash recurses into a dirty submodule worktree', () => {
+test('computeRepoStateHash fails loudly for a dirty gitlink without a spec encoding', () => {
   const inner = tmpDir('bro-hook-hash-inner-');
   testRepoInit(inner);
   writeFixtureFile({ repo: inner, path: 'inner.txt', content: 'one\n' });
@@ -268,8 +268,6 @@ test('computeRepoStateHash recurses into a dirty submodule worktree', () => {
   testRepoInit(repo);
   testGit(['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'sub']);
   commitAll({ repo, message: 'add submodule' });
-  const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
-  const subrepo = join(repo, 'sub');
-  writeFixtureFile({ repo: subrepo, path: 'inner.txt', content: 'two\n' });
-  assertRepoHash({ repo, head, entries: [['sub', computeRepoStateHash(subrepo)]] });
+  writeFixtureFile({ repo: join(repo, 'sub'), path: 'inner.txt', content: 'two\n' });
+  assert.throws(() => computeRepoStateHash(repo), /no BRO-67 byte encoding/);
 });
