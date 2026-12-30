@@ -7,6 +7,21 @@ repository, or open an issue marked `[security]` if advisories are
 unavailable. Do not attach exploit payloads or real secrets to public
 reports.
 
+## Plugin trust model (facade architecture)
+
+- **Tiers bind to origin**: core / verified / org / local / untrusted /
+  distilled. Agent-hooks and core-hooks are the privilege the model
+  exists to gate: `untrusted` never fills them; `distilled` artifacts are
+  quarantined until human review of the exact diff by SHA-256.
+- **Executable config is code.** A git-tracked `bro.config.ts` is
+  untrusted by default and executes only after trust-on-first-use
+  content-hash approval. Non-interactive workers in untrusted repos
+  never evaluate project config. Safe mode never evaluates any config.
+- **Runtime integrity.** Plugin artifacts are hash-verified against
+  `bro.lock` before load (file-tree manifest, not entrypoint only);
+  a mismatch refuses load. Trust decisions are setup-time; runtime
+  enforcement is verification, not evaluation.
+
 ## Trust boundaries
 
 - **Prompts and logs are private.** `bro agents` writes prompt files and

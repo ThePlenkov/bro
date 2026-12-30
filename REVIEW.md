@@ -147,3 +147,22 @@ code nobody edits by hand.
   unset plugin roots (fixed-point break + absolute-path validation).
 - Shell fallbacks: a failed candidate must fall through to the next —
   never swallow an error that masks a working fallback.
+
+## Facade-architecture gates (restructuring mode)
+
+While the restructuring branch is active, these are review gates in
+addition to everything above:
+
+- Runtime plugin/slot resolution of any kind is **major** — resolution is
+  setup-time into `bro.lock`, runtime verifies hashes and reads only.
+- A plugin self-declaring exclusivity, ordering policy, or activation is
+  **major** — facts come from plugins, law from config.
+- A new agent-hook/core-hook surface without a stated trust tier and
+  enforcement point is **critical**.
+- Dual-write tracker synchronization is **major** — the mirror is
+  push-only, bd (or the configured backend) is the source of truth.
+- Model calls reachable from a hook dispatch path are **critical** — the
+  hot path never calls a model; v1 ordering is the static priority table.
+- "Cheaper"/"smarter" claims in docs or comments without 3-arm repeated
+  arena evidence are **minor** documentation findings — rewrite as
+  "designed to".
