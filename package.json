@@ -46,6 +46,7 @@
     "@nx-devkit/skillspector": "^0.1.24",
     "@nx-devkit/tsdown": "^0.1.22",
     "@nx/js": "^24.1.0",
+    "@sverka/workflow": "^0.2.49",
     "@types/node": "^26.0.0",
     "@types/semver": "^7.8.0",
     "@typescript-eslint/eslint-plugin": "8.79.0",
