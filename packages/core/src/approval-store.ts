@@ -129,8 +129,19 @@ export function serializeApprovalStore(store: Record<string, unknown>): string {
   return `${JSON.stringify(sortedForCanon(store), null, 2)}\n`;
 }
 
-function refuse(code: string, message: string, details: Record<string, unknown>): never {
-  throw new SetupResolutionError({ code, severity: 'error', message, details });
+interface ApprovalFault {
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+function refuse(fault: ApprovalFault): never {
+  throw new SetupResolutionError({
+    code: fault.code,
+    severity: 'error',
+    message: fault.message,
+    details: fault.details,
+  });
 }
 
 function validateGrantInput(input: GrantApprovalInput): void {
@@ -142,7 +153,11 @@ function validateGrantInput(input: GrantApprovalInput): void {
   ];
   const invalid = checks.flatMap(([field, ok]) => (ok ? [] : [field]));
   if (invalid.length > 0) {
-    refuse('trust.approval_invalid', 'approval grant input is malformed', { fields: invalid });
+    refuse({
+      code: 'trust.approval_invalid',
+      message: 'approval grant input is malformed',
+      details: { fields: invalid },
+    });
   }
 }
 
@@ -164,19 +179,19 @@ export interface GrantApprovalResult {
   record: ApprovalRecord;
 }
 
-function mergeIntoStore(existing: string, path: string): Record<string, unknown> {
+function mergeIntoStore(existing: { text: string; path: string }): Record<string, unknown> {
   let parsed: unknown = null;
   try {
-    parsed = JSON.parse(existing);
+    parsed = JSON.parse(existing.text);
   } catch {
     // unparsable content falls through to the same malformed refusal.
   }
   if (!validApprovalStore(parsed)) {
-    refuse(
-      'trust.approval_store_invalid',
-      `${path} is malformed; refusing to overwrite tamper evidence — inspect and remove it manually`,
-      { path }
-    );
+    refuse({
+      code: 'trust.approval_store_invalid',
+      message: `${existing.path} is malformed; refusing to overwrite tamper evidence — inspect and remove it manually`,
+      details: { path: existing.path },
+    });
   }
   return parsed as Record<string, unknown>;
 }
@@ -199,7 +214,7 @@ export function grantApproval(input: GrantApprovalInput): GrantApprovalResult {
   const store =
     existing === null
       ? { schema: APPROVAL_STORE_SCHEMA, approvals: {} }
-      : mergeIntoStore(existing, path);
+      : mergeIntoStore({ text: existing, path });
   (store.approvals as Record<string, unknown>)[input.sha256] = record;
   ioWritePrivateTextAtomic({ path, content: serializeApprovalStore(store) });
   return { path, record };
