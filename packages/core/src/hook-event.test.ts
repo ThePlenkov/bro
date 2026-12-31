@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import {
@@ -259,7 +260,38 @@ test('computeRepoStateHash includes untracked file bytes in UTF-8 byte-path orde
   );
 });
 
-test('computeRepoStateHash fails loudly for a dirty gitlink without a spec encoding', () => {
+test('computeRepoStateHash keeps symlink entries type-distinct from blob entries', () => {
+  const repo = tmpDir('bro-hook-hash-link-collision-');
+  testRepoInit(repo);
+  const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
+  const path = join(repo, 'entry');
+  const targetBytes = 'same bytes\n';
+
+  writeFixtureFile({ repo, path: 'entry', content: targetBytes });
+  const fileHash = computeRepoStateHash(repo);
+  assert.equal(fileHash, expectedRepoHash({ head, entries: [['entry', sha256Text(targetBytes)]] }));
+
+  rmSync(path);
+  symlinkSync(targetBytes, path);
+  const symlinkHash = computeRepoStateHash(repo);
+  assert.equal(
+    symlinkHash,
+    expectedRepoHash({ head, entries: [['entry', `symlink:${sha256Text(targetBytes)}`]] })
+  );
+  assert.notEqual(fileHash, symlinkHash);
+});
+
+test('computeRepoStateHash hashes exact symlink target bytes', () => {
+  const repo = tmpDir('bro-hook-hash-link-bytes-');
+  testRepoInit(repo);
+  const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
+  const target = Buffer.from([0xff, 0x61]);
+  symlinkSync(target, join(repo, 'entry'));
+  const targetHash = createHash('sha256').update(target).digest('hex');
+  assertRepoHash({ repo, head, entries: [['entry', `symlink:${targetHash}`]] });
+});
+
+test('computeRepoStateHash encodes a dirty gitlink as its typed commit oid hash', () => {
   const inner = tmpDir('bro-hook-hash-inner-');
   testRepoInit(inner);
   writeFixtureFile({ repo: inner, path: 'inner.txt', content: 'one\n' });
@@ -268,6 +300,39 @@ test('computeRepoStateHash fails loudly for a dirty gitlink without a spec encod
   testRepoInit(repo);
   testGit(['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'sub']);
   commitAll({ repo, message: 'add submodule' });
-  writeFixtureFile({ repo: join(repo, 'sub'), path: 'inner.txt', content: 'two\n' });
-  assert.throws(() => computeRepoStateHash(repo), /no BRO-67 byte encoding/);
+  const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
+  const subrepo = join(repo, 'sub');
+
+  writeFixtureFile({ repo: subrepo, path: 'inner.txt', content: 'two\n' });
+  const firstInnerHead = testGit(['-C', subrepo, 'rev-parse', 'HEAD']).trim();
+  const uncommittedInnerEditHash = computeRepoStateHash(repo);
+  assertRepoHash({
+    repo,
+    head,
+    entries: [['sub', `gitlink:${sha256Text(firstInnerHead)}`]],
+  });
+
+  commitAll({ repo: subrepo, message: 'inner second' });
+  const secondInnerHead = testGit(['-C', subrepo, 'rev-parse', 'HEAD']).trim();
+  const advancedInnerHeadHash = computeRepoStateHash(repo);
+  assertRepoHash({
+    repo,
+    head,
+    entries: [['sub', `gitlink:${sha256Text(secondInnerHead)}`]],
+  });
+  assert.notEqual(uncommittedInnerEditHash, advancedInnerHeadHash);
+});
+
+test('computeRepoStateHash encodes an untracked embedded repository as a gitlink', () => {
+  const repo = tmpDir('bro-hook-hash-embedded-parent-');
+  testRepoInit(repo);
+  const nested = join(repo, 'nested');
+  testRepoInit(nested);
+  const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
+  const nestedHead = testGit(['-C', nested, 'rev-parse', 'HEAD']).trim();
+  assertRepoHash({
+    repo,
+    head,
+    entries: [['nested/', `gitlink:${sha256Text(nestedHead)}`]],
+  });
 });

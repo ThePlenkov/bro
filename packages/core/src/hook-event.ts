@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { compareCodeUnits } from './compare.ts';
 import { git } from './git.ts';
 import { gitBytes } from './git-bytes.ts';
-import { ioLstatKind, ioReadRegularFileBytes } from './io.ts';
+import { ioLstatKind, ioPathKind, ioReadRegularFileBytes } from './io.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 
 export type JsonValue =
@@ -22,6 +22,10 @@ export type HookDepth = 0 | 1;
 /** Canonical JSON payloads are capped at 64 KiB (BRO-67 explicit bet). */
 export const HOOK_PAYLOAD_MAX_BYTES = 65_536;
 export const TRACKED_DELETION_MARKER = 'deleted';
+
+const SYMLINK_ENTRY_PREFIX = 'symlink:';
+const GITLINK_ENTRY_PREFIX = 'gitlink:';
+const COMMIT_OID_HEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export interface AttentionCandidate {
   /** stable per logical message, not per emission. */
@@ -377,14 +381,55 @@ function missingTrackedDeletion(err: unknown, row: DirtyPathRow): boolean {
   return (code === 'ENOENT' || code === 'ENOTDIR') && row.xy.includes('D');
 }
 
+type DirtyEntryKind = ReturnType<typeof ioLstatKind>;
+
+interface DirtyEntryInput {
+  path: string;
+  kind: DirtyEntryKind;
+}
+
+function readRegularFileEntry({ path }: DirtyEntryInput): string {
+  return sha256Bytes(ioReadRegularFileBytes(path).bytes);
+}
+
+function readSymlinkEntry({ path, kind }: DirtyEntryInput): string {
+  if (kind.symlinkTargetBytes === undefined) {
+    throw new Error(`symlink target bytes missing for dirty path: ${path}`);
+  }
+  return `${SYMLINK_ENTRY_PREFIX}${sha256Bytes(kind.symlinkTargetBytes)}`;
+}
+
+function readGitlinkEntry({ path }: DirtyEntryInput): string {
+  if (ioPathKind(join(path, '.git')) === null) {
+    throw new Error(`dirty directory is not a gitlink worktree: ${path}`);
+  }
+  const oid = git(['-C', path, 'rev-parse', 'HEAD']).trim();
+  if (!COMMIT_OID_HEX.test(oid)) {
+    throw new Error(`gitlink HEAD is not a lowercase hex commit oid: ${path}`);
+  }
+  return `${GITLINK_ENTRY_PREFIX}${sha256Bytes(Buffer.from(oid, 'ascii'))}`;
+}
+
+interface DirtyEntryReader {
+  matches: (kind: DirtyEntryKind) => boolean;
+  read: (input: DirtyEntryInput) => string;
+}
+
+const DIRTY_ENTRY_READERS: readonly DirtyEntryReader[] = [
+  { matches: kind => kind.regularFile, read: readRegularFileEntry },
+  { matches: kind => kind.symbolicLink, read: readSymlinkEntry },
+  { matches: kind => kind.directory, read: readGitlinkEntry },
+];
+
 function readDirtyEntry(repoPath: string, row: DirtyPathRow): string {
   const path = join(repoPath, row.path);
   try {
-    const kind = ioLstatKind(path);
-    if (!kind.regularFile) {
+    const kind = ioLstatKind(path, { includeSymlinkTarget: true });
+    const reader = DIRTY_ENTRY_READERS.find(entry => entry.matches(kind));
+    if (reader === undefined) {
       throw new Error(`dirty path has no BRO-67 byte encoding: ${row.path}`);
     }
-    return sha256Bytes(ioReadRegularFileBytes(path).bytes);
+    return reader.read({ path, kind });
   } catch (err) {
     if (missingTrackedDeletion(err, row)) return TRACKED_DELETION_MARKER;
     throw err;
@@ -394,12 +439,14 @@ function readDirtyEntry(repoPath: string, row: DirtyPathRow): string {
 /**
  * Compute BRO-67's content-sensitive repository state hash. The preimage is
  * the HEAD commit id followed, for every dirty path sorted by UTF-8 bytes, by
- * exactly `<path>\0<sha256(file bytes)>\0`. A tracked deletion contributes
- * `<path>\0deleted\0`; that literal cannot collide with lowercase hex.
- * Untracked files are dirty. Non-regular dirty entries — including symlinks
- * and dirty gitlink directories — fail loudly because BRO-67 defines no byte
- * encoding for them. An unchanged clean worktree therefore hashes only the
- * fixed-length HEAD id.
+ * exactly `<path>\0<entry>\0`. A regular file's entry is the lowercase hex
+ * SHA-256 of its bytes. A tracked deletion contributes the literal `deleted`;
+ * symlinks and gitlinks carry `symlink:` / `gitlink:` before the lowercase hex
+ * SHA-256 of their target bytes or lowercase ASCII commit-oid bytes. Those
+ * prefixes contain non-hex characters, so typed entries cannot collide with a
+ * bare blob digest. Non-regular, non-link entries without a git worktree at
+ * the dirty directory boundary fail loudly. An unchanged clean worktree
+ * therefore hashes only the fixed-length HEAD id.
  */
 export function computeRepoStateHash(repoPath: string): string {
   const head = git(['-C', repoPath, 'rev-parse', 'HEAD']).trim();

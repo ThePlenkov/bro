@@ -21,6 +21,9 @@
  *     an operator-named config path, resolves only statically declared
  *     module specifiers, and realpath-checks restricted closures before
  *     reading. The scanner's caller owns the root boundary.
+ *  5. Git-reported worktree entries below a caller-resolved repository
+ *     root — repository-state hashing inspects entry type and reads a
+ *     symlink's own target bytes without following the link.
  *
  *  The legacy fs calls elsewhere in core predate this seam and migrate
  *  into it as their slices are touched — do not replicate the old
@@ -37,6 +40,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   statSync,
@@ -141,21 +145,32 @@ export interface IoLstatKind {
   regularFile: boolean;
   directory: boolean;
   symbolicLink: boolean;
+  /** Present only when requested and the entry is a symlink. */
+  symlinkTargetBytes?: Buffer;
+}
+
+export interface IoLstatOptions {
+  includeSymlinkTarget?: boolean;
 }
 
 /** Type and mode bits of a root-contained tree file without following a
  *  final symlink. Runtime hash-on-read needs the non-following view: the
  *  tree contract forbids symlinks, so following one would silently hash
- *  content outside the manifest boundary. */
-export function ioLstatKind(path: string): IoLstatKind {
+ *  content outside the manifest boundary. Repository-state hashing can ask
+ *  for the link's own target bytes in the same non-following view. */
+export function ioLstatKind(path: string, options: IoLstatOptions = {}): IoLstatKind {
   // NOSONAR tssecurity:S8707 — same in-tree guarantee as ioReadBytes
   const stat = lstatSync(path);
-  return {
+  const kind: IoLstatKind = {
     mode: stat.mode,
     regularFile: stat.isFile(),
     directory: stat.isDirectory(),
     symbolicLink: stat.isSymbolicLink(),
   };
+  if (kind.symbolicLink && options.includeSymlinkTarget === true) {
+    kind.symlinkTargetBytes = readlinkSync(path, { encoding: 'buffer' });
+  }
+  return kind;
 }
 
 export type IoPathKind = 'file' | 'directory' | 'other';

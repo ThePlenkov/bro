@@ -304,9 +304,10 @@ exclude_paths:
   - 'packages/spec/src/io.ts'
   # core's io module is the same fs seam for core's new filesystem code
   # (BRO-63 onward): paths are operator-named setup plumbing (the
-  # `.bro/bro.lock` target under a caller-resolved root) or root-contained
-  # tree walks that reject symlinks before traversal. Same
-  # non-literal-path false positive as the io seams above.
+  # `.bro/bro.lock` target under a caller-resolved root), root-contained
+  # tree walks that reject symlinks before traversal, or git-reported
+  # worktree entries whose final symlinks are inspected without being
+  # followed. Same non-literal-path false positive as the io seams above.
   - 'packages/core/src/io.ts'
   # The pipeline io module is the pipeline plane's fs seam: every path
   # is bro-built — <git-common>/bro/pipeline plus a RUN_ID_RE-minted
