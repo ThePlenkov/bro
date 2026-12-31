@@ -4,6 +4,8 @@ embeddeddolt/
 proxieddb/
 
 # Runtime files
+# BRO-71 backend-owned private journal/state payloads; never commit them.
+bro-facade/
 bd.sock
 bd.sock.startlock
 sync-state.json
