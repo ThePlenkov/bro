@@ -32,8 +32,25 @@ function graphqlTransport(
 ) {
   return {
     transport: {
-      rest: async () => {
-        throw new Error('setup resolution must not use REST');
+      rest: async (_method: string, path: string) => {
+        if (path.startsWith('/repos/')) {
+          return {
+            status: 200,
+            body: {
+              owner: { type: 'Organization' },
+              permissions: { triage: true },
+            },
+            headers: {},
+          };
+        }
+        if (path.startsWith('/orgs/owner/issue-types')) {
+          return {
+            status: 200,
+            body: ['Epic', 'Task', 'Bug', 'Feature'].map(name => ({ name, enabled: true })),
+            headers: {},
+          };
+        }
+        throw new Error(`unexpected setup REST path ${path}`);
       },
       graphql: async (query: string, variables: Record<string, unknown>) => {
         seen.push({ query, variables });
@@ -60,6 +77,7 @@ function projectResponse(
       organization: {
         projectV2: {
           id: 'PVT_project',
+          viewerCanUpdate: true,
           field: { id: 'PVTSSF_status', options },
         },
       },
@@ -71,6 +89,7 @@ test('setup resolution returns lockable project, field, and UTF-8-ordered option
   const { transport, seen } = graphqlTransport(projectResponse());
   const resolved = await resolveMirrorGitHubProjectAtSetup({
     backend: 'bd',
+    repository: 'owner/repo',
     project: project(),
     transport,
   });
@@ -93,6 +112,7 @@ test('setup resolution uses the user root for user-owned Projects', async () => 
   const { transport, seen } = graphqlTransport(userResponse);
   await resolveMirrorGitHubProjectAtSetup({
     backend: 'bd',
+    repository: 'owner/repo',
     project: { ...project(), ownerType: 'user' },
     transport,
   });
@@ -104,7 +124,13 @@ test('missing required bd mappings fail before any GraphQL call', async () => {
   const incomplete = { ...project(), statusMap: statusMapWithoutHooked };
   const { transport, seen } = graphqlTransport(projectResponse());
   await assert.rejects(
-    () => resolveMirrorGitHubProjectAtSetup({ backend: 'bd', project: incomplete, transport }),
+    () =>
+      resolveMirrorGitHubProjectAtSetup({
+        backend: 'bd',
+        repository: 'owner/repo',
+        project: incomplete,
+        transport,
+      }),
     error =>
       error instanceof MirrorGitHubProjectConfigurationError &&
       error.code === 'mirror.project_status_map_incomplete'
@@ -116,7 +142,13 @@ test('missing configured Project options fail validation and are never created',
   const response = projectResponse([{ id: 'opt-open', name: 'Open' }]);
   const { transport } = graphqlTransport(response);
   await assert.rejects(
-    () => resolveMirrorGitHubProjectAtSetup({ backend: 'bd', project: project(), transport }),
+    () =>
+      resolveMirrorGitHubProjectAtSetup({
+        backend: 'bd',
+        repository: 'owner/repo',
+        project: project(),
+        transport,
+      }),
     error =>
       error instanceof MirrorGitHubProjectConfigurationError &&
       error.code === 'mirror.project_option_missing'
@@ -126,7 +158,13 @@ test('missing configured Project options fail validation and are never created',
 test('missing Projects or fields are loud setup validation failures', async () => {
   const { transport } = graphqlTransport({ data: { organization: { projectV2: null } } });
   await assert.rejects(
-    () => resolveMirrorGitHubProjectAtSetup({ backend: 'bd', project: project(), transport }),
+    () =>
+      resolveMirrorGitHubProjectAtSetup({
+        backend: 'bd',
+        repository: 'owner/repo',
+        project: project(),
+        transport,
+      }),
     error =>
       error instanceof MirrorGitHubProjectConfigurationError &&
       error.code === 'mirror.project_or_field_missing'
@@ -145,4 +183,53 @@ test('locked resolution validation rejects unsorted option bytes instead of repa
     }),
     false
   );
+});
+test('setup rejects a Project without viewerCanUpdate before going green', async () => {
+  const response = projectResponse();
+  const projectNode = response.data.organization.projectV2 as { viewerCanUpdate: boolean };
+  projectNode.viewerCanUpdate = false;
+  const { transport } = graphqlTransport(response);
+  await assert.rejects(
+    () =>
+      resolveMirrorGitHubProjectAtSetup({
+        backend: 'bd',
+        repository: 'owner/repo',
+        project: project(),
+        transport,
+      }),
+    error =>
+      error instanceof MirrorGitHubProjectConfigurationError &&
+      error.code === 'mirror.project_update_permission_missing'
+  );
+});
+
+test('setup rejects missing or disabled organization issue types without mutating them', async () => {
+  const { transport, seen } = graphqlTransport(projectResponse());
+  const originalRest = transport.rest;
+  transport.rest = async (method, path) => {
+    if (path.startsWith('/orgs/owner/issue-types')) {
+      return {
+        status: 200,
+        body: [
+          { name: 'Epic', enabled: true },
+          { name: 'Task', enabled: false },
+        ],
+        headers: {},
+      };
+    }
+    return originalRest(method, path);
+  };
+  await assert.rejects(
+    () =>
+      resolveMirrorGitHubProjectAtSetup({
+        backend: 'bd',
+        repository: 'owner/repo',
+        project: project(),
+        transport,
+      }),
+    error =>
+      error instanceof MirrorGitHubProjectConfigurationError &&
+      error.code === 'mirror.issue_type_missing'
+  );
+  assert.equal(seen.length, 0);
 });

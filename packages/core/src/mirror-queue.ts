@@ -113,6 +113,7 @@ export type MirrorFailureClass =
   | 'invalid-configuration'
   | 'duplicate-marker'
   | 'missing-remote'
+  | 'tombstone-reuse'
   | 'other';
 
 export interface MirrorFailureInput {
@@ -142,6 +143,7 @@ const DEAD_FAILURE_CLASSES: ReadonlySet<MirrorFailureClass> = new Set([
   'invalid-configuration',
   'duplicate-marker',
   'missing-remote',
+  'tombstone-reuse',
 ]);
 
 const FAILURE_REMEDIATION: ReadonlyMap<MirrorFailureClass, string> = new Map([
@@ -151,6 +153,10 @@ const FAILURE_REMEDIATION: ReadonlyMap<MirrorFailureClass, string> = new Map([
   [
     'missing-remote',
     'restore the missing remote issue or repair durable mirror state, then run full reconciliation',
+  ],
+  [
+    'tombstone-reuse',
+    'do not reopen a retained tombstone; run full reconciliation after repairing the backend identity',
   ],
   ['network', 'retry after connectivity returns'],
   ['rate-limit', 'retry after the tracker rate limit resets'],
@@ -485,6 +491,26 @@ function hasProjectionEvidence(item: MirrorQueueItemV1): boolean {
     item.pending !== undefined,
     item.deadLetters.length > 0,
   ].some(Boolean);
+}
+
+/** Record remote-object existence before all projection stages complete.
+ *  This is sticky tracking evidence only: it does not apply the event, advance
+ *  its applied sequence, or remove the pending row. Once an issue exists,
+ *  later opt-out must not cancel the unfinished projection and strand its
+ *  relationships/Project state. */
+export function trackMirrorEventProjection(
+  input: MirrorQueueStateV1,
+  eventValue: unknown
+): MirrorQueueStateV1 {
+  const event = requireMirrorEventV1(eventValue);
+  const state = cloneState(input);
+  requireEventForStateKey(state, event);
+  const item = itemAt(state, eventItemId(event));
+  if (item === undefined) return state;
+  if (event.op !== 'delete' && !item.deleted) item.tracked = true;
+  if (event.op !== 'delete') delete item.pending?.canceled;
+  sortItems(state);
+  return state;
 }
 
 /** Record a successful projection of one drained event. Matching is by

@@ -90,11 +90,25 @@ export interface MirrorRestInput extends MirrorStageInput {
 export interface MirrorGraphqlInput extends MirrorStageInput {
   query: string;
   variables: Record<string, unknown>;
+  allowNotFound?: boolean;
 }
 
 function graphqlRejected(response: unknown): boolean {
   if (!isRecord(response)) return false;
   return Array.isArray(response.errors);
+}
+
+function graphqlNotFoundError(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const extensions = isRecord(value.extensions) ? value.extensions : {};
+  return [value.type === 'NOT_FOUND', extensions.code === 'NOT_FOUND'].some(Boolean);
+}
+
+function graphqlOnlyNotFound(response: unknown): boolean {
+  if (!isRecord(response)) return false;
+  if (!Array.isArray(response.errors)) return false;
+  if (response.errors.length === 0) return false;
+  return response.errors.every(graphqlNotFoundError);
 }
 
 function sleepDefault(ms: number): Promise<void> {
@@ -172,6 +186,7 @@ export class MirrorGitHubRuntime {
         rateLimit: responseIsRateLimited({
           status: input.response.status,
           headers: input.response.headers,
+          body: input.response.body,
         }),
       }
     );
@@ -207,8 +222,16 @@ export class MirrorGitHubRuntime {
     );
   }
 
-  private validateGraphqlResponse(input: { response: unknown; write: boolean }): void {
-    if (graphqlRejected(input.response)) throw this.graphqlFailure(input.write);
+  private validateGraphqlResponse(input: {
+    response: unknown;
+    write: boolean;
+    allowNotFound?: boolean;
+  }): void {
+    if (!graphqlRejected(input.response)) return;
+    if (input.allowNotFound === true) {
+      if (graphqlOnlyNotFound(input.response)) return;
+    }
+    throw this.graphqlFailure(input.write);
   }
 
   private transportOperation(input: {
@@ -230,7 +253,12 @@ export class MirrorGitHubRuntime {
     const request = input.request as MirrorGraphqlInput;
     return {
       execute: () => this.transport.graphql(request.query, request.variables),
-      validate: response => this.validateGraphqlResponse({ response, write: input.write }),
+      validate: response =>
+        this.validateGraphqlResponse({
+          response,
+          write: input.write,
+          allowNotFound: request.allowNotFound,
+        }),
     };
   }
 
@@ -286,8 +314,19 @@ export class MirrorGitHubRuntime {
         method: 'GET',
         path: this.pagePath(input.path, page),
       });
-      output.push(...parseIssueArray(response.body));
-      if (!Array.isArray(response.body) || response.body.length < 100) return output;
+      const rows = parseIssueArray(response.body);
+      if (rows === undefined) {
+        throw new MirrorProjectionFailure({
+          event: input.event,
+          operationClass: input.operationClass,
+          stage: input.stage,
+          code: 'mirror.issue_list_response_invalid',
+          failureClass: 'server',
+          sanitizedHttpStatus: 502,
+        });
+      }
+      output.push(...rows);
+      if (rows.length < 100) return output;
     }
   }
 }

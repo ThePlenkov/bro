@@ -1560,6 +1560,7 @@ export {
   MIRROR_RETRY_CAP_MS,
   orderedMirrorPendingEvents,
   recordMirrorEventFailure,
+  trackMirrorEventProjection,
 } from './mirror-queue.ts';
 export type {
   MirrorApplyDisposition,

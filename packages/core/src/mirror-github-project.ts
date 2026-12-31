@@ -6,7 +6,12 @@
  */
 import { BD_REQUIRED_PROJECT_STATUSES } from './mirror-github-format.ts';
 import type { GitHubMirrorConfigV1, MirrorGitHubTransport } from './mirror-github.ts';
+import {
+  MirrorGitHubProjectConfigurationError,
+  validateMirrorGitHubTargetAtSetup,
+} from './mirror-github-target.ts';
 import { comparePathBytes } from './tree-manifest.ts';
+export { MirrorGitHubProjectConfigurationError } from './mirror-github-target.ts';
 
 export interface MirrorGitHubProjectOptionV1 {
   id: string;
@@ -19,16 +24,6 @@ export interface MirrorGitHubResolvedProjectV1 {
   statusFieldId: string;
   /** UTF-8 byte order by option name. */
   options: MirrorGitHubProjectOptionV1[];
-}
-
-export class MirrorGitHubProjectConfigurationError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = 'MirrorGitHubProjectConfigurationError';
-    this.code = code;
-  }
 }
 
 export type MirrorGitHubProjectConfigV1 = NonNullable<GitHubMirrorConfigV1['project']>;
@@ -60,7 +55,7 @@ export function validateMirrorProjectStatusMap(
 
 function projectQuery(ownerType: 'org' | 'user'): string {
   const ownerRoot = ownerType === 'user' ? 'user' : 'organization';
-  return `query MirrorProject($owner: String!, $number: Int!, $statusField: String!) {\n  ${ownerRoot}(login: $owner) {\n    projectV2(number: $number) {\n      id\n      field(name: $statusField) {\n        ... on ProjectV2SingleSelectField {\n          id\n          options { id name }\n        }\n      }\n    }\n  }\n}`;
+  return `query MirrorProject($owner: String!, $number: Int!, $statusField: String!) {\n  ${ownerRoot}(login: $owner) {\n    projectV2(number: $number) {\n      id\n      viewerCanUpdate\n      field(name: $statusField) {\n        ... on ProjectV2SingleSelectField {\n          id\n          options { id name }\n        }\n      }\n    }\n  }\n}`;
 }
 
 function projectNode(response: unknown, ownerType: 'org' | 'user'): unknown {
@@ -85,22 +80,47 @@ function parseOptions(value: unknown): MirrorGitHubProjectOptionV1[] {
   );
 }
 
-function requireResolvedShape(projectNodeValue: unknown): MirrorGitHubResolvedProjectV1 {
-  if (!isRecord(projectNodeValue) || !isRecord(projectNodeValue.field)) {
-    throw new MirrorGitHubProjectConfigurationError(
-      'mirror.project_or_field_missing',
-      'mirror Project or configured single-select status field does not exist'
-    );
-  }
+function requireProjectNodeRecord(projectNodeValue: unknown): Record<string, unknown> {
+  if (!isRecord(projectNodeValue)) throw projectOrFieldMissing();
+  if (!isRecord(projectNodeValue.field)) throw projectOrFieldMissing();
+  return projectNodeValue;
+}
+
+function projectOrFieldMissing(): MirrorGitHubProjectConfigurationError {
+  return new MirrorGitHubProjectConfigurationError(
+    'mirror.project_or_field_missing',
+    'mirror Project or configured single-select status field does not exist'
+  );
+}
+
+function requireProjectIds(projectNodeValue: Record<string, unknown>): {
+  projectId: string;
+  statusFieldId: string;
+} {
+  const field = projectNodeValue.field as Record<string, unknown>;
   const projectId = stringField(projectNodeValue.id);
-  const statusFieldId = stringField(projectNodeValue.field.id);
-  if (projectId === undefined || statusFieldId === undefined) {
-    throw new MirrorGitHubProjectConfigurationError(
-      'mirror.project_resolution_invalid',
-      'mirror Project resolution did not return project and status-field ids'
-    );
-  }
-  return { projectId, statusFieldId, options: parseOptions(projectNodeValue.field.options) };
+  const statusFieldId = stringField(field.id);
+  if (projectId !== undefined && statusFieldId !== undefined) return { projectId, statusFieldId };
+  throw new MirrorGitHubProjectConfigurationError(
+    'mirror.project_resolution_invalid',
+    'mirror Project resolution did not return project and status-field ids'
+  );
+}
+
+function requireProjectUpdateAccess(projectNodeValue: Record<string, unknown>): void {
+  if (projectNodeValue.viewerCanUpdate === true) return;
+  throw new MirrorGitHubProjectConfigurationError(
+    'mirror.project_update_permission_missing',
+    'configured mirror Project does not report viewerCanUpdate: true'
+  );
+}
+
+function requireResolvedShape(projectNodeValue: unknown): MirrorGitHubResolvedProjectV1 {
+  const node = requireProjectNodeRecord(projectNodeValue);
+  const ids = requireProjectIds(node);
+  requireProjectUpdateAccess(node);
+  const field = node.field as Record<string, unknown>;
+  return { ...ids, options: parseOptions(field.options) };
 }
 
 function requireMappedOptions(
@@ -121,6 +141,8 @@ function requireMappedOptions(
 
 export interface ResolveMirrorGitHubProjectInput {
   backend: string;
+  repository: string;
+  issueTypeMap?: Record<string, string | null>;
   project: MirrorGitHubProjectConfigV1;
   transport: MirrorGitHubTransport;
 }
@@ -132,6 +154,7 @@ export async function resolveMirrorGitHubProjectAtSetup(
   input: ResolveMirrorGitHubProjectInput
 ): Promise<MirrorGitHubResolvedProjectV1> {
   validateMirrorProjectStatusMap(input.project, input.backend);
+  await validateMirrorGitHubTargetAtSetup(input);
   const response = await input.transport.graphql(projectQuery(input.project.ownerType), {
     owner: input.project.owner,
     number: input.project.number,
@@ -151,21 +174,29 @@ export async function resolveMirrorGitHubProjectAtSetup(
 /** Validate locked resolution shape before a runtime projector trusts it.
  *  This is shape validation only; the network evidence was already produced
  *  at setup time. */
-export function validateMirrorGitHubResolvedProjectV1(
-  value: unknown
-): value is MirrorGitHubResolvedProjectV1 {
-  if (!isRecord(value)) return false;
-  if (
-    stringField(value.projectId) === undefined ||
-    stringField(value.statusFieldId) === undefined
-  ) {
-    return false;
-  }
-  if (!Array.isArray(value.options)) return false;
-  const options = parseOptionsInputOrder(value.options);
-  if (options.length !== value.options.length) return false;
+function lockedResolutionIdsPresent(value: Record<string, unknown>): boolean {
+  return [stringField(value.projectId), stringField(value.statusFieldId)].every(
+    id => id !== undefined
+  );
+}
+
+function strictlySortedOptionBytes(options: MirrorGitHubProjectOptionV1[]): boolean {
   return options.every((option, index) => {
     if (index === 0) return true;
     return comparePathBytes(options.at(index - 1)?.name ?? '', option.name) < 0;
   });
+}
+
+function lockedResolutionOptionsValid(value: Record<string, unknown>): boolean {
+  if (!Array.isArray(value.options)) return false;
+  const options = parseOptionsInputOrder(value.options);
+  if (options.length !== value.options.length) return false;
+  return strictlySortedOptionBytes(options);
+}
+
+export function validateMirrorGitHubResolvedProjectV1(
+  value: unknown
+): value is MirrorGitHubResolvedProjectV1 {
+  if (!isRecord(value)) return false;
+  return [lockedResolutionIdsPresent(value), lockedResolutionOptionsValid(value)].every(Boolean);
 }

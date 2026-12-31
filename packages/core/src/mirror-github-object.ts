@@ -132,6 +132,26 @@ export class MirrorObjectProjector {
     });
   }
 
+  private tombstoneReuse(event: MirrorEventV1): MirrorProjectionFailure {
+    return new MirrorProjectionFailure({
+      event,
+      operationClass: 'object',
+      stage: 'verify-not-tombstone',
+      code: 'mirror.tombstone_reuse',
+      failureClass: 'tombstone-reuse',
+      remediation:
+        'do not reopen a retained mirror tombstone; repair the backend identity and run full reconciliation',
+    });
+  }
+
+  private assertReusableRemote(event: MirrorEventV1, remote: RemoteIssue): void {
+    const tombstone = renderMirrorTombstoneBody({
+      backend: event.backend,
+      id: event.subject.id,
+    });
+    if (remote.body === tombstone) throw this.tombstoneReuse(event);
+  }
+
   objectPatch(input: {
     remote: RemoteIssue;
     desired: DesiredMirrorObject;
@@ -255,7 +275,12 @@ export class MirrorObjectProjector {
     projectionState: MirrorGitHubProjectionStateV1;
   }): Promise<RemoteIssue | undefined> {
     let remote = await this.recovery.recoverRemoteIssue(input);
-    if (remote !== undefined) this.recovery.adoptRemoteIssue(input.event, remote);
+    if (remote !== undefined) {
+      const fresh = await this.readIssue({ event: input.event, issueNumber: remote.number });
+      this.recovery.validateIssueMarker(input.event, fresh);
+      this.recovery.adoptRemoteIssue(input.event, fresh);
+      remote = fresh;
+    }
     const mapped = mirrorProjectionItem(this.projectionStore.readState(), input.event.subject.id);
     if (mapped?.issueNumber !== undefined) {
       remote = await this.readIssue({ event: input.event, issueNumber: mapped.issueNumber });
@@ -290,6 +315,7 @@ export class MirrorObjectProjector {
     const remote = await this.mappedOrRecoveredIssue(input);
     if (remote === undefined) return this.createIssue({ event: input.event, desired });
     this.recovery.validateIssueMarker(input.event, remote);
+    this.assertReusableRemote(input.event, remote);
     const patch = this.objectPatch({ remote, desired });
     if (Object.keys(patch).length === 0) return remote;
     await this.patchIssue({ event: input.event, remote, patch, stage: 'patch-issue' });
@@ -323,8 +349,10 @@ export class MirrorObjectProjector {
     }
     const recovered = await this.recovery.recoverRemoteIssue(input);
     if (recovered === undefined) return undefined;
-    this.recovery.adoptRemoteIssue(input.event, recovered);
-    return this.readIssue({ event: input.event, issueNumber: recovered.number });
+    const fresh = await this.readIssue({ event: input.event, issueNumber: recovered.number });
+    this.recovery.validateIssueMarker(input.event, fresh);
+    this.recovery.adoptRemoteIssue(input.event, fresh);
+    return fresh;
   }
 
   private async convergeDeleteObject(input: {

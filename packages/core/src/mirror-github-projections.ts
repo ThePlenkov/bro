@@ -167,6 +167,7 @@ export class MirrorProjectProjector {
         itemId: input.itemId,
         statusField: this.runtime.config.project?.statusField ?? '',
       },
+      allowNotFound: true,
     });
     const value = this.projectStatusValue(response);
     if (value.kind === 'invalid') throw this.invalidStatusRead(input.event);
@@ -192,7 +193,7 @@ export class MirrorProjectProjector {
       operationClass: 'project',
       stage: 'set-project-status',
       query:
-        'mutation SetMirrorProjectStatus($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: ID!) { updateProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: { singleSelectOptionId: $optionId } }) { projectV2Item { id } } }',
+        'mutation SetMirrorProjectStatus($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) { updateProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: { singleSelectOptionId: $optionId } }) { projectV2Item { id } } }',
       variables: {
         projectId: input.resolved.projectId,
         itemId: input.itemId,

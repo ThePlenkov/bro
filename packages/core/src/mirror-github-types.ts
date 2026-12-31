@@ -176,12 +176,10 @@ export function parseRemoteIssue(value: unknown): RemoteIssue | undefined {
   };
 }
 
-export function parseIssueArray(value: unknown): RemoteIssue[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap(item => {
-    const issue = parseRemoteIssue(item);
-    return issue === undefined ? [] : [issue];
-  });
+export function parseIssueArray(value: unknown): RemoteIssue[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const parsed = value.map(item => parseRemoteIssue(item));
+  return parsed.every((item): item is RemoteIssue => item !== undefined) ? parsed : undefined;
 }
 
 export interface MirrorFailureEvidence {
@@ -251,22 +249,49 @@ export interface RetryAfterInput {
 }
 
 export function retryAfterMs(input: RetryAfterInput): number | undefined {
+  const nowMs = input.nowMs ?? Date.now();
   const raw = headerValue({ headers: input.headers, name: 'retry-after' });
-  if (raw === undefined) return undefined;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
-  const dateMs = Date.parse(raw);
-  return Number.isFinite(dateMs) ? Math.max(0, dateMs - (input.nowMs ?? Date.now())) : undefined;
+  if (raw !== undefined) {
+    const seconds = Number(raw);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs)) return Math.max(0, dateMs - nowMs);
+  }
+  const remaining = headerValue({ headers: input.headers, name: 'x-ratelimit-remaining' });
+  const reset = headerValue({ headers: input.headers, name: 'x-ratelimit-reset' });
+  const resetSeconds = reset === undefined ? Number.NaN : Number(reset);
+  if (remaining !== '0' || !Number.isFinite(resetSeconds)) return undefined;
+  return Math.max(0, resetSeconds * 1_000 - nowMs);
+}
+
+function rateLimitMessage(value: unknown): boolean {
+  return typeof value === 'string' && value.toLowerCase().includes('rate limit');
+}
+
+/** Boolean-only rate-limit evidence in a response body. The body text itself
+ *  is never copied into mirror errors or durable state. */
+export function bodyReportsRateLimit(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (rateLimitMessage(value.message)) return true;
+  if (!Array.isArray(value.errors)) return false;
+  return value.errors
+    .slice(0, 20)
+    .some(error => isRecord(error) && rateLimitMessage(error.message));
 }
 
 export function responseIsRateLimited(input: {
   status: number;
   headers: Record<string, string | string[] | undefined> | undefined;
+  body?: unknown;
 }): boolean {
   if (input.status === 429) return true;
   if (input.status !== 403) return false;
   const remaining = headerValue({ headers: input.headers, name: 'x-ratelimit-remaining' });
-  return retryAfterMs({ headers: input.headers }) !== undefined || remaining === '0';
+  return [
+    retryAfterMs({ headers: input.headers }) !== undefined,
+    remaining === '0',
+    bodyReportsRateLimit(input.body),
+  ].some(Boolean);
 }
 
 export interface ExternalIssueRefInput {

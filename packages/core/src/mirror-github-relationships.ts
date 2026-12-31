@@ -23,6 +23,21 @@ function uniqueSorted(values: readonly string[]): string[] {
   return [...new Set(values)].sort(comparePathBytes);
 }
 
+function remoteRepositoryPath(input: { remote: RemoteIssue; fallback: string }): string {
+  if (input.remote.repositoryUrl === undefined) return input.fallback;
+  try {
+    const parts = new URL(input.remote.repositoryUrl).pathname.split('/').filter(Boolean);
+    const valid = [
+      parts.length === 3,
+      parts[0] === 'repos',
+      parts.slice(1).every(part => part.length > 0 && !part.includes('/')),
+    ];
+    return valid.every(Boolean) ? `/repos/${parts[1]}/${parts[2]}` : input.fallback;
+  } catch {
+    return input.fallback;
+  }
+}
+
 export interface MirrorDependencyPartition {
   desired: string[];
   waiting: string[];
@@ -70,13 +85,14 @@ export class MirrorRelationshipProjector {
     parentNumber: number;
     childIssueId: number;
     stage: string;
+    parentRepositoryPath?: string;
   }): Promise<void> {
     await this.runtime.restWrite({
       event: input.event,
       operationClass: 'sub-issue',
       stage: input.stage,
       method: 'DELETE',
-      path: `${this.runtime.repoPath()}/issues/${input.parentNumber}/sub_issue`,
+      path: `${input.parentRepositoryPath ?? this.runtime.repoPath()}/issues/${input.parentNumber}/sub_issue`,
       body: { sub_issue_id: input.childIssueId },
     });
   }
@@ -168,12 +184,13 @@ export class MirrorRelationshipProjector {
   private attachmentRequired(input: {
     desiredParentId: string | null;
     parentIssueNumber: number | undefined;
+    parentIssueId: number | undefined;
     current: RemoteIssue | undefined;
   }): boolean {
     return [
       input.desiredParentId !== null,
       input.parentIssueNumber !== undefined,
-      input.current?.number !== input.parentIssueNumber,
+      input.current?.id !== input.parentIssueId,
     ].every(Boolean);
   }
 
@@ -182,6 +199,7 @@ export class MirrorRelationshipProjector {
     remote: RemoteIssue;
     desiredParentId: string | null;
     parentIssueNumber: number | undefined;
+    parentIssueId: number | undefined;
     current: RemoteIssue | undefined;
     waiting: Set<string>;
     action: 'wait' | 'remove' | 'attach' | 'none';
@@ -195,6 +213,10 @@ export class MirrorRelationshipProjector {
         parentNumber: input.current.number,
         childIssueId: input.remote.id,
         stage: 'remove-parent',
+        parentRepositoryPath: remoteRepositoryPath({
+          remote: input.current,
+          fallback: this.runtime.repoPath(),
+        }),
       });
     }
     if (input.action === 'attach' && input.parentIssueNumber !== undefined) {
@@ -211,6 +233,7 @@ export class MirrorRelationshipProjector {
     remote: RemoteIssue;
     desiredParentId: string | null;
     parentIssueNumber: number | undefined;
+    parentIssueId: number | undefined;
     current: RemoteIssue | undefined;
     waiting: Set<string>;
   }): Promise<void> {
@@ -246,6 +269,7 @@ export class MirrorRelationshipProjector {
       remote: input.remote,
       desiredParentId: input.desiredParentId,
       parentIssueNumber: parentMapping?.issueNumber,
+      parentIssueId: parentMapping?.issueId,
       current,
       waiting: input.waiting,
     });
@@ -271,6 +295,10 @@ export class MirrorRelationshipProjector {
       parentNumber: current.number,
       childIssueId: input.remote.id,
       stage: 'remove-parent',
+      parentRepositoryPath: remoteRepositoryPath({
+        remote: current,
+        fallback: this.runtime.repoPath(),
+      }),
     });
   }
 
@@ -282,7 +310,8 @@ export class MirrorRelationshipProjector {
     const mapped = mirrorProjectionItem(input.projectionState, input.targetId)?.issueId;
     if (mapped !== undefined) return 'mapped';
     const queued = input.queueState.items.find(item => item.id === input.targetId);
-    if (queued?.tracked === true || queued?.pending !== undefined) return 'waiting';
+    if (queued?.tracked === true) return 'waiting';
+    if (queued?.pending !== undefined && queued.pending.canceled !== true) return 'waiting';
     return 'omitted';
   }
 

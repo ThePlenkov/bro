@@ -24,6 +24,7 @@ import {
   markMirrorEventApplied,
   orderedMirrorPendingEvents,
   recordMirrorEventFailure,
+  trackMirrorEventProjection,
   type MirrorEnqueueResult,
   type MirrorApplyResult,
   type MirrorFailureInput,
@@ -533,6 +534,10 @@ export class FileMirrorEventQueue {
       const result = markMirrorEventApplied(state, event);
       return { state: result.state, value: result };
     });
+  }
+
+  trackProjection(event: unknown): void {
+    this.mutate(state => ({ state: trackMirrorEventProjection(state, event), value: undefined }));
   }
 
   recordFailure(event: unknown, failure: MirrorFailureInput): MirrorFailureResult {

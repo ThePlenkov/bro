@@ -11,6 +11,7 @@ import {
   MirrorGitHubTransportError,
   type MirrorGitHubRestResponse,
   type MirrorGitHubTransport,
+  bodyReportsRateLimit,
   retryAfterMs,
 } from './mirror-github-types.ts';
 
@@ -121,15 +122,24 @@ export class FetchMirrorGitHubTransport implements MirrorGitHubTransport {
       method: 'POST',
       payload: { query, variables },
     });
+    const retryAfter = retryAfterMs({ headers: response.headers ?? {}, nowMs: this.now() });
+    const rateLimit = [
+      response.status === 429,
+      retryAfter !== undefined,
+      response.headers?.['x-ratelimit-remaining'] === '0',
+      bodyReportsRateLimit(response.body),
+    ].some(Boolean);
     if (response.status >= 400) {
-      const retryAfter = retryAfterMs({ headers: response.headers ?? {}, nowMs: this.now() });
       throw new MirrorGitHubTransportError('GitHub mirror GraphQL request failed', {
         status: response.status,
         retryAfterMs: retryAfter,
-        rateLimit:
-          response.status === 429 ||
-          retryAfter !== undefined ||
-          response.headers?.['x-ratelimit-remaining'] === '0',
+        rateLimit,
+      });
+    }
+    if (rateLimit) {
+      throw new MirrorGitHubTransportError('GitHub mirror GraphQL rate limit reached', {
+        retryAfterMs: retryAfter,
+        rateLimit: true,
       });
     }
     return response.body;

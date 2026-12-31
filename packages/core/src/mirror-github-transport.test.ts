@@ -58,3 +58,45 @@ test('missing tokenEnv fails before any network attempt with only the variable n
       !error.message.includes('undefined')
   );
 });
+test('HTTP 200 GraphQL rate-limit errors honor x-ratelimit-reset without copying the body', async () => {
+  const fetchImpl = (async () =>
+    new Response('{"errors":[{"message":"API rate limit exceeded"}],"data":null}', {
+      status: 200,
+      headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1010' },
+    })) as MirrorFetch;
+  const transport = new FetchMirrorGitHubTransport({
+    tokenEnv: 'BRO_TEST_TOKEN',
+    env: { BRO_TEST_TOKEN: 'test-token-value' },
+    fetchImpl,
+    now: () => 1_000_000,
+  });
+  await assert.rejects(
+    () => transport.graphql('query { viewer { login } }', {}),
+    error =>
+      error instanceof MirrorGitHubTransportError &&
+      error.rateLimit === true &&
+      error.retryAfterMs === 10_000 &&
+      error.status === undefined &&
+      !error.message.includes('API rate limit exceeded')
+  );
+});
+
+test('GraphQL secondary-limit 403s classify as rate limits from boolean body evidence', async () => {
+  const fetchImpl = (async () =>
+    new Response('{"message":"You have exceeded a secondary rate limit"}', {
+      status: 403,
+    })) as MirrorFetch;
+  const transport = new FetchMirrorGitHubTransport({
+    tokenEnv: 'BRO_TEST_TOKEN',
+    env: { BRO_TEST_TOKEN: 'test-token-value' },
+    fetchImpl,
+  });
+  await assert.rejects(
+    () => transport.graphql('query { viewer { login } }', {}),
+    error =>
+      error instanceof MirrorGitHubTransportError &&
+      error.status === 403 &&
+      error.rateLimit === true &&
+      !error.message.includes('secondary rate limit')
+  );
+});

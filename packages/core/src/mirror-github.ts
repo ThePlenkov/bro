@@ -72,6 +72,7 @@ export {
 export interface MirrorProjectionQueue {
   readState(): MirrorQueueStateV1;
   dueEvents(nowMs?: number): MirrorQueuedEventV1[];
+  trackProjection(event: unknown): unknown;
   markApplied(event: unknown): unknown;
   recordFailure(
     event: unknown,
@@ -163,7 +164,7 @@ class MirrorWaitingForEndpoint extends Error {
 }
 
 function projectKeyMatches(input: {
-  left: GitHubMirrorConfigV1['project'];
+  left: MirrorQueueStateV1['key']['project'];
   right: { ownerType: 'org' | 'user'; owner: string; number: number } | null;
 }): boolean {
   if (input.left === null || input.right === null) return input.left === input.right;
@@ -173,6 +174,19 @@ function projectKeyMatches(input: {
     input.left.number === input.right.number,
   ];
   return same.every(Boolean);
+}
+
+function sameMirrorStateKey(
+  left: MirrorQueueStateV1['key'],
+  right: MirrorQueueStateV1['key']
+): boolean {
+  return [
+    left.backend === right.backend,
+    left.backendInstance === right.backendInstance,
+    left.apiUrl === right.apiUrl,
+    left.repository === right.repository,
+    projectKeyMatches({ left: left.project, right: right.project }),
+  ].every(Boolean);
 }
 
 function eventIdentity(
@@ -249,15 +263,17 @@ export class GitHubMirrorProjector {
 
   private validateStateKey(): void {
     const key = this.projectionStore.readState().key;
+    const queueKey = this.queue.readState().key;
     const sameProject = projectKeyMatches({ left: this.config.project, right: key.project });
     const valid = [
       this.config.apiUrl === key.apiUrl,
       this.config.repository === key.repository,
       sameProject,
+      sameMirrorStateKey(queueKey, key),
     ];
     if (!valid.every(Boolean)) {
       throw new MirrorGitHubTransportError(
-        'mirror projection configuration does not match the locked durable-state key'
+        'mirror projection configuration does not match the locked durable-state and queue keys'
       );
     }
   }
@@ -530,6 +546,7 @@ export class GitHubMirrorProjector {
         this.queue.markApplied(event);
         return this.appliedOutcome(event);
       }
+      if (event.op !== 'delete') this.queue.trackProjection(event);
       const result = await this.runStages({ event, facts, remote });
       return this.finishSuccess({ event, result });
     } catch (error) {
@@ -593,6 +610,15 @@ export class GitHubMirrorProjector {
     }
   }
 
+  private currentPendingRow(queued: MirrorQueuedEventV1): MirrorQueuedEventV1 | undefined {
+    const item = this.queue.readState().items.find(row => row.id === queued.event.subject.id);
+    const pending = item?.pending;
+    if (pending?.event.eventId !== queued.event.eventId || pending.canceled === true) {
+      return undefined;
+    }
+    return pending;
+  }
+
   private acquireDrainLease(): () => void {
     if (this.projectionStore instanceof FileMirrorGitHubProjectionStore) {
       return this.fileDrainLease(`${this.projectionStore.path}.drain.lock`);
@@ -609,7 +635,11 @@ export class GitHubMirrorProjector {
       this.recovery.reset();
       const outcomes: MirrorProjectionOutcome[] = [];
       for (const queued of this.queue.dueEvents(nowMs)) {
-        outcomes.push(await this.projectEvent({ queued, queueState: this.queue.readState() }));
+        const current = this.currentPendingRow(queued);
+        if (current === undefined) continue;
+        outcomes.push(
+          await this.projectEvent({ queued: current, queueState: this.queue.readState() })
+        );
       }
       return {
         attempted: outcomes.length,
