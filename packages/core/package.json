@@ -6,6 +6,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./registry": {
+      "types": "./dist/registry.d.ts",
+      "default": "./dist/registry.js"
     }
   },
   "scripts": {
@@ -15,7 +19,8 @@
   "dependencies": {
     "jsonc-parser": "^3.3.1",
     "smol-toml": "^1.9.0",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "zod": "^4.6.7"
   },
   "files": [
     "dist"
