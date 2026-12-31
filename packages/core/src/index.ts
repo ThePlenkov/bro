@@ -1434,3 +1434,81 @@ export type {
   SupervisionSpec,
   SupervisionSubstrate,
 } from './supervision.ts';
+
+export {
+  isMirrorEventV1,
+  isRfc3339Timestamp,
+  isUnsignedDecimal,
+  MIRROR_CONTRACT_SEMVER,
+  MIRROR_CONTROL_SLOT_CONTRACT,
+  MIRROR_CONTROL_TIMEOUT_MS,
+  MIRROR_EVENT_OPS,
+  MIRROR_SINK_SLOT_CONTRACT,
+  MIRROR_SINK_TIMEOUT_MS,
+  MIRROR_SLOT_CONTRACTS,
+  MirrorContractError,
+  requireMirrorEventV1,
+  validateMirrorEventV1,
+  validateMirrorWorkItemV1,
+} from './mirror-event.ts';
+export type {
+  MirrorAncestorV1,
+  MirrorContractIssue,
+  MirrorDeletedWorkItemV1,
+  MirrorEdgeV1,
+  MirrorEventOp,
+  MirrorEventV1,
+  MirrorWorkItemV1,
+} from './mirror-event.ts';
+export {
+  evaluateMirrorSelection,
+  isMirrorSelected,
+  MIRROR_LEAF_LABEL,
+  MIRROR_SUBTREE_LABEL,
+} from './mirror-selection.ts';
+export type {
+  MirrorSelectionBasis,
+  MirrorSelectionDecision,
+  MirrorSelectionOptions,
+} from './mirror-selection.ts';
+export {
+  compareUnsignedDecimal,
+  createMirrorQueueState,
+  dueMirrorPendingEvents,
+  enqueueMirrorEvent,
+  markMirrorEventApplied,
+  MIRROR_MAX_CONSECUTIVE_FAILURES,
+  MIRROR_QUEUE_STATE_VERSION,
+  MIRROR_RETRY_BASE_MS,
+  MIRROR_RETRY_CAP_MS,
+  orderedMirrorPendingEvents,
+  recordMirrorEventFailure,
+} from './mirror-queue.ts';
+export type {
+  MirrorApplyDisposition,
+  MirrorApplyResult,
+  MirrorDeadLetterV1,
+  MirrorEnqueueDisposition,
+  MirrorEnqueueResult,
+  MirrorFailureClass,
+  MirrorFailureDisposition,
+  MirrorFailureInput,
+  MirrorFailureResult,
+  MirrorProjectKeyV1,
+  MirrorQueueItemV1,
+  MirrorQueueStateV1,
+  MirrorQueuedEventV1,
+  MirrorStateKeyV1,
+} from './mirror-queue.ts';
+export {
+  FileMirrorEventQueue,
+  MIRROR_QUEUE_LOCK_WAIT_MS,
+  MIRROR_QUEUE_STATE_MAX_BYTES,
+  MirrorQueueStateError,
+  mirrorQueueStatePath,
+  validateMirrorQueueStateV1,
+  validateMirrorStateKeyV1,
+} from './mirror-queue-store.ts';
+export type { FileMirrorEventQueueOptions } from './mirror-queue-store.ts';
+export { createMirrorSinkHandler, MirrorSinkError } from './mirror-sink.ts';
+export type { MirrorSinkQueue } from './mirror-sink.ts';
