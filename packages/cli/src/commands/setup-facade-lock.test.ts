@@ -146,6 +146,21 @@ test('bare --facade-lock wires configured sources into the bro-65 registries pro
   });
 });
 
+test('bare --facade-lock writes setup-expanded aliases into the lockfile', async () => {
+  const { root, main } = initRepoWithIgnoredBro('bro-facade-lock-aliases-');
+  await insideFacadeRepo(main, root, async () => {
+    writeLocalFacadeConfig(
+      main,
+      'export default { aliases: { "event.command.pre": "@broject/event.command.pre" } }\n'
+    );
+    await quiet(() => runSetupCommand(['--facade-lock']));
+    const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
+      aliases: Record<string, string>;
+    };
+    assert.deepEqual(lock.aliases, { 'event.command.pre': '@broject/event.command.pre' });
+  });
+});
+
 test('bare --facade-lock resolves decide.priorityTable from local setup config into the lock projection', async () => {
   const { root, main } = initRepoWithIgnoredBro('bro-facade-lock-priority-');
   await insideFacadeRepo(main, root, async () => {

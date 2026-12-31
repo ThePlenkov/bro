@@ -27,11 +27,12 @@ import {
   parseStaticPriorityProjection,
   STATIC_PRIORITY_PROJECTION_KEY,
 } from './priority-table.ts';
+import { isRegistryNamespace, isRegistryPluginName } from './registry-names.ts';
 import { type SetupDiagnostic, SetupResolutionError } from './setup-error.ts';
 import { SKILL_INDEX_PROJECTION_KEY } from './skills-lifecycle.ts';
 import { resolveSkillLifecycle } from './skills-resolution.ts';
 import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
-import { validateSlotContract } from './slot-contract.ts';
+import { isSlotId, validateSlotContract } from './slot-contract.ts';
 import {
   comparePathBytes,
   hashPluginTree,
@@ -189,11 +190,17 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 /** Plugin references are namespaced in v1; expansion of operator aliases
  *  happens before they reach lock emission. The namespace/name grammar is
- *  BRO-65's — this check owns only the qualified/unqualified boundary. */
+ *  BRO-65's lowercase registry grammar. */
 function isQualifiedPluginRef(ref: string): boolean {
   if (!ref.startsWith('@')) return false;
   const slash = ref.indexOf('/');
-  return slash > 1 && slash < ref.length - 1 && ref.indexOf('/', slash + 1) < 0;
+  const malformedShape = [slash <= 1, slash === ref.length - 1, ref.includes('/', slash + 1)];
+  if (malformedShape.some(Boolean)) return false;
+  const grammar = [
+    isRegistryNamespace(ref.slice(1, slash)),
+    isRegistryPluginName(ref.slice(slash + 1)),
+  ];
+  return grammar.every(Boolean);
 }
 
 const DIGITS = new Set('0123456789');
@@ -713,22 +720,56 @@ function expandRefIfAliased(ref: string, aliases: AliasMap): string {
   return ref.startsWith('@') ? ref : (aliases.get(ref) ?? ref);
 }
 
+interface AliasEntry {
+  key: string;
+  target: string;
+}
+
+function aliasEntries(aliases: Record<string, string>): AliasEntry[] {
+  const entries = Object.entries(aliases).map(([key, target]) => ({ key, target }));
+  return byBytes(entries, entry => entry.key);
+}
+
+/** Alias targets are either a fully-qualified plugin ref or a
+ *  fully-qualified slot id. The target grammar is narrower than "starts
+ *  with @": malformed fragments would otherwise be written into the lock
+ *  as if setup had resolved them. */
+function isQualifiedAliasTarget(entry: AliasEntry): boolean {
+  const slotTarget = entry.target.startsWith('@') ? isSlotId(entry.target) : false;
+  if (slotTarget) return true;
+  return isQualifiedPluginRef(entry.target);
+}
+
+function validateAliasKey(entry: AliasEntry): void {
+  if (!entry.key.startsWith('@')) return;
+  fatal(
+    diagnostic(
+      'registry.alias_collision',
+      `alias key ${entry.key} is a qualified reference and cannot be rebound`,
+      {
+        details: { alias: entry.key },
+      }
+    )
+  );
+}
+
 function validateAliases(aliases: Record<string, string>): AliasMap {
-  const map = new Map(Object.entries(aliases));
-  for (const [key, target] of byBytes(Object.entries(aliases), ([x]) => x)) {
-    if (!target.startsWith('@')) {
+  const entries = aliasEntries(aliases);
+  for (const entry of entries) {
+    validateAliasKey(entry);
+    if (!isQualifiedAliasTarget(entry)) {
       fatal(
         diagnostic(
           'registry.alias_dangling',
-          `alias ${key} does not target a qualified reference`,
+          `alias ${entry.key} does not target a fully qualified reference`,
           {
-            details: { alias: key, target },
+            details: { alias: entry.key, target: entry.target },
           }
         )
       );
     }
   }
-  return map;
+  return new Map(entries.map(entry => [entry.key, entry.target] as const));
 }
 
 function normalizeActive(active: string | string[]): string[] {

@@ -11,14 +11,14 @@
  * Id grammar (spec §Slot contract shapes): the unqualified form is
  * dotted lowercase segments; the qualified form prefixes a registry
  * namespace `@<ns>/<unqualified-id>`. The namespace grammar itself is
- * owned by BRO-65 — this module implements the `[a-z0-9][a-z0-9-]*`
- * placeholder and nothing more.
+ * owned by BRO-65 and shared through `registry-names`.
  *
  * Validation is data-driven rule tables over character-class sets, not
  * regex (the repository safe-validation rule) and not branchy if-chains:
  * each rule is one `{path, message, ok}` row, and the validator is the
  * generic runner over the rows for the contract's shape.
  */
+import { isRegistryNamespace } from './registry-names.ts';
 
 export type TrustTier = 'core' | 'verified' | 'org' | 'local' | 'untrusted' | 'distilled';
 export type MergeStrategy = 'tagged-union' | 'first-non-empty' | 'concat-dedupe';
@@ -73,7 +73,6 @@ const SLOT_MODES: readonly string[] = ['single', 'multi'];
  *  arithmetic, so each grammar rule reads as the alphabet it allows. */
 const LOWER = new Set('abcdefghijklmnopqrstuvwxyz');
 const SEGMENT_CHARS = new Set('abcdefghijklmnopqrstuvwxyz0123456789');
-const NS_CHARS = new Set('abcdefghijklmnopqrstuvwxyz0123456789-');
 
 const allIn = (s: string, alphabet: Set<string>): boolean => [...s].every(ch => alphabet.has(ch));
 
@@ -88,16 +87,9 @@ function isIdSegment(s: string): boolean {
   return allIn(s, SEGMENT_CHARS);
 }
 
-/** Namespace placeholder grammar — `[a-z0-9][a-z0-9-]*`. The real grammar
- *  is owned by BRO-65; when that spec lands this function is the seam. */
+/** BRO-65's registry namespace grammar, shared rather than mirrored here. */
 function isNamespace(s: string): boolean {
-  if (s.length === 0) {
-    return false;
-  }
-  if (s[0] === '-') {
-    return false;
-  }
-  return allIn(s, NS_CHARS);
+  return isRegistryNamespace(s);
 }
 
 /** Unqualified form: two or more dot-separated segments — the specced
