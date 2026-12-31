@@ -113,6 +113,18 @@ export function parseDecisionPolicyProjection(value: unknown): DecisionPolicyPro
   });
 }
 
+/** Choose this setup run's decision-policy output: operator input may carry
+ *  an older valid projection forward, while absence receives the shipped
+ *  defaults. Malformed input fails through the one canonical parser. */
+export function decisionPolicyProjectionOutput(projections: Record<string, unknown>): unknown {
+  const projection = Object.getOwnPropertyDescriptor(
+    projections,
+    DECISION_POLICY_PROJECTION_KEY
+  )?.value;
+  if (projection === undefined) return createDecisionPolicyProjection();
+  return parseDecisionPolicyProjection(projection);
+}
+
 /** Read the locked scalar policy, applying the shipped zero-plugin defaults
  *  when an older lock predates this projection. Anything present but malformed
  *  is a setup/runtime integrity failure, never a silently ignored override. */

@@ -401,6 +401,18 @@ export function parseStaticPriorityProjection(value: unknown): StaticPriorityTab
   }) as StaticPriorityTableProjection;
 }
 
+/** Choose this setup run's static priority output: a valid inherited table
+ *  carries forward unchanged, absence means the empty zero-plugin table, and
+ *  malformed or ambiguous input fails through the canonical parser. */
+export function staticPriorityProjectionOutput(projections: Record<string, unknown>): unknown {
+  const projection = Object.getOwnPropertyDescriptor(
+    projections,
+    STATIC_PRIORITY_PROJECTION_KEY
+  )?.value;
+  if (projection === undefined) return createStaticPriorityProjection([]);
+  return parseStaticPriorityProjection(projection);
+}
+
 interface PriorityMatch {
   row: StaticPriorityRow;
   eventType: string;

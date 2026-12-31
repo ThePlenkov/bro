@@ -121,6 +121,7 @@ import { runRigCommand } from './commands/rig.ts';
 import { rigSection } from './commands/rig-config.ts';
 import { runRouterCommand } from './commands/router.ts';
 import { runServeCommand } from './commands/serve.ts';
+import { runServerCommand } from './commands/server.ts';
 import { sessionsPlugin } from './commands/sessions-plugin.ts';
 import { runSetupCommand } from './commands/setup.ts';
 import { runShipCommand } from './commands/ship.ts';
@@ -837,6 +838,28 @@ export const PLUGINS: BroPlugin[] = [
     skill: 'serve',
     configKey: 'serve',
     configSchema: serveSection,
+  }),
+  definePlugin({
+    // BRO-73.1 is the lockfile-projection skeleton, not the legacy serve
+    // conductor. No skill yet: facade execution is explicitly unimplemented,
+    // so a skill would document capability the transport does not have.
+    name: 'server',
+    group: 'fleet',
+    summary: 'Optional BRO-73 API server — mounts the bro.lock endpoint projection',
+    run: runServerCommand,
+    contract: {
+      flags: {
+        '--host <host>': 'bind host (default 127.0.0.1; explicit LAN bind only)',
+        '--port <n>': 'TCP port 0-65535 (default 0 — ephemeral)',
+        '--lock <path>': 'bro.lock path (default: current repo/machine lock)',
+        '--token-env <name>': 'bearer-token environment variable (default BRO_SERVER_TOKEN)',
+      },
+      exits: {
+        0: 'server stopped cleanly after SIGINT/SIGTERM',
+        1: 'invalid lockfile, inconsistent projection, or bind/runtime failure',
+        2: 'usage — bad flags/port/host or missing token environment variable',
+      },
+    },
   }),
   definePlugin({
     name: 'provider',

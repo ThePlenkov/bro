@@ -36,6 +36,7 @@ import {
   TEST_EVENT_CONTRACT as EVENT,
 } from './resolution-testkit.ts';
 import { TEST_QUERY_CONTRACT as QUERY } from './test-contracts.ts';
+import { SERVER_ENDPOINTS_SCHEMA } from './server-endpoints.ts';
 import { tmpDir } from './testtmp.ts';
 
 test('an unqualified plugin reference fails setup instead of resolving against a default source', () => {
@@ -711,16 +712,13 @@ test('unknown projection keys are preserved verbatim across setups while fresh o
     }),
     { lockPath }
   );
-  const second = runBroLockSetup(
-    input({ projections: { 'bro-68.priorityTable': secondPriority } }),
-    {
-      lockPath,
-    }
-  );
+  const secondInput = input({ projections: { 'bro-68.priorityTable': secondPriority } });
+  const second = runBroLockSetup(secondInput, { lockPath });
   assert.deepEqual(second.lock.projections, {
     'bro-68.decisionPolicy': createDecisionPolicyProjection(),
     'bro-68.priorityTable': secondPriority,
     'bro-69.skillIndex': { schema: 'bro.skill-index.v1', index: [], skills: [] },
+    'bro-73.serverEndpoints': { schema: SERVER_ENDPOINTS_SCHEMA, endpoints: [] },
     'bro-99.unknown': { keep: true },
   });
 });

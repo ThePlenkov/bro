@@ -49,6 +49,44 @@ operator, single machine or LAN-reachable host, token auth. The SaaS
 horizon (multi-tenant, hosted) is recorded as direction and must not shape
 v1 mechanisms.
 
+### Server endpoint projection v1
+
+The server projection lives at key `"bro-73.serverEndpoints"` and has
+schema `"bro-73.serverEndpoints.v1"`:
+
+```ts
+interface ServerEndpointsProjection {
+  schema: "bro-73.serverEndpoints.v1";
+  endpoints: {
+    slot: string;              // canonical lockfile slot id
+    shape: "command" | "query";
+    method: "POST" | "GET";
+    path: string;              // /api/v1/slots/<encodeURIComponent(slot)>
+    timeoutMs: number;         // copied from the slot contract at setup
+  }[];
+}
+```
+
+Rows are unique and sorted by UTF-8 byte order of `slot`. A row exists
+exactly when the named command/query slot is filled in `bro.lock`; event
+slots and unfilled slots never have rows. The endpoint path carries the
+whole slot id as one percent-encoded segment so a registry namespace slash
+cannot become path structure. The row deliberately does not duplicate the
+active implementation list: runtime joins `slot` back to the lockfile slot
+table and verifies that the slot is filled before mounting. An inherited or
+hand-written projection input is never law; setup regenerates this key from
+the current contracts and slot table.
+
+The v1 server binds loopback by default (`127.0.0.1`); a LAN bind is an
+explicit operator choice. Every request requires
+`Authorization: Bearer <token>`, including health and endpoint-index reads.
+The token is startup input and must never be carried in argv. Server start
+reads the lockfile once; restarting the server is the only reload boundary
+after `bro setup`. Hot reload would be runtime resolution by another name.
+`/api/v1/health` and `/api/v1/endpoints` are bootstrap transport metadata,
+not facade capability projections; capability routes live only under
+`/api/v1/slots/`.
+
 ### Network of bro
 
 Multiple bro instances coordinating — claiming tasks, exchanging state —
@@ -70,8 +108,8 @@ untrusted-tier implementation must not be mounted.
 
 ## Open points
 
-- Exact projection rules per slot shape (which command slots are
-  agent-safe for MCP, rate/timeout mapping onto SlotContract.timeoutMs).
+- Which command slots are agent-safe for MCP, and rate/timeout mapping
+  onto SlotContract.timeoutMs once invocation lands.
 - Whether the server is a facade-plugin itself (slot `serve.host`) or
   bootstrap-core machinery — bet: facade-plugin, since safe mode must boot
   without it and recovery never needs it.

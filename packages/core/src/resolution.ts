@@ -20,9 +20,8 @@ import {
 import { gitTry } from './git.ts';
 import { DECISION_ROLE_SLOT_CONTRACTS } from './decision-roles.ts';
 import {
-  createDecisionPolicyProjection,
   DECISION_POLICY_PROJECTION_KEY,
-  parseDecisionPolicyProjection,
+  decisionPolicyProjectionOutput,
 } from './decision-policy.ts';
 import { TASK_SLOT_CONTRACTS } from './task-facade.ts';
 import { PROJECT_SLOT_CONTRACTS } from './project-facade.ts';
@@ -34,12 +33,15 @@ import { CORE_HOOK_EVENT_CONTRACTS, CORE_HOOK_EVENT_IDS } from './hook-catalog.t
 import { ioReadText } from './io.ts';
 import { broStateDir } from './modes.ts';
 import {
-  createStaticPriorityProjection,
-  parseStaticPriorityProjection,
   STATIC_PRIORITY_PROJECTION_KEY,
+  staticPriorityProjectionOutput,
 } from './priority-table.ts';
 import { isRegistryNamespace, isRegistryPluginName } from './registry-names.ts';
 import { type SetupDiagnostic, SetupResolutionError } from './setup-error.ts';
+import {
+  createServerEndpointsProjection,
+  SERVER_ENDPOINTS_PROJECTION_KEY,
+} from './server-endpoints.ts';
 import { SKILL_INDEX_PROJECTION_KEY } from './skills-lifecycle.ts';
 import { resolveSkillLifecycle } from './skills-resolution.ts';
 import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
@@ -1249,6 +1251,7 @@ interface ConfiguredSlotResolution {
   slots: BroLock['slots'];
   hooks: BroLock['hooks'];
   implementationsDisabled: ResolutionSummary['implementationsDisabled'];
+  serverEndpoints: ReturnType<typeof createServerEndpointsProjection>;
 }
 
 function resolveConfiguredSlots(
@@ -1271,7 +1274,11 @@ function resolveConfiguredSlots(
     }
     implementationsDisabled.push(...work.disabled.map(row => ({ slot: work.id, ...row })));
   }
-  return { slots, hooks, implementationsDisabled };
+  const serverEndpoints = createServerEndpointsProjection(
+    works.map(work => work.contract),
+    slots
+  );
+  return { slots, hooks, implementationsDisabled, serverEndpoints };
 }
 
 function lockedPluginRows(verified: VerifiedPlugin[]): BroLock['plugins'] {
@@ -1325,6 +1332,9 @@ function populateResolvedLock(parts: ResolvedLockParts): BroLock {
     [SKILL_INDEX_PROJECTION_KEY]: skills.projection,
     [STATIC_PRIORITY_PROJECTION_KEY]: staticPriorityProjectionOutput(inheritedProjections),
     [DECISION_POLICY_PROJECTION_KEY]: decisionPolicyProjectionOutput(inheritedProjections),
+    // Endpoint rows are regenerated from this resolution's filled slots;
+    // inherited input is never law — it could smuggle an unfilled route.
+    [SERVER_ENDPOINTS_PROJECTION_KEY]: resolvedSlots.serverEndpoints,
   };
   return lock;
 }
@@ -1363,24 +1373,6 @@ export function resolveBroLock(
     diagnostics: warnings,
     summary: resolutionSummary(verified, works, resolvedSlots),
   };
-}
-
-function decisionPolicyProjectionOutput(projections: Record<string, unknown>): unknown {
-  const projection = Object.getOwnPropertyDescriptor(
-    projections,
-    DECISION_POLICY_PROJECTION_KEY
-  )?.value;
-  if (projection === undefined) return createDecisionPolicyProjection();
-  return parseDecisionPolicyProjection(projection);
-}
-
-function staticPriorityProjectionOutput(projections: Record<string, unknown>): unknown {
-  const priorityProjection = Object.getOwnPropertyDescriptor(
-    projections,
-    STATIC_PRIORITY_PROJECTION_KEY
-  )?.value;
-  if (priorityProjection === undefined) return createStaticPriorityProjection([]);
-  return parseStaticPriorityProjection(priorityProjection);
 }
 
 /** Resolve the lock path BRO-63 owns: `<repo>/.bro/bro.lock` in a
