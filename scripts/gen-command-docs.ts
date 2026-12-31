@@ -12,9 +12,10 @@
  * re-declared here.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ioPathKind, ioReadText, ioWriteText } from '../packages/core/src/io.ts';
 import { hasFlagWord, loadPublishedSurface } from './published-surface.ts';
 
 const root = join(fileURLToPath(import.meta.url), '..', '..');
@@ -109,18 +110,20 @@ const GUIDES: Record<string, string> = {
 };
 
 const GROUP_ORDER = ['flow', 'fleet', 'review', 'work', 'comms', 'self', 'spec', 'plan', 'mesh'];
-const GROUP_LABELS: Record<string, string> = {
-  flow: 'Flow',
-  fleet: 'Fleet',
-  review: 'Review',
-  work: 'Work',
-  comms: 'Comms',
-  self: 'Self',
-  spec: 'Spec',
-  plan: 'Plan',
-  mesh: 'Mesh',
-  utility: 'Utility',
-};
+const GROUP_LABELS: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    flow: 'Flow',
+    fleet: 'Fleet',
+    review: 'Review',
+    work: 'Work',
+    comms: 'Comms',
+    self: 'Self',
+    spec: 'Spec',
+    plan: 'Plan',
+    mesh: 'Mesh',
+    utility: 'Utility',
+  })
+);
 const groupOf = (r: Row): string => r.group ?? 'utility';
 
 // YAML double-quoted scalar — backslash first, then the delimiter,
@@ -133,13 +136,69 @@ const esc = (s: string): string =>
 const plain = (s: string): string =>
   s.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\s+/g, ' ').trim();
 
+const SIGNATURE_OVERRIDES: ReadonlyMap<string, string> = new Map([
+  ['skills', 'bro skills [--dormant] [--json]; bro skills show ID; bro skills sync|list'],
+]);
+
+const REFERENCE_NOTES: ReadonlyMap<string, string[]> = new Map([
+  [
+    'skills',
+    [
+      'Bare `bro skills` lists active locked catalog rows; `--dormant` lists dormant rows with machine-readable reason codes.',
+      '`bro skills list` is the legacy declared ↔ locked ↔ installed dependency reconcile, not the lifecycle catalog. `ID` is the required skill identifier for `show`.',
+    ],
+  ],
+]);
+
 /** The command signature — the `a|b|c` subcommand list a registry
  *  summary embeds ("Agent supervisor — status|up|down over …"),
  *  rendered as `bro <name> <list>`; absent when the summary declares
- *  none. */
+ *  none. Commands whose subcommands carry positional arguments use the
+ *  explicit override because the compressed registry summary cannot
+ *  represent that grammar. */
+interface SummaryScan {
+  text: string;
+  start: number;
+}
+
+function subcommandTokenEnd(scan: SummaryScan): number {
+  const first = scan.text.at(scan.start) ?? '';
+  if (!/^[a-z0-9]$/.test(first)) return scan.start;
+  let end = scan.start + 1;
+  while (/^[a-z0-9-]$/.test(scan.text.at(end) ?? '')) end += 1;
+  return end;
+}
+
+function compressedListAt(scan: SummaryScan): string | undefined {
+  if (!/^[a-z]$/.test(scan.text.at(scan.start) ?? '')) return undefined;
+  let end = subcommandTokenEnd(scan);
+  let pipes = 0;
+  while (scan.text.at(end) === '|') {
+    const next = subcommandTokenEnd({ text: scan.text, start: end + 1 });
+    if (next === end + 1) break;
+    pipes += 1;
+    end = next;
+  }
+  if (pipes === 0) return undefined;
+  return scan.text.slice(scan.start, end);
+}
+
+/** Extract the compressed `a|b|c` token with a bounded scanner rather
+ *  than nested regex repetition. Starting positions inside `--flag` are
+ *  still visible, matching the legacy signature extraction. */
+function compressedSubcommands(summary: string): string | undefined {
+  for (let start = 0; start < summary.length; start += 1) {
+    const compressed = compressedListAt({ text: summary, start });
+    if (compressed !== undefined) return compressed;
+  }
+  return undefined;
+}
+
 function signature(r: Row): string | undefined {
-  const m = /[a-z][a-z0-9-]*(?:\|[a-z0-9][a-z0-9-]*)+/.exec(r.summary);
-  return m === null ? undefined : `bro ${r.name} ${m[0]}`;
+  const override = SIGNATURE_OVERRIDES.get(r.name);
+  if (override !== undefined) return override;
+  const compressed = compressedSubcommands(r.summary);
+  return compressed === undefined ? undefined : `bro ${r.name} ${compressed}`;
 }
 
 /** `a|b` subcommand signature in a registry summary — same extraction
@@ -147,11 +206,9 @@ function signature(r: Row): string | undefined {
  *  Tokens spelled `--x` elsewhere in the summary are flags
  *  (`--json|install|uninstall` leaks `json`), not subs. */
 function currentSubs(r: Row): string[] {
-  const m = /[a-z][a-z0-9-]*(?:\|[a-z0-9][a-z0-9-]*)+/.exec(r.summary);
-  if (m === null) {
-    return [];
-  }
-  return m[0].split('|').filter(s => !hasFlagWord(r.summary, `--${s}`));
+  const compressed = compressedSubcommands(r.summary);
+  if (compressed === undefined) return [];
+  return compressed.split('|').filter(s => !hasFlagWord(r.summary, `--${s}`));
 }
 
 /** The npm version boundary for this command: the published version
@@ -161,7 +218,7 @@ function npmRow(r: Row): string | undefined {
   if (published === undefined) {
     return undefined;
   }
-  const subs = published.commands[r.name];
+  const subs = Object.getOwnPropertyDescriptor(published.commands, r.name)?.value;
   if (subs === undefined) {
     return `unreleased — lands in \`${published.next}\``;
   }
@@ -172,8 +229,8 @@ function npmRow(r: Row): string | undefined {
   return `\`${published.version}\` — new in \`${published.next}\`: ${missing.join(', ')}`;
 }
 
-function page(r: Row, visible: Set<string>): string {
-  const lines: string[] = [
+function frontmatterLines(r: Row): string[] {
+  return [
     '---',
     `title: "${esc(`bro ${r.name}`)}"`,
     `description: "${esc(r.summary)}"`,
@@ -181,33 +238,65 @@ function page(r: Row, visible: Set<string>): string {
     '',
     `**\`bro ${r.name}\`** — ${plain(r.summary)}`,
   ];
+}
+
+function signatureLines(r: Row): string[] {
   const sig = signature(r);
-  if (sig !== undefined) lines.push('', `\`${sig}\``);
-  lines.push('', '| | |', '| --- | --- |', `| group | \`${groupOf(r)}\` |`);
-  const npm = npmRow(r);
-  if (npm !== undefined) lines.push(`| npm latest | ${npm} |`);
-  if (r.skill !== undefined) lines.push(`| skill | \`${r.skill}\` |`);
-  if (r.configKey !== undefined) lines.push(`| config | \`${r.configKey}\` in bro.config |`);
-  if (r.plan) lines.push(`| plan | \`kind = "${r.name}"\` (v${r.planVersion ?? 1}) |`);
-  const guide = GUIDES[r.name];
-  if (guide !== undefined) lines.push(`| guide | [commands/${guide}](/docs/commands/${guide}) |`);
-  lines.push('');
+  const signatureRows = sig === undefined ? [] : ['', `\`${sig}\``];
+  const notes = (REFERENCE_NOTES.get(r.name) ?? []).flatMap(note => ['', note]);
+  return [...signatureRows, ...notes];
+}
+
+function present(value: string | undefined, render: (value: string) => string): string | undefined {
+  return value === undefined ? undefined : render(value);
+}
+
+function planRow(r: Row): string | undefined {
+  if (!r.plan) return undefined;
+  return `| plan | \`kind = "${r.name}"\` (v${r.planVersion ?? 1}) |`;
+}
+
+function optionalMetadataRows(r: Row): Array<string | undefined> {
+  return [
+    present(npmRow(r), value => `| npm latest | ${value} |`),
+    present(r.skill, value => `| skill | \`${value}\` |`),
+    present(r.configKey, value => `| config | \`${value}\` in bro.config |`),
+    planRow(r),
+    present(GUIDES[r.name], value => `| guide | [commands/${value}](/docs/commands/${value}) |`),
+  ];
+}
+
+function metadataTableLines(r: Row): string[] {
+  const optional = optionalMetadataRows(r).filter((row): row is string => row !== undefined);
+  return ['', '| | |', '| --- | --- |', `| group | \`${groupOf(r)}\` |`, ...optional, ''];
+}
+
+function aliasTargetLine(r: Row, visible: Set<string>, target: string): string {
+  if (visible.has(target)) {
+    return `Alias for [\`bro ${target}\`](/docs/reference/${target}) — see that page.`;
+  }
+  // a hidden/internal target has no page to link — name it, don't promise one
+  return `Alias for \`bro ${r.aliasOf ?? target}\` (internal — no reference page).`;
+}
+
+function aliasLines(r: Row, visible: Set<string>): string[] {
   // the loader doesn't type-check aliasOf — a non-string would throw
   // here and abort the whole generation; treat drift as "no alias"
-  if (typeof r.aliasOf === 'string' && r.aliasOf !== '') {
-    const target = r.aliasOf.split(' ')[0]!;
-    lines.push(
-      visible.has(target)
-        ? `Alias for [\`bro ${target}\`](/docs/reference/${target}) — see that page.`
-        : // a hidden/internal target has no page to link — name it, don't promise one
-          `Alias for \`bro ${r.aliasOf}\` (internal — no reference page).`
-    );
-    if (r.deprecated !== undefined) {
-      lines.push('', `> Deprecated — ${r.deprecated}`);
-    }
-    lines.push('');
-  }
-  return lines.join('\n') + '\n';
+  if (typeof r.aliasOf !== 'string' || r.aliasOf === '') return [];
+  const target = r.aliasOf.split(' ')[0] ?? r.aliasOf;
+  const deprecated = r.deprecated === undefined ? [] : ['', `> Deprecated — ${r.deprecated}`];
+  return [aliasTargetLine(r, visible, target), ...deprecated, ''];
+}
+
+function page(r: Row, visible: Set<string>): string {
+  return (
+    [
+      ...frontmatterLines(r),
+      ...signatureLines(r),
+      ...metadataTableLines(r),
+      ...aliasLines(r, visible),
+    ].join('\n') + '\n'
+  );
 }
 
 const visible = new Set(rows.filter(r => !r.hidden).map(r => r.name));
@@ -234,16 +323,26 @@ const grouped = new Map<string, string[]>();
 for (const r of rows) {
   if (r.hidden || r.external || !SAFE_PAGE.test(r.name)) continue;
   const g = groupOf(r);
-  if (!grouped.has(g)) grouped.set(g, []);
-  grouped.get(g)!.push(r.name);
+  const names = grouped.get(g) ?? [];
+  names.push(r.name);
+  grouped.set(g, names);
 }
 const pages: string[] = [];
 for (const g of [...GROUP_ORDER, ...[...grouped.keys()].filter(k => !GROUP_ORDER.includes(k))]) {
   const names = grouped.get(g);
   if (names === undefined) continue;
-  pages.push(`---${GROUP_LABELS[g] ?? g}---`, ...names);
+  pages.push(`---${GROUP_LABELS.get(g) ?? g}---`, ...names);
 }
 files.set('meta.json', JSON.stringify({ pages }, null, 2) + '\n');
+
+function generatedFileText(path: string): string | undefined {
+  if (ioPathKind(path) !== 'file') return undefined;
+  return ioReadText(path);
+}
+
+function writeGeneratedFile(path: string, content: string): void {
+  ioWriteText(path, content);
+}
 
 const check = process.argv.includes('--check');
 if (!check) {
@@ -253,12 +352,12 @@ const onDisk = existsSync(outDir) ? new Set(readdirSync(outDir)) : new Set<strin
 let drift = 0;
 for (const [name, content] of files) {
   const p = join(outDir, name);
-  if (!existsSync(p) || readFileSync(p, 'utf8') !== content) {
+  if (generatedFileText(p) !== content) {
     if (check) {
       console.error(`stale: reference/${name}`);
       drift++;
     } else {
-      writeFileSync(p, content);
+      writeGeneratedFile(p, content);
     }
   }
   onDisk.delete(name);

@@ -600,6 +600,33 @@ export {
   treeHashOf,
 } from './tree-manifest.ts';
 export type { ManifestEntry, PluginTreeErrorCode, TreeManifest } from './tree-manifest.ts';
+export {
+  buildSkillIndexProjection,
+  classifySkill,
+  dedupeCatalogedSkills,
+  parseSkillCatalogBytes,
+  readSkillCatalog,
+  SKILL_CATALOG_PATH,
+  SKILL_CATALOG_SCHEMA,
+  SKILL_CATALOG_SEMVER,
+  SKILL_CATALOG_SLOT,
+  SKILL_INDEX_PROJECTION_KEY,
+  SKILL_INDEX_SCHEMA,
+  SKILLS_COMMAND_SCHEMA,
+  SkillDuplicateError,
+  skillIndexLine,
+  skillIndexProjectionFromLock,
+  validateSkillDescriptor,
+} from './skills-lifecycle.ts';
+export type {
+  CatalogedSkill,
+  CatalogReadResult,
+  DormantReason,
+  LockedSkillProjection,
+  SkillCommandDescriptor,
+  SkillDescriptor,
+  SkillIndexProjection,
+} from './skills-lifecycle.ts';
 export { isSlotId, validateSlotContract } from './slot-contract.ts';
 export type {
   BaseSlotContract,
@@ -746,6 +773,7 @@ export type {
   SetupDiagnostic,
   SetupResolutionInput,
   SetupResolutionResult,
+  SkillsResolutionConfig,
   SlotResolutionConfig,
   VerifiedSignaturePayload,
   VerifiedSignatureResult,

@@ -12,7 +12,7 @@
  * command → the act plugin). A group host (a plugin named like its
  * group) is reachable both ways.
  */
-import { defineCommand, runCommand, type CommandPlugin } from '@broject/command';
+import { type CommandPlugin, defineCommand, runCommand } from '@broject/command';
 import { otelSpan, setAmbient } from '@broject/providers';
 import { journalCommand } from './commands/hooks.ts';
 import { registerTelegramSink } from './commands/sinks-telegram.ts';
@@ -24,12 +24,18 @@ import { VERSION } from './version.ts';
 
 installLogTimestamps();
 
-const CONFIG_FREE_STARTUP_COMMANDS: ReadonlySet<string | undefined> = new Set(['hooks', 'trust']);
+const CONFIG_FREE_STARTUP_COMMANDS: ReadonlySet<string | undefined> = new Set([
+  'hooks',
+  'skills',
+  'trust',
+]);
 
 function configFreeStartup(argv: string[]): boolean {
   const cmd = argv.at(0);
   return (
-    CONFIG_FREE_STARTUP_COMMANDS.has(cmd) || (cmd === 'setup' && argv.includes('--facade-lock'))
+    CONFIG_FREE_STARTUP_COMMANDS.has(cmd) ||
+    (cmd === 'self' && argv.at(1) === 'skills') ||
+    (cmd === 'setup' && argv.includes('--facade-lock'))
   );
 }
 
@@ -104,9 +110,11 @@ const cli = defineCommand({
     // runHooksCommand load external connectors against that resolved root;
     // loading here would bind them to the host cwd before the payload exists.
     // Trust maintenance is likewise bootstrap-core: it must recover from a
-    // hostile config, so startup must not execute config to reach it. The
-    // facade-lock setup path is the same bootstrap boundary; legacy setup keeps
-    // its existing config behavior during migration.
+    // hostile config, so startup must not execute config to reach it.
+    // `bro skills` is a lockfile-only runtime surface; its legacy subcommands
+    // load their own config after dispatch. The facade-lock setup path is the
+    // same bootstrap boundary; legacy setup keeps its existing config behavior
+    // during migration.
     if (!configFreeStartup(argv)) {
       await loadExternalPlugins(
         undefined,

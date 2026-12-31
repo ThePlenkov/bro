@@ -1,7 +1,7 @@
 /**
  * setup-config — BRO-64's TypeScript-native setup configuration shape.
  *
- * This module owns the v1 vocabulary (`slots` and `aliases`), the typed
+ * This module owns the v1 vocabulary (`slots`, `aliases`, and operator-required `skills`), the typed
  * identity/composition helpers, per-key replacement semantics, and shape
  * validation of evaluated config. It is deliberately independent of the
  * legacy deep-merge `bro.config.json` machinery in config.ts: the facade
@@ -17,6 +17,8 @@ import { SetupResolutionError } from './setup-error.ts';
 export interface BroSetupConfig {
   slots?: Record<string, SlotResolutionConfig>;
   aliases?: Record<string, string>;
+  /** BRO-69 operator law; plugins can never mark themselves required. */
+  skills?: { required?: string[] };
 }
 
 /** A preset is ordinary data or a zero-argument factory. Factories let a
@@ -48,6 +50,9 @@ function overlayConfig(base: BroSetupConfig, replacement: BroSetupConfig): BroSe
   }
   if (base.aliases !== undefined || replacement.aliases !== undefined) {
     out.aliases = { ...base.aliases, ...replacement.aliases };
+  }
+  if (base.skills !== undefined || replacement.skills !== undefined) {
+    out.skills = { ...base.skills, ...replacement.skills };
   }
   return out;
 }
@@ -289,15 +294,34 @@ function validateAliases(input: { value: unknown; path: string }): void {
   if (bad) invalidShape({ path: input.path, issue: `aliases.${bad[0]} must be a string` });
 }
 
+function validateSkills(input: { value: unknown; path: string }): void {
+  if (!isObject(input.value)) invalidShape({ path: input.path, issue: 'skills must be an object' });
+  requireKnownKeys({
+    value: input.value,
+    allowed: ['required'],
+    path: input.path,
+    where: 'skills',
+  });
+  if (input.value.required !== undefined && !stringArray(input.value.required)) {
+    invalidShape({ path: input.path, issue: 'skills.required must be a string array' });
+  }
+}
+
 /** Validate that an evaluated default export is exactly BRO-64 v1 data.
  *  Resolution still owns semantic checks (unknown slots, supported modes,
  *  resolvable active refs, and exclusivity); this boundary rejects malformed
  *  or non-JSON values before they can enter setup. */
 export function validateSetupConfigShape(value: unknown, path: string): BroSetupConfig {
   if (!isObject(value)) invalidShape({ path, issue: 'default export must be an object' });
-  requireKnownKeys({ value, allowed: ['slots', 'aliases'], path, where: 'top-level config' });
+  requireKnownKeys({
+    value,
+    allowed: ['slots', 'aliases', 'skills'],
+    path,
+    where: 'top-level config',
+  });
   if (value.slots !== undefined) validateSlots({ value: value.slots, path });
   if (value.aliases !== undefined) validateAliases({ value: value.aliases, path });
+  if (value.skills !== undefined) validateSkills({ value: value.skills, path });
   validateJsonValue({ value, path, seen: new Set() });
   return value as BroSetupConfig;
 }

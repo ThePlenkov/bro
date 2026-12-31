@@ -5,13 +5,13 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { SetupResolutionError } from './resolution.ts';
+import { type BroSetupConfig, composeConfig, layerSetupConfigs } from './setup-config.ts';
 import {
   evaluateSetupConfigFile,
   hashSetupConfigFile,
   type VerifiedPresetResolver,
 } from './setup-config-eval.ts';
 import { discoverSetupConfigFiles, loadSetupConfig } from './setup-config-load.ts';
-import { composeConfig, layerSetupConfigs, type BroSetupConfig } from './setup-config.ts';
 import { tmpDir } from './testtmp.ts';
 
 function write(root: string, rel: string, text: string): void {
@@ -82,6 +82,22 @@ describe('BRO-64 composition and layering', () => {
       },
       aliases: { search: '@corp/search', task: '@broject/tasks' },
     });
+  });
+
+  test('skills.required is operator config and replaces as one array key', () => {
+    const first: BroSetupConfig = { skills: { required: ['@broject/one'] } };
+    const second: BroSetupConfig = { skills: { required: ['@broject/two'] } };
+    assert.deepEqual(composeConfig(first, second), { skills: { required: ['@broject/two'] } });
+    assert.deepEqual(composeConfig(first, { skills: {} }), first);
+    assert.deepEqual(composeConfig(first, { skills: { required: [] } }), {
+      skills: { required: [] },
+    });
+    assert.equal(
+      errorCode(() =>
+        composeConfig({ skills: { required: '@broject/two' } } as unknown as BroSetupConfig)
+      ),
+      'config.invalid_shape'
+    );
   });
 
   test('malformed preset data fails instead of disappearing during composition', () => {

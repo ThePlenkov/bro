@@ -8,7 +8,7 @@
  * install records and facade contracts as data; the same data produces a
  * byte-identical lock modulo generatedAt.
  */
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   type BroLock,
   canonicalLockJson,
@@ -16,11 +16,13 @@ import {
   readBroLock,
   writeBroLockAtomic,
 } from './bro-lock.ts';
-import { broStateDir } from './modes.ts';
 import { gitTry } from './git.ts';
 import { CORE_HOOK_EVENT_CONTRACTS, CORE_HOOK_EVENT_IDS } from './hook-catalog.ts';
 import { ioReadText } from './io.ts';
-import { SetupResolutionError, type SetupDiagnostic } from './setup-error.ts';
+import { broStateDir } from './modes.ts';
+import { type SetupDiagnostic, SetupResolutionError } from './setup-error.ts';
+import { SKILL_INDEX_PROJECTION_KEY } from './skills-lifecycle.ts';
+import { resolveSkillLifecycle } from './skills-resolution.ts';
 import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
 import { validateSlotContract } from './slot-contract.ts';
 import {
@@ -92,6 +94,11 @@ export interface VerifiedSignatureVerifier {
   verifyVerifiedSignature(payload: VerifiedSignaturePayload): VerifiedSignatureResult;
 }
 
+export interface SkillsResolutionConfig {
+  /** Operator law: skills that must be present and active after resolution. */
+  required?: string[];
+}
+
 export interface SetupResolutionInput {
   coreVersion: string;
   generatedAt?: string;
@@ -99,13 +106,14 @@ export interface SetupResolutionInput {
   plugins?: ResolutionPlugin[];
   slots?: Record<string, SlotResolutionConfig>;
   aliases?: Record<string, string>;
+  skills?: SkillsResolutionConfig;
   configHashes?: BroLock['configHashes'];
   projectConfigTrusted?: boolean;
   projections?: Record<string, unknown>;
 }
 
-export { SetupResolutionError } from './setup-error.ts';
 export type { SetupDiagnostic } from './setup-error.ts';
+export { SetupResolutionError } from './setup-error.ts';
 
 export interface ResolutionSummary {
   pluginsResolved: number;
@@ -125,6 +133,7 @@ interface VerifiedArtifact {
   ref: string;
   version: string;
   originLabel: string;
+  artifactPath: string;
   treeHash: string;
   manifest: ManifestEntry[];
 }
@@ -333,13 +342,12 @@ function validatePluginFacts(plugin: ResolutionPlugin): void {
 }
 
 function artifactPath(origin: PluginArtifactOrigin): string | null {
-  if (origin.type === 'file' || origin.type === 'distilled') return origin.path;
-  return origin.artifactPath ?? null;
-}
-
-function originLabel(origin: PluginArtifactOrigin): string {
-  if (origin.type === 'registry') return origin.source;
-  return origin.path;
+  const path =
+    origin.type === 'file' || origin.type === 'distilled' ? origin.path : origin.artifactPath;
+  // Runtime consumers must not reinterpret a setup-time relative locator in
+  // whatever cwd a later command happens to run from. Anchor once here so
+  // verification and every projected artifact locator use the same absolute path.
+  return path === undefined ? null : resolve(path);
 }
 
 function validateOrigin(plugin: ResolutionPlugin): void {
@@ -378,7 +386,8 @@ function verifyOneArtifact(
     input: plugin,
     ref: plugin.ref,
     version: plugin.version,
-    originLabel: originLabel(plugin.origin),
+    originLabel: plugin.origin.type === 'registry' ? plugin.origin.source : path,
+    artifactPath: path,
     treeHash: tree.treeHash,
     manifest: tree.entries,
   };
@@ -1218,10 +1227,31 @@ function resolutionSummary(
   };
 }
 
-/** Resolve the complete setup input into a bro.lock value. This is the
- *  deterministic core of BRO-63: no clock except the caller-controllable
- *  generatedAt, no registry order dependence, and byte-order sorting at
- *  every boundary where input iteration order is not semantic. */
+interface ResolvedLockParts {
+  input: SetupResolutionInput;
+  verified: VerifiedPlugin[];
+  resolvedSlots: ReturnType<typeof resolveConfiguredSlots>;
+  aliases: AliasMap;
+  skills: ReturnType<typeof resolveSkillLifecycle>;
+}
+
+function populateResolvedLock(parts: ResolvedLockParts): BroLock {
+  const { input, verified, resolvedSlots, aliases, skills } = parts;
+  const lock = createEmptyLock(input.coreVersion, input.generatedAt);
+  lock.plugins = lockedPluginRows(verified);
+  lock.slots = resolvedSlots.slots;
+  lock.hooks = withCoreHookTables(resolvedSlots.hooks);
+  lock.aliases = Object.fromEntries(aliases);
+  lock.configHashes = input.configHashes ?? {};
+  lock.projectConfigTrusted = input.projectConfigTrusted ?? false;
+  const inheritedProjections = input.projections ?? {};
+  lock.projections = {
+    ...inheritedProjections,
+    [SKILL_INDEX_PROJECTION_KEY]: skills.projection,
+  };
+  return lock;
+}
+
 export function resolveBroLock(
   input: SetupResolutionInput,
   env: {
@@ -1242,14 +1272,15 @@ export function resolveBroLock(
   const quarantined = applyTierGate(verified, contractMap, env.approvalStorePath, warnings);
   const works = buildSlotWork(input.slots ?? {}, contractMap, aliases);
   const resolvedSlots = resolveConfiguredSlots(works, pluginMap, quarantined, aliases);
-  const lock = createEmptyLock(input.coreVersion, input.generatedAt);
-  lock.plugins = lockedPluginRows(verified);
-  lock.slots = resolvedSlots.slots;
-  lock.hooks = withCoreHookTables(resolvedSlots.hooks);
-  lock.aliases = Object.fromEntries(aliases);
-  lock.configHashes = input.configHashes ?? {};
-  lock.projectConfigTrusted = input.projectConfigTrusted ?? false;
-  lock.projections = input.projections ?? {};
+  const skills = resolveSkillLifecycle({
+    plugins: verified,
+    contracts: contractMap,
+    slots: resolvedSlots.slots,
+    quarantined,
+    required: input.skills?.required,
+  });
+  warnings.push(...skills.diagnostics);
+  const lock = populateResolvedLock({ input, verified, resolvedSlots, aliases, skills });
   return {
     lock,
     diagnostics: warnings,

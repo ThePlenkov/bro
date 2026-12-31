@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { canonicalTrustRepoRoot, CommandError, hashPluginTree } from '@broject/core';
+import { fileURLToPath } from 'node:url';
+import { CommandError, canonicalTrustRepoRoot, hashPluginTree } from '@broject/core';
 import { runSetupCommand } from './setup.ts';
 import { initRepo, insideAsync, tmpDir } from './testrepo.ts';
 
@@ -207,20 +207,38 @@ test('CI opt-in evaluates project config for one invocation, logs the opt-in, an
   });
 });
 
-test('bare --facade-lock rejects layered slots against the zero-plugin input with a named diagnostic', async () => {
-  const { root, main } = initRepo('bro-facade-lock-unknown-slot-', checkout => {
+async function assertLayeredConfigFailure(input: {
+  prefix: string;
+  config: string;
+  diagnostic: RegExp;
+}): Promise<void> {
+  const { root, main } = initRepo(input.prefix, checkout => {
     writeFileSync(join(checkout, '.gitignore'), '.bro/\n');
   });
   await insideFacadeRepo(main, root, async () => {
     mkdirSync(join(main, '.bro'), { recursive: true });
-    writeFileSync(
-      join(main, '.bro', 'bro.local.config.ts'),
-      'export default { slots: { "@broject/search.provider": { mode: "multi", active: [] } } }\n'
-    );
+    writeFileSync(join(main, '.bro', 'bro.local.config.ts'), input.config);
     const { stderr } = await captureError(async () => {
       await assert.rejects(() => runSetupCommand(['--facade-lock']), CommandError);
     });
-    assert.match(stderr.join('\n'), /config\.unknown_slot/);
+    assert.match(stderr.join('\n'), input.diagnostic);
+  });
+}
+
+test('bare --facade-lock rejects layered slots against the zero-plugin input with a named diagnostic', async () => {
+  await assertLayeredConfigFailure({
+    prefix: 'bro-facade-lock-unknown-slot-',
+    config:
+      'export default { slots: { "@broject/search.provider": { mode: "multi", active: [] } } }\n',
+    diagnostic: /config\.unknown_slot/,
+  });
+});
+
+test('bare --facade-lock passes layered skills.required into resolution policy', async () => {
+  await assertLayeredConfigFailure({
+    prefix: 'bro-facade-lock-required-skill-',
+    config: 'export default { skills: { required: ["@broject/absent"] } }\n',
+    diagnostic: /skills\.required_unsatisfied/,
   });
 });
 
