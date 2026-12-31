@@ -65,6 +65,7 @@ export type WorkEnvelopeItemValidator = (value: unknown, path: string) => WorkEn
 
 const ACTOR_KINDS: readonly string[] = ['agent', 'human', 'system'];
 const QUERY_STATUSES: readonly string[] = ['ok', 'empty', 'error', 'timeout'];
+const INCOMPLETE_SOURCE_STATUSES: readonly string[] = ['error', 'timeout'];
 const BASE_FAILURE_CODES: readonly string[] = [
   'not_found',
   'invalid',
@@ -278,9 +279,28 @@ export function validateQuerySource(
   ];
 }
 
+function incompleteConsistencyIssues(
+  value: Record<string, unknown>,
+  path: string
+): WorkEnvelopeIssue[] {
+  if (value.incomplete !== false || !Array.isArray(value.sources)) return [];
+  const hasFailedSource = value.sources.some(
+    source =>
+      isObject(source) &&
+      typeof source.status === 'string' &&
+      INCOMPLETE_SOURCE_STATUSES.includes(source.status)
+  );
+  return hasFailedSource
+    ? [issue(childPath(path, 'incomplete'), 'must be true when any source is error or timeout')]
+    : [];
+}
+
 /** Validate the tagged-union query envelope. Per-source ordering is already
- *  fan-out order; this function validates shape only and never reorders,
- *  merges, deduplicates, or ranks records across sources. */
+ *  fan-out order; this function never reorders, merges, deduplicates, or
+ *  ranks records across sources. It also enforces the envelope-level
+ *  completeness invariant BRO-71 can decide locally: error/timeout sources
+ *  always make the result incomplete. Known partial paging is contextual
+ *  metadata only the facade can supply, so it is not re-invented here. */
 export function validateQueryResult(
   value: unknown,
   validateItem?: WorkEnvelopeItemValidator,
@@ -298,5 +318,6 @@ export function validateQueryResult(
     ...(typeof value.incomplete === 'boolean'
       ? []
       : [issue(childPath(path, 'incomplete'), 'must be a boolean')]),
+    ...incompleteConsistencyIssues(value, path),
   ];
 }

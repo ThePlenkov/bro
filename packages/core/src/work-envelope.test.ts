@@ -175,6 +175,32 @@ test('validateQueryResult validates tagged sources without merging or ranking th
   );
 });
 
+test('validateQueryResult requires incomplete when any source is error or timeout', () => {
+  for (const status of ['error', 'timeout'] as const) {
+    const issues = validateQueryResult({
+      incomplete: false,
+      sources: [{ provenance, status, items: [] }],
+    });
+    assert.deepEqual(issues, [
+      {
+        path: 'result.incomplete',
+        message: 'must be true when any source is error or timeout',
+      },
+    ]);
+    assert.deepEqual(
+      validateQueryResult({ incomplete: true, sources: [{ provenance, status, items: [] }] }),
+      []
+    );
+  }
+  assert.deepEqual(
+    validateQueryResult({
+      incomplete: false,
+      sources: [{ provenance, status: 'empty', items: [] }],
+    }),
+    []
+  );
+});
+
 test('item validation is reported per tagged source item', () => {
   const issues = validateQueryResult(
     {
