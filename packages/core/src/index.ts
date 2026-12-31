@@ -926,6 +926,11 @@ export {
 } from './resolution.ts';
 export { readResolutionInputFile } from './resolution-input.ts';
 export type { ResolutionInputFile } from './resolution-input.ts';
+export type {
+  ArtifactFetchOptions,
+  ArtifactMaterialization,
+  ResolutionArtifactMaterialization,
+} from './artifact-fetch.ts';
 export {
   admitJsonPayload,
   canonicalJson,
@@ -1047,6 +1052,7 @@ export type {
   HookOrderHints,
   PluginArtifactOrigin,
   PluginImplementationFact,
+  RegistryArtifactLocator,
   ResolutionPlugin,
   ResolutionSummary,
   SetupDiagnostic,
