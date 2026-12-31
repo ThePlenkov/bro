@@ -658,6 +658,59 @@ export type {
   DecisionSlotId,
 } from './decision-roles.ts';
 export {
+  DECISION_META_BUDGET_DEFAULT_RATIO,
+  DECISION_META_BUDGET_EXHAUSTED,
+  DecisionMetaMeter,
+  decisionMetaFallback,
+  providerReportedTokenTotal,
+} from './decision-meta-meter.ts';
+export type {
+  DecisionMetaBudgetCompletion,
+  DecisionMetaBudgetOutcome,
+  DecisionMetaBudgetRefusal,
+  DecisionMetaBudgetSnapshot,
+  DecisionModelInvocation,
+  ProviderReportedTokenUsage,
+} from './decision-meta-meter.ts';
+export {
+  buildDecisionShadowRecord,
+  DECISION_SHADOW_LOG_DEFAULT_MAX_BYTES,
+  decisionEventSignature,
+  decisionShadowLogPath,
+  FileDecisionShadowLog,
+  InMemoryDecisionShadowLog,
+  truncateJsonlOldestFirst,
+  validateDecisionShadowRecord,
+} from './decision-shadow-log.ts';
+export type {
+  DecisionShadowAppendResult,
+  DecisionShadowCandidate,
+  DecisionShadowIssue,
+  DecisionShadowLog,
+  DecisionShadowRecord,
+  DecisionShadowRecordInput,
+  FileDecisionShadowLogOptions,
+  JsonlTruncation,
+  ShadowLogRotationEvent,
+} from './decision-shadow-log.ts';
+export {
+  createDecisionPolicyProjection,
+  DECISION_POLICY_PROJECTION_KEY,
+  DECISION_POLICY_SCHEMA,
+  DecisionPolicyError,
+  decisionPolicyFromLock,
+  parseDecisionPolicyProjection,
+  verifyDecisionPolicyProjection,
+} from './decision-policy.ts';
+export type {
+  DecisionPolicyIssue,
+  DecisionPolicyProjection,
+} from './decision-policy.ts';
+export {
+  decisionMetaMeterFromLock,
+  repositoryDecisionShadowLog,
+} from './decision-runtime.ts';
+export {
   ADVISORY_SEVERITIES,
   canonicalizeStaticPriorityRows,
   createStaticPriorityProjection,
@@ -745,6 +798,7 @@ export type {
   HookFailure,
   HookHandlerJournalEntry,
   HookHandlerOutcome,
+  HookInfrastructureJournalEvent,
   HookPluginHandlers,
   HookVeto,
   QueuedHookEmission,

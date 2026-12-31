@@ -41,6 +41,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -73,6 +74,26 @@ export function ioRename(from: string, to: string): void {
 export function ioReadText(path: string): string {
   // NOSONAR tssecurity:S8707 — operator-named input is the documented contract
   return readFileSync(path, 'utf8');
+}
+
+/** Append text to an operator-owned private file without following a final
+ *  symlink. A newly created file is mode 0600; an existing file keeps its
+ *  mode, with replacement writers responsible for reasserting privacy. */
+export interface IoPrivateTextAppend {
+  path: string;
+  content: string;
+}
+
+export function ioAppendPrivateText(input: IoPrivateTextAppend): void {
+  ioEnsureParent(input.path);
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(input.path, flags, 0o600);
+  try {
+    writeFileSync(fd, input.content, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export interface IoPrivateTextWrite {
@@ -118,6 +139,37 @@ export class IoNotRegularFileError extends Error {
   constructor() {
     super('not a regular file');
     this.name = 'IoNotRegularFileError';
+  }
+}
+
+/** Read the tail of an operator-owned regular file without following a final
+ *  symlink. The returned byte window is exact and carries its absolute file
+ *  offset so callers can distinguish a complete small file from a truncated
+ *  tail probe. */
+export function ioReadRegularFileTail(
+  path: string,
+  maxBytes: number
+): { bytes: Buffer; mode: number; size: number; position: number } {
+  if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
+    throw new TypeError('tail read bound must be a positive integer number of bytes');
+  }
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const fd = openSync(path, flags);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new IoNotRegularFileError();
+    const length = Math.min(stat.size, maxBytes);
+    const position = stat.size - length;
+    const buffer = Buffer.alloc(length);
+    let offset = 0;
+    while (offset < length) {
+      const read = readSync(fd, buffer, offset, length - offset, position + offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    return { bytes: buffer.subarray(0, offset), mode: stat.mode, size: stat.size, position };
+  } finally {
+    closeSync(fd);
   }
 }
 

@@ -163,20 +163,52 @@ describe('BRO-64 composition and layering', () => {
       },
     };
     assert.deepEqual(composeConfig(first, second), second);
-    assert.deepEqual(composeConfig(first, { decide: {} }), { decide: {} });
+    assert.deepEqual(composeConfig(first, { decide: {} }), first);
     assert.deepEqual(composeConfig(first, { aliases: { one: '@ns/one' } }), {
       aliases: { one: '@ns/one' },
       decide: first.decide,
     });
   });
 
-  test('decide shape validation rejects unknown keys and non-array tables', () => {
-    for (const decide of [{ unexpected: true }, { priorityTable: {} }]) {
+  test('decide shape validation rejects unknown keys and malformed scalar policy', () => {
+    for (const decide of [
+      { unexpected: true },
+      { priorityTable: {} },
+      { metaBudgetRatio: 0 },
+      { metaBudgetRatio: 1.1 },
+      { shadowLogMaxBytes: 0 },
+      { shadowLogMaxBytes: 1.5 },
+      { shadowLogMaxBytes: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
       assert.equal(
         errorCode(() => composeConfig({ decide } as BroSetupConfig)),
         'config.invalid_shape'
       );
     }
+    assert.deepEqual(
+      composeConfig({ decide: { metaBudgetRatio: 0.04, shadowLogMaxBytes: 1024 } }),
+      {
+        decide: { metaBudgetRatio: 0.04, shadowLogMaxBytes: 1024 },
+      }
+    );
+  });
+
+  test('preset inputs cannot raise the meta-budget cap but operator layers can', () => {
+    assert.equal(
+      errorCode(() =>
+        composeConfig({ decide: { metaBudgetRatio: 0.06 } }, { decide: { metaBudgetRatio: 0.04 } })
+      ),
+      'config.invalid_shape'
+    );
+    assert.deepEqual(composeConfig({ decide: { metaBudgetRatio: 0.03 } }, {}).decide, {
+      metaBudgetRatio: 0.03,
+    });
+    assert.deepEqual(composeConfig({ decide: { metaBudgetRatio: 0.1 } }).decide, {
+      metaBudgetRatio: 0.1,
+    });
+    assert.deepEqual(layerSetupConfigs([{ decide: { metaBudgetRatio: 0.1 } }, {}]).decide, {
+      metaBudgetRatio: 0.1,
+    });
   });
 
   test('malformed preset data fails instead of disappearing during composition', () => {

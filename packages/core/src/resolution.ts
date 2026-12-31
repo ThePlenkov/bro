@@ -19,6 +19,11 @@ import {
 } from './bro-lock.ts';
 import { gitTry } from './git.ts';
 import { DECISION_ROLE_SLOT_CONTRACTS } from './decision-roles.ts';
+import {
+  createDecisionPolicyProjection,
+  DECISION_POLICY_PROJECTION_KEY,
+  parseDecisionPolicyProjection,
+} from './decision-policy.ts';
 import { CORE_HOOK_EVENT_CONTRACTS, CORE_HOOK_EVENT_IDS } from './hook-catalog.ts';
 import { ioReadText } from './io.ts';
 import { broStateDir } from './modes.ts';
@@ -1228,6 +1233,7 @@ function populateResolvedLock(parts: ResolvedLockParts): BroLock {
     ...inheritedProjections,
     [SKILL_INDEX_PROJECTION_KEY]: skills.projection,
     [STATIC_PRIORITY_PROJECTION_KEY]: staticPriorityProjectionOutput(inheritedProjections),
+    [DECISION_POLICY_PROJECTION_KEY]: decisionPolicyProjectionOutput(inheritedProjections),
   };
   return lock;
 }
@@ -1266,6 +1272,15 @@ export function resolveBroLock(
     diagnostics: warnings,
     summary: resolutionSummary(verified, works, resolvedSlots),
   };
+}
+
+function decisionPolicyProjectionOutput(projections: Record<string, unknown>): unknown {
+  const projection = Object.getOwnPropertyDescriptor(
+    projections,
+    DECISION_POLICY_PROJECTION_KEY
+  )?.value;
+  if (projection === undefined) return createDecisionPolicyProjection();
+  return parseDecisionPolicyProjection(projection);
 }
 
 function staticPriorityProjectionOutput(projections: Record<string, unknown>): unknown {

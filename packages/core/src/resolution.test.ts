@@ -16,6 +16,11 @@ import {
   type SetupResolutionInput,
 } from './resolution.ts';
 import {
+  createDecisionPolicyProjection,
+  DECISION_POLICY_PROJECTION_KEY,
+  DECISION_POLICY_SCHEMA,
+} from './decision-policy.ts';
+import {
   createStaticPriorityProjection,
   STATIC_PRIORITY_PROJECTION_KEY,
   STATIC_PRIORITY_TABLE_SCHEMA,
@@ -192,6 +197,37 @@ test('every resolution emits the default empty static priority projection', () =
   assert.equal(projection.schema, STATIC_PRIORITY_TABLE_SCHEMA);
   assert.deepEqual(projection.rows, []);
   assert.match(projection.tableHash, /^[0-9a-f]{64}$/);
+});
+
+test('every resolution emits the default decision policy projection', () => {
+  const result = resolveBroLock(input({}));
+  const projection = result.lock.projections[DECISION_POLICY_PROJECTION_KEY] as {
+    schema: string;
+    metaBudgetRatio: number;
+    shadowLogMaxBytes: number;
+  };
+  assert.equal(projection.schema, DECISION_POLICY_SCHEMA);
+  assert.equal(projection.metaBudgetRatio, 0.05);
+  assert.equal(projection.shadowLogMaxBytes, 10 * 1024 * 1024);
+});
+
+test('a forged decision policy projection fails setup loudly', () => {
+  assert.equal(
+    errorCode(() =>
+      resolveBroLock(
+        input({
+          projections: {
+            [DECISION_POLICY_PROJECTION_KEY]: {
+              schema: DECISION_POLICY_SCHEMA,
+              metaBudgetRatio: 2,
+              shadowLogMaxBytes: 1024,
+            },
+          },
+        })
+      )
+    ),
+    'decide.policy_invalid'
+  );
 });
 
 test('an equal-specificity priority overlap fails setup as decide.priority_conflict', () => {
@@ -794,6 +830,7 @@ test('unknown projection keys are preserved verbatim across setups while fresh o
     }
   );
   assert.deepEqual(second.lock.projections, {
+    'bro-68.decisionPolicy': createDecisionPolicyProjection(),
     'bro-68.priorityTable': secondPriority,
     'bro-69.skillIndex': { schema: 'bro.skill-index.v1', index: [], skills: [] },
     'bro-99.unknown': { keep: true },

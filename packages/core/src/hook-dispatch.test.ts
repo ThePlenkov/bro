@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createEmptyLock, type BroLock } from './bro-lock.ts';
+import { InMemoryDecisionShadowLog } from './decision-shadow-log.ts';
 import {
   classifyAttentionCandidate,
   HookDispatchError,
@@ -10,25 +11,24 @@ import {
   type HookPluginHandlers,
 } from './hook-dispatch.ts';
 import { canonicalPayloadHash, HOOK_PAYLOAD_MAX_BYTES, type JsonValue } from './hook-event.ts';
-import {
-  createStaticPriorityProjection,
-  STATIC_PRIORITY_PROJECTION_KEY,
-  type StaticPriorityRow,
-} from './priority-table.ts';
 import type { EventSlotContract } from './slot-contract.ts';
 import {
   EVENT,
   EVENT_ID,
   SIGNAL,
   SIGNAL_ID,
+  advisoryPriorityLock,
   commandPayload,
   commandPayloadObject,
+  commandPostPayload,
   dispatchForTest,
   dispatcher,
   lockWith,
+  lockWithPriority,
   ordering,
   recordingOrderingHandlers,
   requiredValue,
+  transformAttention,
   transformWithMarker,
 } from './hook-dispatch.test-utils.ts';
 
@@ -343,14 +343,6 @@ test('extension catalog validators reject non-core event payloads with their own
   );
 });
 
-function commandPostPayload(): JsonValue {
-  return {
-    command: { id: 'command-1', name: 'review', argv: [], cwd: '/repo' },
-    sessionId: 'session-1',
-    result: { exitCode: 0, durationMs: 3 },
-  };
-}
-
 async function attentionRowsFor(input: {
   slotId: string;
   payload: JsonValue;
@@ -379,7 +371,8 @@ async function attentionRowsFor(input: {
     handlers,
     ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
     ...(input.contracts === undefined ? {} : { contracts: input.contracts }),
-    repoStateHash: 'repo-state',
+    repoStateHash: '0'.repeat(64),
+    shadowLog: new InMemoryDecisionShadowLog(),
   }).dispatch({ slotId: input.slotId, payload: input.payload });
   return result.attention.map(row => [row.severity, row.classification, row.blocking]);
 }
@@ -429,61 +422,16 @@ test('core attention classification is catalog law and cannot be overridden', as
   );
 });
 
-function attentionFor(messageId: string) {
-  return { messageId, severity: 'warn' as const, text: messageId };
-}
-
-function transformAttention(messageId: string): HookPluginHandlers {
-  return {
-    transform: context => ({ payload: context.payload, attention: [attentionFor(messageId)] }),
-  };
-}
-
-function lockWithPriority(
-  tables: Record<string, ReturnType<typeof ordering>>,
-  rows: StaticPriorityRow[],
-  projectionOverride?: unknown
-): BroLock {
-  const lock = lockWith(tables);
-  lock.projections = {
-    ...lock.projections,
-    [STATIC_PRIORITY_PROJECTION_KEY]: projectionOverride ?? createStaticPriorityProjection(rows),
-  };
-  return lock;
-}
-
-function advisoryPriorityLock(): BroLock {
-  return lockWithPriority(
-    Object.fromEntries([
-      ['@broject/event.command.post', ordering({ transform: ['plugin.a', 'plugin.b'] })],
-    ]),
-    [
-      {
-        eventType: '@broject/event.command.post',
-        pluginId: 'plugin.a',
-        severity: '*',
-        rank: 20,
-      },
-      {
-        eventType: '@broject/event.command.post',
-        pluginId: 'plugin.b',
-        severity: '*',
-        rank: 5,
-      },
-      { eventType: '*', pluginId: '*', severity: '*', rank: 100, maxAdvisory: 1 },
-    ]
-  );
-}
-
 test('locked static priority orders and caps advisory attention with system plugin attribution', async () => {
   const handlers = new Map<string, HookPluginHandlers>([
-    ['plugin.a', transformAttention('a-first')],
-    ['plugin.b', transformAttention('b-first')],
+    ['plugin.a', transformAttention('a-first', 'alpha secret text')],
+    ['plugin.b', transformAttention('b-first', 'beta secret text')],
   ]);
   const result = await new HookDispatcher({
     lock: advisoryPriorityLock(),
     handlers,
-    repoStateHash: 'repo-state',
+    repoStateHash: '0'.repeat(64),
+    shadowLog: new InMemoryDecisionShadowLog(),
   }).dispatch({ slotId: '@broject/event.command.post', payload: commandPostPayload() });
   assert.deepEqual(
     result.attention.map(row => [row.messageId, row.pluginId]),
@@ -514,7 +462,8 @@ test('a malformed locked static priority projection fails loud before dispatch',
         lock,
         contracts: new Map([[EVENT_ID, EVENT]]),
         handlers: new Map(),
-        repoStateHash: 'repo-state',
+        repoStateHash: '0'.repeat(64),
+        shadowLog: new InMemoryDecisionShadowLog(),
       }),
     (err: unknown) =>
       err instanceof Error &&
@@ -539,7 +488,8 @@ test('locked static priority never caps blocking attention', async () => {
     lock,
     contracts: new Map([[EVENT_ID, EVENT]]),
     handlers,
-    repoStateHash: 'repo-state',
+    repoStateHash: '0'.repeat(64),
+    shadowLog: new InMemoryDecisionShadowLog(),
   }).dispatch({ slotId: EVENT_ID, payload: commandPayload() });
   assert.deepEqual(
     result.shown.map(row => row.messageId),
@@ -670,9 +620,8 @@ test('validate context has no emit while transform emission is queued with prove
   });
 });
 
-test('emission admission reports unknown slot before depth rejection', async () => {
-  const target = '@broject/event.not-locked';
-  const handlers = new Map<string, HookPluginHandlers>([
+function singleEmitterHandlers(target: string): Map<string, HookPluginHandlers> {
+  return new Map([
     [
       'emitter',
       {
@@ -682,6 +631,11 @@ test('emission admission reports unknown slot before depth rejection', async () 
       },
     ],
   ]);
+}
+
+test('emission admission reports unknown slot before depth rejection', async () => {
+  const target = '@broject/event.not-locked';
+  const handlers = singleEmitterHandlers(target);
   const lock = lockWith(Object.fromEntries([[SIGNAL_ID, ordering({ transform: ['emitter'] })]]));
   const result = await dispatcher({ handlers, lock }).dispatch({
     slotId: SIGNAL_ID,
@@ -698,16 +652,7 @@ test('emission admission reports unknown slot before depth rejection', async () 
 
 test('emission to a locked slot without an event contract fails closed', async () => {
   const target = '@broject/event.uncontracted';
-  const handlers = new Map<string, HookPluginHandlers>([
-    [
-      'emitter',
-      {
-        transform: context => {
-          context.emit?.({ slotId: target, payload: {} });
-        },
-      },
-    ],
-  ]);
+  const handlers = singleEmitterHandlers(target);
   const lock = lockWith(
     Object.fromEntries([
       [EVENT_ID, ordering({ transform: ['emitter'] })],
@@ -718,7 +663,8 @@ test('emission to a locked slot without an event contract fails closed', async (
     lock,
     contracts: new Map([[EVENT_ID, EVENT]]),
     handlers,
-    repoStateHash: 'repo-state',
+    repoStateHash: '0'.repeat(64),
+    shadowLog: new InMemoryDecisionShadowLog(),
   });
   const result = await dispatcherUnderTest.dispatch({
     slotId: EVENT_ID,
@@ -779,7 +725,8 @@ test('a timed-out handler emission capability is closed before late resumption',
       [SIGNAL_ID, SIGNAL],
     ]),
     handlers,
-    repoStateHash: 'repo-state',
+    repoStateHash: '0'.repeat(64),
+    shadowLog: new InMemoryDecisionShadowLog(),
   }).dispatch({
     slotId: setup.timeoutEvent,
     payload: commandPayload(),
@@ -838,25 +785,26 @@ test('dispatch admission enforces the depth/provenance invariant even without ha
   );
 });
 
-test('repoStateHash is one acceptance-time envelope fact across all phases', async () => {
-  let probes = 0;
-  const seen: string[] = [];
-  const handlers = new Map<string, HookPluginHandlers>([
+function repoStateProbeHandlers(seen: string[]): Map<string, HookPluginHandlers> {
+  const record = (repoStateHash: string) => {
+    seen.push(repoStateHash);
+  };
+  return new Map([
     [
       'all-phases',
       {
-        validate: context => {
-          seen.push(context.repoStateHash);
-        },
-        transform: context => {
-          seen.push(context.repoStateHash);
-        },
-        observe: context => {
-          seen.push(context.repoStateHash);
-        },
+        validate: context => record(context.repoStateHash),
+        transform: context => record(context.repoStateHash),
+        observe: context => record(context.repoStateHash),
       },
     ],
   ]);
+}
+
+test('repoStateHash is one acceptance-time envelope fact across all phases', async () => {
+  let probes = 0;
+  const seen: string[] = [];
+  const handlers = repoStateProbeHandlers(seen);
   const lock = lockWith(
     Object.fromEntries([
       [
@@ -873,9 +821,10 @@ test('repoStateHash is one acceptance-time envelope fact across all phases', asy
     lock,
     contracts: new Map([[EVENT_ID, EVENT]]),
     handlers,
+    shadowLog: new InMemoryDecisionShadowLog(),
     repoStateHash: () => {
       probes += 1;
-      return `hash-${probes}`;
+      return probes.toString(16).padStart(64, '0');
     },
   });
   const result = await dispatcherUnderTest.dispatch({
@@ -884,8 +833,36 @@ test('repoStateHash is one acceptance-time envelope fact across all phases', asy
   });
   assert.equal(result.status, 'completed');
   assert.equal(probes, 1);
-  assert.deepEqual(seen, ['hash-1', 'hash-1', 'hash-1']);
-  assert.equal(result.journal.repoStateHash, 'hash-1');
+  const firstHash = (1).toString(16).padStart(64, '0');
+  assert.deepEqual(seen, [firstHash, firstHash, firstHash]);
+  assert.equal(result.journal.repoStateHash, firstHash);
+});
+
+test('a malformed repoStateHash is rejected before any handler runs', async () => {
+  const seen: string[] = [];
+  const lock = lockWith(
+    Object.fromEntries([
+      [
+        EVENT_ID,
+        ordering({
+          validate: ['all-phases'],
+          transform: ['all-phases'],
+          observe: ['all-phases'],
+        }),
+      ],
+    ])
+  );
+  await assert.rejects(
+    new HookDispatcher({
+      lock,
+      contracts: new Map([[EVENT_ID, EVENT]]),
+      handlers: repoStateProbeHandlers(seen),
+      shadowLog: new InMemoryDecisionShadowLog(),
+      repoStateHash: 'repo-state',
+    }).dispatch({ slotId: EVENT_ID, payload: commandPayload() }),
+    /repoStateHash must be sha256 hex/
+  );
+  assert.deepEqual(seen, [], 'handler effects must not precede envelope validation');
 });
 
 test('initial payload admission fails loudly before dispatch', async () => {

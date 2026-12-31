@@ -15,6 +15,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BroLock, LockedHookOrdering } from './bro-lock.ts';
 import {
+  createStaticPriorityProjection,
   parseStaticPriorityProjection,
   resolveStaticPriority,
   STATIC_PRIORITY_PROJECTION_KEY,
@@ -37,7 +38,9 @@ import {
   type HookPhase,
   type JsonValue,
 } from './hook-event.ts';
+import type { DecisionShadowLog, DecisionShadowRecordInput } from './decision-shadow-log.ts';
 import type { EventSlotContract } from './slot-contract.ts';
+import { estimateTokens } from './tokens.ts';
 
 export type AttentionClass = 'blocking' | 'advisory';
 
@@ -123,8 +126,35 @@ export interface HookEventOccurrence {
   emissionRejections: HookEmissionRejection[];
 }
 
+export interface HookInfrastructureJournalEvent {
+  event: 'shadowlog.rotated';
+  hookEventId: string;
+  slotId: string;
+  ts: string;
+  bytesBefore: number;
+  bytesAfter: number;
+  droppedRecords: number;
+  maxBytes: number;
+}
+
+export interface HookInfrastructureFailure {
+  event: 'shadowlog.rotated';
+  hookEventId: string;
+  slotId: string;
+  ts: string;
+  bytesBefore: number;
+  bytesAfter: number;
+  droppedRecords: number;
+  maxBytes: number;
+  message: string;
+}
+
 export interface HookEventJournal {
   recordEvent(event: HookEventOccurrence): void;
+  /** Infrastructure announcements adjacent to hook occurrences. Optional
+   *  only because existing embedders predate BRO-68; production journals
+   *  implement it so rotation can never disappear silently. */
+  recordInfrastructureEvent?(event: HookInfrastructureJournalEvent): void;
 }
 
 /** In-memory provenance sink for tests and embedders that wire persistence
@@ -132,9 +162,14 @@ export interface HookEventJournal {
  *  host integration concern. */
 export class InMemoryHookJournal implements HookEventJournal {
   readonly events: HookEventOccurrence[] = [];
+  readonly infrastructureEvents: HookInfrastructureJournalEvent[] = [];
 
   recordEvent(event: HookEventOccurrence): void {
     this.events.push(event);
+  }
+
+  recordInfrastructureEvent(event: HookInfrastructureJournalEvent): void {
+    this.infrastructureEvents.push(event);
   }
 }
 
@@ -183,6 +218,9 @@ export interface HookDispatchResult {
    *  carried outside the journal because journal persistence itself may be
    *  the failed component; they never change this parent outcome. */
   childFailures?: HookChildDrainFailure[];
+  /** Contained infrastructure announcement failures. Rotation must not fail
+   *  a completed hook, but the failure remains loud in the returned result. */
+  infrastructureFailures?: HookInfrastructureFailure[];
   emissionRejections: HookEmissionRejection[];
   journal: HookEventOccurrence;
 }
@@ -217,6 +255,10 @@ export interface HookDispatcherOptions {
   catalog?: ReadonlyMap<string, HookCatalogEntry>;
   repoStateHash: string | (() => string);
   journal?: HookEventJournal;
+  /** BRO-68's mandatory attention-evidence sink. Production hosts wire the
+   *  repository-local file sink; memory sinks exist for tests/embedders, never
+   *  as a production opt-out. */
+  shadowLog: DecisionShadowLog;
   now?: () => number;
   /** test/clock seam — production uses randomUUID; callers never supply ids. */
   newEventId?: () => string;
@@ -266,6 +308,7 @@ const EMPTY_ORDERING: LockedHookOrdering = {
   observe: [],
 };
 const ATTENTION_SEVERITIES = new Set(['info', 'warn', 'urgent']);
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
 function recordValue<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.getOwnPropertyDescriptor(record, key)?.value;
@@ -1044,12 +1087,17 @@ function applyTerminalOutcome(result: HookDispatchResult, terminal: Terminal | n
 export class HookDispatcher {
   private readonly options: HookDispatcherOptions;
   private readonly priorityRows: readonly StaticPriorityRow[];
+  private readonly priorityTableHash: string;
 
   constructor(options: HookDispatcherOptions) {
     this.options = options;
     const projection = recordValue(options.lock.projections, STATIC_PRIORITY_PROJECTION_KEY);
-    this.priorityRows =
-      projection === undefined ? [] : parseStaticPriorityProjection(projection).rows;
+    const parsed =
+      projection === undefined
+        ? createStaticPriorityProjection([])
+        : parseStaticPriorityProjection(projection);
+    this.priorityRows = parsed.rows;
+    this.priorityTableHash = parsed.tableHash;
   }
 
   async dispatch(request: HookDispatchRequest): Promise<HookDispatchResult> {
@@ -1104,16 +1152,18 @@ export class HookDispatcher {
     }
     const catalog = catalogFor(this.options, request.slotId);
     const admitted = admitInitialPayload(request.payload, catalog);
-    return this.runPipeline(
-      dispatchState({
-        options: this.options,
-        request,
-        contract,
-        catalog,
-        admitted,
-        depth,
-      })
-    );
+    const state = dispatchState({
+      options: this.options,
+      request,
+      contract,
+      catalog,
+      admitted,
+      depth,
+    });
+    if (!SHA256_HEX_PATTERN.test(state.repoStateHash)) {
+      throw new TypeError('hook dispatch repoStateHash must be sha256 hex before handlers run');
+    }
+    return this.runPipeline(state);
   }
 
   private async runPipeline(state: DispatchState): Promise<HookDispatchResult> {
@@ -1125,16 +1175,62 @@ export class HookDispatcher {
     return this.finish(state, null);
   }
 
+  private shadowRecord(
+    state: DispatchState,
+    priority: { shown: ClassifiedAttentionCandidate[]; suppressed: ClassifiedAttentionCandidate[] }
+  ): DecisionShadowRecordInput {
+    return {
+      eventType: state.slotId,
+      repoStateHash: state.repoStateHash,
+      tableHash: this.priorityTableHash,
+      candidates: state.attention.map(candidate => ({
+        messageId: candidate.messageId,
+        pluginId: candidate.pluginId,
+        severity: candidate.severity,
+        class: candidate.classification,
+        tokenEstimate: estimateTokens(candidate.text),
+      })),
+      shown: priority.shown.map(candidate => candidate.messageId),
+      suppressed: priority.suppressed.map(candidate => candidate.messageId),
+      fallback: null,
+    };
+  }
+
   private finish(state: DispatchState, terminal: Terminal | null): HookDispatchResult {
     const status: HookEventStatus = terminal?.status ?? 'completed';
     const journal = makeOccurrence(state, status);
-    this.options.journal?.recordEvent(journal);
     const priority = resolveStaticPriority({
       table: this.priorityRows,
       eventType: state.slotId,
       candidates: state.attention,
     });
+    const shadowAppend = this.options.shadowLog.append(this.shadowRecord(state, priority));
+    // The mandatory evidence append happens before optional journal persistence:
+    // a broken journal must never erase the fact that this decision was logged.
+    this.options.journal?.recordEvent(journal);
+    let rotationFailure: HookInfrastructureFailure | undefined;
+    if (shadowAppend.rotated !== undefined) {
+      try {
+        this.options.journal?.recordInfrastructureEvent?.({
+          ...shadowAppend.rotated,
+          hookEventId: state.eventId,
+          slotId: state.slotId,
+        });
+      } catch (err) {
+        // BRO-68 requires rotation to announce itself rather than fail hooks.
+        // Journal persistence failure cannot rescind the already-written shadow
+        // record or veto the completed pipeline, so the failure is returned as
+        // infrastructure provenance instead of being thrown across the hook.
+        rotationFailure = {
+          ...shadowAppend.rotated,
+          hookEventId: state.eventId,
+          slotId: state.slotId,
+          message: errorText(err),
+        };
+      }
+    }
     const result = baseDispatchResult(state, status, journal, priority);
+    if (rotationFailure !== undefined) result.infrastructureFailures = [rotationFailure];
     applyCompletedPayload(result, state, journal);
     applyTerminalOutcome(result, terminal);
     return result;

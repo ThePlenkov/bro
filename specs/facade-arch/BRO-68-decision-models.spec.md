@@ -111,9 +111,17 @@ Every hook event that passes through the attention mechanism appends one
 JSONL record to `<git-common>/bro/decide/shadow-log.jsonl`. The logger is
 part of the hook bus in v1 — it is always on, has no opt-out, and writes
 locally only (local-first telemetry; nothing leaves the machine). Rotation
-is operator-config-governed with a shipped default of 10 MB, oldest-first
-truncation; a truncated log announces itself with a `shadowlog.rotated`
-journal event rather than failing hooks.
+is operator-config-governed through `decide.shadowLogMaxBytes` with a shipped
+default of 10 MiB, oldest-first truncation; a truncated log announces itself
+with a `shadowlog.rotated` journal event rather than failing hooks. Rotation
+drops whole JSONL records, never partial lines. Truncation targets roughly
+80% of the configured hard cap so a full log does not rewrite the whole file
+on every subsequent similarly sized hook; `maxBytes` remains the hard upper
+bound and the value reported in provenance. If the newest record alone
+exceeds the retention target it remains whole as the single oversize record
+— tearing or dropping the current decision would destroy the evidence plane.
+The rotation event carries `ts`, `bytesBefore`, `bytesAfter`,
+`droppedRecords`, and `maxBytes`.
 
 Record schema:
 
@@ -171,11 +179,30 @@ cannot raise:
 - Exhausted means mechanical fallback: arbiter decisions fall back to the
   static priority table, router decisions fall back to the hardcoded
   mechanical default, advisor invocation is refused with a directed fix.
-- The cap ratio is operator-config legislation with default `0.05`; no
-  plugin, preset, or decision model output can raise it. Bet: the vision
-  fixes "~5%" and the router-cannot-raise property but is silent on
-  operator override — config legislates everything else in this
-  architecture, and the cap is no exception.
+- `decide` config keys are independent coarse replacement units across
+  layers: `priorityTable` is always replaced as one whole table, while
+  `metaBudgetRatio` and `shadowLogMaxBytes` replace independently. There is
+  no merge inside any one key.
+- The cap ratio is operator-config legislation through
+  `decide.metaBudgetRatio` with default `0.05`; no plugin, preset, or
+  decision model output can raise it. Bet: the vision fixes "~5%" and the
+  router-cannot-raise property but is silent on operator override — config
+  legislates everything else in this architecture, and the cap is no
+  exception. Inside `composeConfig`, inputs before the final override are
+  the preset-provenance boundary; exporting a preset unmodified is operator
+  adoption of that value, while a composed preset input above `0.05` fails
+  setup.
+- Setup resolves both decision-policy scalars into the
+  `bro-68.decisionPolicy` projection so runtime reads `bro.lock` only:
+
+  ```json
+  {
+    "schema": "bro-68.decisionPolicy.v1",
+    "metaBudgetRatio": 0.05,
+    "shadowLogMaxBytes": 10485760
+  }
+  ```
+
 - The scorer is exempt from the session meta-meter: it runs inside the
   arena harness, where its spend is arena cost attributed to the
   measurement, not to any working session. Bet: the vision caps
