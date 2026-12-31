@@ -141,6 +141,12 @@ export interface HookFailure {
   message: string;
 }
 
+export interface HookChildDrainFailure {
+  slotId: string;
+  emittedBy?: { pluginId: string; eventId: string };
+  message: string;
+}
+
 export interface HookDispatchResult {
   eventId: string;
   slotId: string;
@@ -158,6 +164,10 @@ export interface HookDispatchResult {
    *  are exposed so their attention and outcomes remain consumable; they
    *  never mutate this parent result. */
   children?: HookDispatchResult[];
+  /** Infrastructure failures while draining independent children. They are
+   *  carried outside the journal because journal persistence itself may be
+   *  the failed component; they never change this parent outcome. */
+  childFailures?: HookChildDrainFailure[];
   emissionRejections: HookEmissionRejection[];
   journal: HookEventOccurrence;
 }
@@ -1022,13 +1032,24 @@ export class HookDispatcher {
     const result = await this.dispatchOccurrence(request);
     const pending = [...result.emitted];
     const children: HookDispatchResult[] = [];
+    const childFailures: HookChildDrainFailure[] = [];
     for (const emission of pending) {
-      const child = await this.dispatchOccurrence({
-        slotId: emission.slotId,
-        payload: emission.payload,
-        depth: emission.depth,
-        emittedBy: emission.emittedBy,
-      });
+      let child: HookDispatchResult;
+      try {
+        child = await this.dispatchOccurrence({
+          slotId: emission.slotId,
+          payload: emission.payload,
+          depth: emission.depth,
+          emittedBy: emission.emittedBy,
+        });
+      } catch (err) {
+        childFailures.push({
+          slotId: emission.slotId,
+          emittedBy: Object.freeze({ ...emission.emittedBy }),
+          message: errorText(err),
+        });
+        continue;
+      }
       // Depth-1 emission requests are rejection journal rows, never queue
       // entries. Treat a queued grandchild as a structural invariant breach
       // rather than growing the FIFO beyond the specced causal depth.
@@ -1038,6 +1059,7 @@ export class HookDispatcher {
       children.push(child);
     }
     if (children.length > 0) result.children = children;
+    if (childFailures.length > 0) result.childFailures = childFailures;
     return result;
   }
 

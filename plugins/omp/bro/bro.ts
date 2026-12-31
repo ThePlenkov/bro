@@ -10668,8 +10668,12 @@ const LEAF_VALIDATORS = /* @__PURE__ */ new Map([
 	["qualifiedId", qualifiedId],
 	["extensions", extensionsObject]
 ]);
+const IDENTIFIER_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+function displayKey(key) {
+	return IDENTIFIER_KEY.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+}
 function displayPath(path) {
-	return path.length === 0 ? "payload" : path.join(".");
+	return `payload${path.map(displayKey).join("")}`;
 }
 function pushFrameIssue(frame, message) {
 	frame.issues.push(`${displayPath(frame.path)} ${message}`);
@@ -10696,13 +10700,17 @@ function unknownKeyIssues(frame) {
 }
 function validateObjectChild(frame, child) {
 	const descriptor = Object.getOwnPropertyDescriptor(frame.value, child.key);
-	if (descriptor !== void 0) {
+	if (descriptor !== void 0 && "value" in descriptor) {
 		validateSchemaValue({
 			schema: child.schema,
 			value: descriptor.value,
 			path: [...frame.path, child.key],
 			issues: frame.issues
 		});
+		return;
+	}
+	if (descriptor !== void 0) {
+		frame.issues.push(`${displayPath([...frame.path, child.key])} must be a JSON data property`);
 		return;
 	}
 	if (child.required) frame.issues.push(`${displayPath([...frame.path, child.key])} is required`);

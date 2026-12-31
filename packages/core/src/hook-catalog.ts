@@ -198,8 +198,14 @@ interface ObjectChild {
   readonly required: boolean;
 }
 
+const IDENTIFIER_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function displayKey(key: string): string {
+  return IDENTIFIER_KEY.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+}
+
 function displayPath(path: readonly string[]): string {
-  return path.length === 0 ? 'payload' : path.join('.');
+  return `payload${path.map(displayKey).join('')}`;
 }
 
 function pushFrameIssue(frame: ValidationFrame, message: string): void {
@@ -234,13 +240,17 @@ function unknownKeyIssues(frame: ObjectValidationFrame): string[] {
 
 function validateObjectChild(frame: ObjectValidationFrame, child: ObjectChild): void {
   const descriptor = Object.getOwnPropertyDescriptor(frame.value, child.key);
-  if (descriptor !== undefined) {
+  if (descriptor !== undefined && 'value' in descriptor) {
     validateSchemaValue({
       schema: child.schema,
       value: descriptor.value,
       path: [...frame.path, child.key],
       issues: frame.issues,
     });
+    return;
+  }
+  if (descriptor !== undefined) {
+    frame.issues.push(`${displayPath([...frame.path, child.key])} must be a JSON data property`);
     return;
   }
   if (child.required) {

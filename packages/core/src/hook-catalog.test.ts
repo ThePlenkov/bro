@@ -195,3 +195,30 @@ test('catalog validators reject missing, wrongly typed, null optional, and unkno
     );
   }
 });
+
+test('validation issue paths escape ambiguous object keys', () => {
+  const issues =
+    CORE_HOOK_EVENT_CATALOG.get(IDS.commandPre)?.validatePayload({
+      command: command(),
+      'ambiguous.key': true,
+    }) ?? [];
+  assert.ok(
+    issues.some(issue => issue === 'payload["ambiguous.key"] is not in the payload contract'),
+    issues.join('; ')
+  );
+});
+
+test('validation rejects accessor properties without invoking user getters', () => {
+  const payload = { command: { id: 'c', name: 'review', argv: [], cwd: '/repo' } };
+  Object.defineProperty(payload.command, 'id', {
+    enumerable: true,
+    get: () => {
+      throw new Error('getter must not run');
+    },
+  });
+  const issues = CORE_HOOK_EVENT_CATALOG.get(IDS.commandPre)?.validatePayload(payload) ?? [];
+  assert.ok(
+    issues.some(issue => issue === 'payload.command.id must be a JSON data property'),
+    issues.join('; ')
+  );
+});

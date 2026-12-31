@@ -7,6 +7,7 @@ import {
   HookDispatcher,
   InMemoryHookJournal,
   type HookCatalogEntry,
+  type HookEventOccurrence,
   type HookPluginHandlers,
 } from './hook-dispatch.ts';
 import { canonicalPayloadHash, HOOK_PAYLOAD_MAX_BYTES, type JsonValue } from './hook-event.ts';
@@ -929,6 +930,18 @@ function fifoLock(): BroLock {
   );
 }
 
+class FailFirstChildJournal extends InMemoryHookJournal {
+  private failedFirstChild = false;
+
+  override recordEvent(event: HookEventOccurrence): void {
+    if (event.depth === 1 && !this.failedFirstChild) {
+      this.failedFirstChild = true;
+      throw new Error('journal unavailable');
+    }
+    super.recordEvent(event);
+  }
+}
+
 test('accepted emissions drain in FIFO order only after the parent dispatch completes', async () => {
   const calls: string[] = [];
   const callsInsideEmit: string[][] = [];
@@ -961,6 +974,34 @@ test('accepted emissions drain in FIFO order only after the parent dispatch comp
   const childAttention = requiredValue(firstChild.attention[0]);
   assert.equal(childAttention.text, 'child attention');
   assert.equal(childAttention.classification, 'advisory');
+});
+
+test('child drain infrastructure failures stay outside the parent outcome and do not stop siblings', async () => {
+  const calls: string[] = [];
+  const callsInsideEmit: string[][] = [];
+  const journal = new FailFirstChildJournal();
+  const result = await dispatcher({
+    handlers: fifoHandlers(calls, callsInsideEmit),
+    lock: fifoLock(),
+    journal,
+  }).dispatch({
+    slotId: EVENT_ID,
+    payload: commandPayload(),
+  });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(calls, ['parent-observe', 'child:first', 'child:second']);
+  assert.equal(requiredValue(result.children).length, 1);
+  const failure = requiredValue(requiredValue(result.childFailures)[0]);
+  assert.equal(failure.slotId, SIGNAL_ID);
+  assert.match(failure.message, /journal unavailable/);
+  assert.deepEqual(failure.emittedBy, { pluginId: 'parent', eventId: result.eventId });
+  assert.deepEqual(
+    journal.events.map(event => [event.slotId, event.depth]),
+    [
+      [EVENT_ID, 0],
+      [SIGNAL_ID, 1],
+    ]
+  );
 });
 
 test('a depth-1 emission is rejected with causal provenance and no depth-2 event exists', async () => {
