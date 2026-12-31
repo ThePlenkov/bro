@@ -82,16 +82,33 @@ results. `emit` is the only event-emission capability and is present only for
 transform and observe handlers. Validate handlers receive no `emit`.
 `repoStateHash` is computed by bootstrap-core as the SHA-256 of the
 canonical concatenation of the HEAD commit id and, for every dirty path in
-sorted order, `<path>\0<sha256(file bytes)>\0` — content-sensitive, not
-just path-sensitive: editing an already-dirty file changes the hash, so an
-attention cache can never reuse a decision made for different repository
-content. Hashing cost is bounded by the dirty-file set, which is small in
-agent worktrees; untracked files count as dirty. A dirty path that is a
-tracked deletion has no bytes to read: its entry is `<path>\0deleted\0`
-with the literal ASCII marker, which cannot collide with a content entry
-because a real sha256 is lowercase hex. The hash is deterministic
-per identical worktree state and exists so attention caches (BRO-68) key
-decisions to repository reality rather than to time.
+UTF-8 byte order, `<path>\0<entry>\0` — content-sensitive for the encoded
+parent-worktree object set, not just path-sensitive: editing an already-dirty
+regular file changes the hash, so an attention cache can never reuse a
+decision when encoded repository content differs. Hashing cost is bounded by
+the dirty-file set, which is small in
+agent worktrees; untracked files count as dirty. The path is the exact
+NUL-framed porcelain path payload, including the trailing slash git emits
+for an untracked embedded-repository directory. Entry encoding is
+type-specific:
+
+- regular file — the lowercase hex SHA-256 of the exact file bytes;
+- tracked deletion — the literal ASCII marker `deleted`;
+- symlink — the ASCII prefix `symlink:` followed by the lowercase hex
+  SHA-256 of the exact link-target bytes, read without following the link;
+- gitlink — the ASCII prefix `gitlink:` followed by the lowercase hex
+  SHA-256 of the lowercase ASCII commit-oid bytes for the commit currently
+  checked out at that nested repository boundary. An untracked embedded
+  repository uses this same boundary encoding. The parent hashes the
+  gitlink object identity, not recursive nested-worktree content: the entry
+  changes when the nested checkout's commit oid changes.
+
+A bare blob digest is always 64 lowercase hex characters. `deleted` is not
+hex, and both typed prefixes contain the non-hex ASCII colon, so deletion,
+blob, symlink, and gitlink entries cannot collide with one another. Dirty
+entries outside these types fail loudly rather than inventing bytes. The
+hash is deterministic per identical worktree state and exists so attention
+caches (BRO-68) key decisions to repository reality rather than to time.
 
 ```ts
 type AttentionCandidate = {
