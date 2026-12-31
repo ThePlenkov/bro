@@ -1587,5 +1587,81 @@ export {
   validateMirrorStateKeyV1,
 } from './mirror-queue-store.ts';
 export type { FileMirrorEventQueueOptions } from './mirror-queue-store.ts';
+export {
+  GITHUB_API_URL,
+  GITHUB_API_VERSION,
+  GITHUB_GRAPHQL_URL,
+  GitHubMirrorProjector,
+  MIRROR_MUTATION_SPACING_MS,
+  MirrorGitHubTransportError,
+  MirrorProjectionFailure,
+  parseMirrorExternalIssueRef,
+} from './mirror-github.ts';
+export type {
+  GitHubMirrorConfigV1,
+  MirrorGitHubRestResponse,
+  MirrorGitHubTransport,
+  MirrorOperationClass,
+  MirrorProjectionDrainSummary,
+  MirrorProjectionOutcome,
+  MirrorProjectionOutcomeKind,
+  MirrorProjectionQueue,
+  MirrorTransportFailureDetails,
+} from './mirror-github.ts';
+export {
+  DEFAULT_MIRROR_ISSUE_TYPE_MAP,
+  extractMirrorBodyMarkers,
+  MIRROR_BACKEND_MARKER_REPLACEMENT,
+  MIRROR_BACKEND_MARKER_TEXT,
+  MIRROR_GENERATED_MARKER_PREFIX,
+  MIRROR_GENERATED_MARKER_SUFFIX,
+  mirrorIssueState,
+  neutralizeMirrorBackendMarkers,
+  percentEncodeMirrorComponent,
+  renderMirrorIssueBody,
+  renderMirrorTombstoneBody,
+  resolveMirrorIssueType,
+} from './mirror-github-format.ts';
+export type { MirrorBodyMarkerV1, MirrorIssueTypeResolution } from './mirror-github-format.ts';
+export { FetchMirrorGitHubTransport } from './mirror-github-transport.ts';
+export type {
+  FetchMirrorGitHubTransportOptions,
+  MirrorFetch,
+} from './mirror-github-transport.ts';
+export {
+  MirrorGitHubProjectConfigurationError,
+  resolveMirrorGitHubProjectAtSetup,
+  validateMirrorGitHubResolvedProjectV1,
+  validateMirrorProjectStatusMap,
+} from './mirror-github-project.ts';
+export type {
+  MirrorGitHubProjectConfigV1,
+  MirrorGitHubProjectOptionV1,
+  MirrorGitHubResolvedProjectV1,
+  ResolveMirrorGitHubProjectInput,
+} from './mirror-github-project.ts';
+export {
+  createMirrorGitHubProjectionState,
+  FileMirrorGitHubProjectionStore,
+  MemoryMirrorGitHubProjectionStore,
+  MIRROR_GITHUB_PROJECTION_LOCK_WAIT_MS,
+  MIRROR_GITHUB_PROJECTION_STATE_MAX_BYTES,
+  MIRROR_GITHUB_PROJECTION_STATE_VERSION,
+  MirrorGitHubProjectionStateError,
+  mirrorGitHubProjectionStatePath,
+  mirrorProjectionItem,
+  replaceMirrorProjectionOmissions,
+  upsertMirrorProjectionItem,
+  validateMirrorGitHubProjectionStateV1,
+} from './mirror-github-state.ts';
+export type {
+  FileMirrorGitHubProjectionStoreOptions,
+  MirrorGitHubLastErrorV1,
+  MirrorGitHubOmissionV1,
+  MirrorGitHubProjectedItemV1,
+  MirrorGitHubProjectionStateV1,
+  MirrorGitHubProjectionStore,
+  MirrorProjectionMutation,
+} from './mirror-github-state.ts';
 export { createMirrorSinkHandler, MirrorSinkError } from './mirror-sink.ts';
 export type { MirrorSinkQueue } from './mirror-sink.ts';

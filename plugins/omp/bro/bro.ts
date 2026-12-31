@@ -11232,6 +11232,30 @@ new TextDecoder("utf-8", {
 	fatal: true,
 	ignoreBOM: true
 });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
+Object.freeze({
+	epic: "Epic",
+	task: "Task",
+	bug: "Bug",
+	feature: "Feature",
+	chore: "Task"
+});
+Object.freeze([
+	"open",
+	"in_progress",
+	"blocked",
+	"deferred",
+	"closed",
+	"pinned",
+	"hooked"
+]);
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 // packages/agent-plugins/omp/src/omp-supervision.ts
 const DEFAULT_POLL_MS = 5e3;
 /**

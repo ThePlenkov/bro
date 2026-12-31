@@ -112,6 +112,7 @@ export type MirrorFailureClass =
   | 'authentication'
   | 'invalid-configuration'
   | 'duplicate-marker'
+  | 'missing-remote'
   | 'other';
 
 export interface MirrorFailureInput {
@@ -140,12 +141,17 @@ const DEAD_FAILURE_CLASSES: ReadonlySet<MirrorFailureClass> = new Set([
   'authentication',
   'invalid-configuration',
   'duplicate-marker',
+  'missing-remote',
 ]);
 
 const FAILURE_REMEDIATION: ReadonlyMap<MirrorFailureClass, string> = new Map([
   ['authentication', 'refresh the configured token environment and run bro setup again'],
   ['invalid-configuration', 'correct the locked mirror configuration and run full reconciliation'],
   ['duplicate-marker', 'choose one canonical GitHub issue manually, then run full reconciliation'],
+  [
+    'missing-remote',
+    'restore the missing remote issue or repair durable mirror state, then run full reconciliation',
+  ],
   ['network', 'retry after connectivity returns'],
   ['rate-limit', 'retry after the tracker rate limit resets'],
   ['server', 'retry after the tracker service recovers'],
