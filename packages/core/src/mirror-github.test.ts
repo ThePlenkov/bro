@@ -547,7 +547,7 @@ function selectedEvent(input: { sequence: string; id?: string; item?: Partial<Mi
   return mirrorEvent({
     sequence: input.sequence,
     eventId: `event-${input.sequence}`,
-    item: { id: input.id ?? 'bd-1', labels: [MIRROR_LEAF_LABEL], ...(input.item ?? {}) },
+    item: { id: input.id ?? 'bd-1', labels: [MIRROR_LEAF_LABEL], ...input.item },
   });
 }
 
@@ -969,6 +969,69 @@ test('duplicate recovery markers become a provenance-carrying dead letter', asyn
   assert.equal(item?.pending, undefined);
   assert.equal(item?.deadLetters[0]?.code, 'mirror.duplicate-marker');
   assert.equal(store.readState().lastError?.stage, 'scan-repository-markers');
+});
+
+test('delete recovery tombstones a marked remote issue when durable projection mapping is lost', async () => {
+  const transport = new FakeGitHubTransport();
+  const remote = transport.addIssue({
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
+  });
+  const create = selectedEvent({ sequence: '1' });
+  const tombstone = mirrorEvent({
+    sequence: '2',
+    eventId: 'delete-2',
+    op: 'delete',
+    subject: { id: 'bd-1', deleted: true },
+  });
+  const queue = MemoryQueue.empty();
+  queue.enqueue(create);
+  queue.markApplied(create);
+  queue.enqueue(tombstone);
+  const summary = await makeProjector({ transport, queue, store: storeFor() }).drain();
+  assert.equal(summary.failed, 0);
+  assert.equal(transport.issues.get(remote.number)?.state, 'closed');
+  assert.equal(transport.issues.get(remote.number)?.state_reason, 'not_planned');
+  assert.equal(
+    transport.issues.get(remote.number)?.body,
+    renderMirrorTombstoneBody({ backend: 'bd', id: 'bd-1' })
+  );
+});
+
+test('project delete is idempotent when the project item was already removed', async () => {
+  const transport = new FakeGitHubTransport();
+  const project = testProject();
+  const keyProject = {
+    ownerType: project.ownerType,
+    owner: project.owner,
+    number: project.number,
+  } as const;
+  const remote = transport.addIssue({
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
+  });
+  const store = storeFor(keyProject);
+  store.mutate(state => {
+    remoteMapping({ state, backendId: 'bd-1', issue: remote });
+    const item = mirrorProjectionItem(state, 'bd-1');
+    if (item !== undefined) item.projectItemId = 'PVTI_already_removed';
+    return { state, value: undefined };
+  });
+  const create = selectedEvent({ sequence: '1' });
+  const tombstone = mirrorEvent({
+    sequence: '2',
+    eventId: 'delete-2',
+    op: 'delete',
+    subject: { id: 'bd-1', deleted: true },
+  });
+  const queue = MemoryQueue.empty(keyProject);
+  queue.enqueue(create);
+  queue.markApplied(create);
+  queue.enqueue(tombstone);
+  const summary = await makeProjector({ transport, queue, store, project }).drain();
+  assert.equal(summary.failed, 0);
+  assert.equal(
+    graphqlVariables({ calls: transport.calls, prefix: 'mutation RemoveMirrorProjectItem(' }),
+    undefined
+  );
 });
 
 test('server failure keeps work pending with sanitized status, stage provenance, and backoff', async () => {

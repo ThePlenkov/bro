@@ -34,6 +34,9 @@ interface StatusOption {
   optionId: string;
 }
 
+type ProjectStatusRead =
+  { kind: 'missing' } | { kind: 'present'; optionId?: string } | { kind: 'invalid' };
+
 export class MirrorProjectProjector {
   private readonly runtime: MirrorGitHubRuntime;
   private readonly projectionStore: MirrorGitHubProjectionStore;
@@ -125,19 +128,35 @@ export class MirrorProjectProjector {
     throw this.invalidAddResponse(input.event);
   }
 
-  private projectStatusValue(response: unknown): string | null | undefined {
-    if (!isRecord(response) || !isRecord(response.data)) return undefined;
+  private projectStatusValue(response: unknown): ProjectStatusRead {
+    if (!isRecord(response) || !isRecord(response.data)) return { kind: 'invalid' };
     const node = response.data.node;
-    if (node === null) return null;
-    if (!isRecord(node)) return undefined;
+    if (node === null) return { kind: 'missing' };
+    if (!isRecord(node)) return { kind: 'invalid' };
     const field = node.fieldValueByName;
-    return isRecord(field) ? stringField(field.optionId) : undefined;
+    if (field === null) return { kind: 'present' };
+    if (!isRecord(field)) return { kind: 'invalid' };
+    const optionId = stringField(field.optionId);
+    return optionId === undefined ? { kind: 'invalid' } : { kind: 'present', optionId };
+  }
+
+  private invalidStatusRead(event: MirrorEventV1): MirrorProjectionFailure {
+    return new MirrorProjectionFailure({
+      event,
+      operationClass: 'project',
+      stage: 'read-project-status',
+      code: 'mirror.project_status_response_invalid',
+      failureClass: 'server',
+      sanitizedHttpStatus: 502,
+      remediation:
+        'retry mirror synchronization; if the response shape persists, check GitHub Projects API availability',
+    });
   }
 
   private async readProjectOption(input: {
     event: MirrorEventV1;
     itemId: string;
-  }): Promise<string | null | undefined> {
+  }): Promise<ProjectStatusRead> {
     const response = await this.runtime.graphqlRead({
       event: input.event,
       operationClass: 'project',
@@ -149,7 +168,9 @@ export class MirrorProjectProjector {
         statusField: this.runtime.config.project?.statusField ?? '',
       },
     });
-    return this.projectStatusValue(response);
+    const value = this.projectStatusValue(response);
+    if (value.kind === 'invalid') throw this.invalidStatusRead(input.event);
+    return value;
   }
 
   private recordProjectItemFact(event: MirrorEventV1, projectItemId: string): void {
@@ -187,6 +208,11 @@ export class MirrorProjectProjector {
     projectionItem: MirrorGitHubProjectedItemV1;
   }): Promise<MirrorProjectOutcome> {
     if (input.projectionItem.projectItemId === undefined) return {};
+    const current = await this.readProjectOption({
+      event: input.event,
+      itemId: input.projectionItem.projectItemId,
+    });
+    if (current.kind === 'missing') return {};
     await this.runtime.graphqlWrite({
       event: input.event,
       operationClass: 'project',
@@ -214,8 +240,8 @@ export class MirrorProjectProjector {
       return created;
     }
     const current = await this.readProjectOption({ event: input.event, itemId: input.itemId });
-    if (current === input.desiredOptionId) return undefined;
-    if (current !== null) return input.itemId;
+    if (current.kind === 'present' && current.optionId === input.desiredOptionId) return undefined;
+    if (current.kind === 'present') return input.itemId;
     const recreated = await this.addProjectItem(input);
     this.recordProjectItemFact(input.event, recreated);
     return recreated;

@@ -147,15 +147,14 @@ export class MirrorObjectProjector {
     return patch;
   }
 
-  private objectConverged(input: { remote: RemoteIssue; patch: Record<string, unknown> }): boolean {
-    return Object.keys(input.patch).length === 0 && input.remote.repositoryUrl !== 'missing';
-  }
-
-  private writeNotRetained(event: MirrorEventV1): MirrorProjectionFailure {
+  private writeNotRetained(input: {
+    event: MirrorEventV1;
+    stage: string;
+  }): MirrorProjectionFailure {
     return new MirrorProjectionFailure({
-      event,
+      event: input.event,
       operationClass: 'object',
-      stage: 'verify-object-write',
+      stage: input.stage,
       code: 'mirror.object_write_not_retained',
       failureClass: 'server',
       sanitizedHttpStatus: 502,
@@ -176,8 +175,9 @@ export class MirrorObjectProjector {
     });
     this.recovery.validateIssueMarker(input.event, verified);
     const patch = this.objectPatch({ remote: verified, desired: input.desired });
-    if (!this.objectConverged({ remote: verified, patch }))
-      throw this.writeNotRetained(input.event);
+    if (Object.keys(patch).length > 0) {
+      throw this.writeNotRetained({ event: input.event, stage: 'verify-object-write' });
+    }
     return verified;
   }
 
@@ -303,13 +303,43 @@ export class MirrorObjectProjector {
     return patch;
   }
 
-  private async convergeDeleteObject(input: {
+  private async recoverDeleteRemote(input: {
     event: MirrorEventV1;
     projectionState: MirrorGitHubProjectionStateV1;
   }): Promise<RemoteIssue | undefined> {
     const mapped = mirrorProjectionItem(input.projectionState, input.event.subject.id);
-    if (mapped?.issueNumber === undefined) return undefined;
-    const remote = await this.readIssue({ event: input.event, issueNumber: mapped.issueNumber });
+    if (mapped?.issueNumber !== undefined) {
+      return this.readIssue({ event: input.event, issueNumber: mapped.issueNumber });
+    }
+    const recovered = await this.recovery.recoverRemoteIssue(input);
+    if (recovered === undefined) return undefined;
+    this.recovery.adoptRemoteIssue(input.event, recovered);
+    return this.readIssue({ event: input.event, issueNumber: recovered.number });
+  }
+
+  private async verifyTombstone(input: {
+    event: MirrorEventV1;
+    issueNumber: number;
+    desired: DesiredMirrorObject;
+  }): Promise<RemoteIssue> {
+    const verified = await this.readIssue({
+      event: input.event,
+      issueNumber: input.issueNumber,
+      stage: 'verify-tombstone-write',
+    });
+    const patch = this.tombstonePatch({ remote: verified, desired: input.desired });
+    if (Object.keys(patch).length > 0) {
+      throw this.writeNotRetained({ event: input.event, stage: 'verify-tombstone-write' });
+    }
+    return verified;
+  }
+
+  private async convergeDeleteObject(input: {
+    event: MirrorEventV1;
+    projectionState: MirrorGitHubProjectionStateV1;
+  }): Promise<RemoteIssue | undefined> {
+    const remote = await this.recoverDeleteRemote(input);
+    if (remote === undefined) return undefined;
     this.recovery.validateIssueMarker(input.event, remote);
     const desired: DesiredMirrorObject = {
       title: remote.title,
@@ -323,10 +353,6 @@ export class MirrorObjectProjector {
       patch: this.tombstonePatch({ remote, desired }),
       stage: 'tombstone-issue',
     });
-    return this.readIssue({
-      event: input.event,
-      issueNumber: remote.number,
-      stage: 'verify-tombstone-write',
-    });
+    return this.verifyTombstone({ event: input.event, issueNumber: remote.number, desired });
   }
 }

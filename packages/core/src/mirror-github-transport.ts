@@ -11,7 +11,8 @@ import {
   MirrorGitHubTransportError,
   type MirrorGitHubRestResponse,
   type MirrorGitHubTransport,
-} from './mirror-github.ts';
+  retryAfterMs,
+} from './mirror-github-types.ts';
 
 export type MirrorFetch = typeof fetch;
 
@@ -23,6 +24,7 @@ export interface FetchMirrorGitHubTransportOptions {
   tokenEnv?: string;
   env?: Record<string, string | undefined>;
   fetchImpl?: MirrorFetch;
+  now?: () => number;
 }
 
 function joinApiPath(input: { apiUrl: string; path: string }): string {
@@ -53,6 +55,7 @@ export class FetchMirrorGitHubTransport implements MirrorGitHubTransport {
   private readonly graphqlUrl: string;
   private readonly apiVersion: string;
   private readonly fetchImpl: MirrorFetch;
+  private readonly now: () => number;
 
   constructor(options: FetchMirrorGitHubTransportOptions = {}) {
     const env = options.env ?? process.env;
@@ -69,6 +72,7 @@ export class FetchMirrorGitHubTransport implements MirrorGitHubTransport {
     this.graphqlUrl = options.graphqlUrl ?? GITHUB_GRAPHQL_URL;
     this.apiVersion = options.apiVersion ?? GITHUB_API_VERSION;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.now = options.now ?? Date.now;
   }
 
   private headers(): Record<string, string> {
@@ -118,27 +122,16 @@ export class FetchMirrorGitHubTransport implements MirrorGitHubTransport {
       payload: { query, variables },
     });
     if (response.status >= 400) {
+      const retryAfter = retryAfterMs({ headers: response.headers ?? {}, nowMs: this.now() });
       throw new MirrorGitHubTransportError('GitHub mirror GraphQL request failed', {
         status: response.status,
-        retryAfterMs: retryAfterMsObject(response.headers ?? {}),
+        retryAfterMs: retryAfter,
         rateLimit:
           response.status === 429 ||
-          retryAfterMsObject(response.headers ?? {}) !== undefined ||
+          retryAfter !== undefined ||
           response.headers?.['x-ratelimit-remaining'] === '0',
       });
     }
     return response.body;
   }
-}
-
-function retryAfterMsObject(
-  headers: Record<string, string | string[] | undefined>
-): number | undefined {
-  const raw = headers['retry-after'];
-  const text = Array.isArray(raw) ? raw[0] : raw;
-  if (text === undefined) return undefined;
-  const seconds = Number(text);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
-  const dateMs = Date.parse(text);
-  return Number.isFinite(dateMs) ? Math.max(0, dateMs - Date.now()) : undefined;
 }
