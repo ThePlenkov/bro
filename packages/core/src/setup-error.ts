@@ -12,8 +12,8 @@ export interface SetupDiagnostic {
 
 export class SetupResolutionError extends Error {
   readonly diagnostics: SetupDiagnostic[];
-  constructor(diagnostic: SetupDiagnostic) {
+  constructor(diagnostic: SetupDiagnostic, additional: readonly SetupDiagnostic[] = []) {
     super(`${diagnostic.code}: ${diagnostic.message}`);
-    this.diagnostics = [diagnostic];
+    this.diagnostics = [diagnostic, ...additional];
   }
 }

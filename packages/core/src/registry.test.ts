@@ -12,6 +12,12 @@ import {
   registryCachePath,
   validateRegistryIndex,
 } from './registry.ts';
+import {
+  OFFICIAL_REGISTRY_URL,
+  REGISTRY_SOURCES_PROJECTION_KEY,
+  registrySourceTrustTier,
+  resolveRegistrySources,
+} from './registry-sources.ts';
 import { SetupResolutionError } from './setup-error.ts';
 import { tmpDir } from './testtmp.ts';
 
@@ -43,20 +49,31 @@ function validManifest() {
   };
 }
 
+function manifestInNamespace(namespace: string): ReturnType<typeof validManifest> {
+  const manifest = validManifest();
+  manifest.namespace = namespace;
+  manifest.plugins[0].versions[0].implements[0].slot = `@${namespace}/search.provider`;
+  return manifest;
+}
+
 function manifestText(value: unknown = validManifest()): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-function errorDiagnostic(fn: () => unknown) {
+function errorDiagnostics(fn: () => unknown) {
   try {
     fn();
   } catch (err) {
     assert.ok(err instanceof SetupResolutionError, `expected SetupResolutionError, got ${err}`);
-    const diagnostic = err.diagnostics[0];
-    assert.ok(diagnostic !== undefined);
-    return diagnostic;
+    return err.diagnostics;
   }
   assert.fail('expected setup failure');
+}
+
+function errorDiagnostic(fn: () => unknown) {
+  const diagnostic = errorDiagnostics(fn)[0];
+  assert.ok(diagnostic !== undefined);
+  return diagnostic;
 }
 
 test('registry index accepts the specced schema-1 manifest shape', () => {
@@ -694,4 +711,298 @@ test('git registry source rejects embedded HTTP credentials before invoking git'
     )
   );
   assert.equal(diagnostic.code, 'registry.source_invalid');
+});
+
+function redirectingGit(rewrites: ReadonlyMap<string, string>) {
+  return (args: string[], options: Parameters<typeof gitTryBounded>[1]) =>
+    gitTryBounded(
+      args.map(arg => rewrites.get(arg) ?? arg),
+      options
+    );
+}
+
+interface MultiSourceFixture {
+  official: ReturnType<typeof initRegistryRepo>;
+  corp: ReturnType<typeof initRegistryRepo>;
+  scratch: ReturnType<typeof initRegistryRepo>;
+}
+
+function multiSourceFixture(): MultiSourceFixture {
+  return {
+    official: initRegistryRepo({
+      name: 'official-source',
+      manifest: manifestInNamespace('broject'),
+    }),
+    corp: initRegistryRepo({ name: 'corp-source', manifest: manifestInNamespace('corp') }),
+    scratch: initRegistryRepo({
+      name: 'scratch-source',
+      manifest: manifestInNamespace('scratch'),
+    }),
+  };
+}
+
+const CORP_REGISTRY_URL = 'git@git.corp.example.com:platform/bro-registry.git';
+
+function resolveMultiSourceFixture(fixture: MultiSourceFixture) {
+  const rewrites = new Map([
+    [OFFICIAL_REGISTRY_URL, fixture.official.repo],
+    [CORP_REGISTRY_URL, fixture.corp.repo],
+  ]);
+  return resolveRegistrySources(
+    [
+      { name: 'official', url: OFFICIAL_REGISTRY_URL },
+      { name: 'corp', url: CORP_REGISTRY_URL, ref: fixture.corp.head },
+      { name: 'scratch', path: fixture.scratch.repo, ref: fixture.scratch.head },
+    ],
+    {
+      cacheRoot: tmpDir('bro-registry-cache-'),
+      timeoutMs: 10_000,
+      git: redirectingGit(rewrites),
+    }
+  );
+}
+
+function expectedMultiSourceProjection(fixture: MultiSourceFixture) {
+  return {
+    version: 1,
+    sources: [
+      {
+        name: 'official',
+        namespace: 'broject',
+        tier: 'verified',
+        revision: fixture.official.head,
+        origin: { type: 'git', url: OFFICIAL_REGISTRY_URL },
+      },
+      {
+        name: 'corp',
+        namespace: 'corp',
+        tier: 'org',
+        revision: fixture.corp.head,
+        origin: { type: 'git', url: CORP_REGISTRY_URL },
+      },
+      {
+        name: 'scratch',
+        namespace: 'scratch',
+        tier: 'local',
+        revision: fixture.scratch.head,
+        origin: { type: 'path', path: fixture.scratch.repo },
+      },
+    ],
+  };
+}
+
+function assertProjectionOmitsTransportState(projection: unknown): void {
+  const serialized = JSON.stringify(projection);
+  assert.equal(serialized.includes('"ref"'), false);
+  assert.equal(serialized.includes('cachePath'), false);
+  assert.equal(serialized.includes('offlineCache'), false);
+}
+
+test('multi-source resolution derives origin tiers and records only pinned source facts', () => {
+  const fixture = multiSourceFixture();
+  const resolved = resolveMultiSourceFixture(fixture);
+  assert.deepEqual(
+    resolved.sources.map(row => [row.name, row.namespace, row.tier, row.revision]),
+    [
+      ['official', 'broject', 'verified', fixture.official.head],
+      ['corp', 'corp', 'org', fixture.corp.head],
+      ['scratch', 'scratch', 'local', fixture.scratch.head],
+    ]
+  );
+  assert.equal(REGISTRY_SOURCES_PROJECTION_KEY, 'bro-65.registries');
+  assert.deepEqual(resolved.projection, expectedMultiSourceProjection(fixture));
+  assertProjectionOmitsTransportState(resolved.projection);
+});
+
+test('path sources expand the specced home-relative spelling before fetching', () => {
+  const home = tmpDir('bro-registry-home-');
+  const repo = join(home, 'my-bro-registry');
+  mkdirSync(repo, { recursive: true });
+  initEmptyGitRepo(repo);
+  writeFileSync(join(repo, 'marketplace.json'), manifestText(manifestInNamespace('scratch')));
+  git({ dir: repo, args: ['add', 'marketplace.json'] });
+  git({ dir: repo, args: ['commit', '--quiet', '-m', 'initial registry'] });
+  const head = git({ dir: repo, args: ['rev-parse', 'HEAD'] });
+  const resolved = resolveRegistrySources([{ name: 'scratch', path: '~/my-bro-registry' }], {
+    cacheRoot: tmpDir('bro-registry-cache-'),
+    timeoutMs: 10_000,
+    homeDir: home,
+  });
+  assert.equal(resolved.sources[0]?.revision, head);
+  assert.deepEqual(resolved.sources[0]?.origin, { type: 'path', path: repo });
+});
+
+test('a squatting broject namespace outside the exact official source remains org-tier', () => {
+  const squat = initRegistryRepo({ name: 'squat', manifest: manifestInNamespace('broject') });
+  const squatUrl = 'https://git.example.com/squat/bro-registry.git';
+  const resolved = resolveRegistrySources([{ name: 'squat', url: squatUrl, ref: squat.head }], {
+    cacheRoot: tmpDir('bro-registry-cache-'),
+    timeoutMs: 10_000,
+    git: redirectingGit(new Map([[squatUrl, squat.repo]])),
+  });
+  assert.equal(resolved.sources[0]?.namespace, 'broject');
+  assert.equal(resolved.sources[0]?.tier, 'org');
+  assert.equal(
+    registrySourceTrustTier({ name: 'official', url: OFFICIAL_REGISTRY_URL }),
+    'verified'
+  );
+  assert.equal(registrySourceTrustTier({ name: 'local', path: squat.repo }), 'local');
+});
+
+function offlineCacheSource(namespace: string) {
+  const fixture = initRegistryRepo({
+    name: `offline-${namespace}`,
+    manifest: manifestInNamespace(namespace),
+  });
+  const url = `https://registry.example.invalid/${namespace}/registry.git`;
+  const cacheRoot = tmpDir('bro-registry-cache-');
+  seedCacheForFakeRemote({ cacheRoot, fakeUrl: url, localRepo: fixture.repo });
+  return {
+    fixture,
+    url,
+    cacheRoot,
+    ref: git({ dir: fixture.repo, args: ['branch', '--show-current'] }),
+  };
+}
+
+test('explicit undefined location keys normalize to the declared source variant', () => {
+  const fixture = multiSourceFixture();
+  const resolved = resolveRegistrySources(
+    [
+      {
+        name: 'corp',
+        url: CORP_REGISTRY_URL,
+        path: undefined,
+        ref: fixture.corp.head,
+      },
+      {
+        name: 'scratch',
+        path: fixture.scratch.repo,
+        url: undefined,
+        ref: fixture.scratch.head,
+      },
+    ] as unknown as Parameters<typeof resolveRegistrySources>[0],
+    {
+      cacheRoot: tmpDir('bro-registry-cache-'),
+      timeoutMs: 10_000,
+      git: redirectingGit(new Map([[CORP_REGISTRY_URL, fixture.corp.repo]])),
+    }
+  );
+  assert.deepEqual(
+    resolved.sources.map(row => [row.name, row.tier, row.revision]),
+    [
+      ['corp', 'org', fixture.corp.head],
+      ['scratch', 'local', fixture.scratch.head],
+    ]
+  );
+});
+
+test('offline-cache warnings survive a later source resolution failure', () => {
+  const offline = offlineCacheSource('offlinefirst');
+  const missingParent = tmpDir('bro-registry-missing-parent-');
+  const diagnostics = errorDiagnostics(() =>
+    resolveRegistrySources(
+      [
+        { name: 'offline', url: offline.url, ref: offline.ref },
+        { name: 'missing', path: join(missingParent, 'missing') },
+      ],
+      { cacheRoot: offline.cacheRoot, timeoutMs: 10_000, git: networkFailingGit }
+    )
+  );
+  assert.deepEqual(
+    diagnostics.map(diagnostic => diagnostic.code),
+    ['registry.source_invalid', 'registry.offline_cache']
+  );
+});
+
+test('offline-cache warnings survive namespace collision diagnostics', () => {
+  const offline = offlineCacheSource('same');
+  const second = initRegistryRepo({
+    name: 'collision-online',
+    manifest: manifestInNamespace('same'),
+  });
+  const secondUrl = 'https://git.example.com/second/registry.git';
+  const git = (args: string[], options: Parameters<typeof gitTryBounded>[1]) =>
+    networkFailingGit(
+      args.map(arg => (arg === secondUrl ? second.repo : arg)),
+      options
+    );
+  const diagnostics = errorDiagnostics(() =>
+    resolveRegistrySources(
+      [
+        { name: 'offline', url: offline.url, ref: offline.ref },
+        { name: 'online', url: secondUrl, ref: second.head },
+      ],
+      { cacheRoot: offline.cacheRoot, timeoutMs: 10_000, git }
+    )
+  );
+  assert.deepEqual(
+    diagnostics.map(diagnostic => diagnostic.code),
+    ['registry.namespace_collision', 'registry.offline_cache']
+  );
+});
+
+test('two enabled sources declaring one namespace fail with a deterministic collision diagnostic', () => {
+  const first = initRegistryRepo({ name: 'collision-a', manifest: manifestInNamespace('same') });
+  const second = initRegistryRepo({ name: 'collision-z', manifest: manifestInNamespace('same') });
+  const cacheRoot = tmpDir('bro-registry-cache-');
+  const firstUrl = 'https://git.example.com/first/registry.git';
+  const secondUrl = 'https://git.example.com/second/registry.git';
+  const git = redirectingGit(
+    new Map([
+      [firstUrl, first.repo],
+      [secondUrl, second.repo],
+    ])
+  );
+  const sources: Parameters<typeof resolveRegistrySources>[0] = [
+    { name: 'z-source', url: secondUrl, ref: second.head },
+    { name: 'a-source', url: firstUrl, ref: first.head },
+  ];
+  const diagnostic = errorDiagnostic(() =>
+    resolveRegistrySources(sources, { cacheRoot, timeoutMs: 10_000, git })
+  );
+  assert.equal(diagnostic.code, 'registry.namespace_collision');
+  assert.equal(diagnostic.details?.namespace, 'same');
+  assert.deepEqual(
+    (diagnostic.details?.sources as { name: string }[]).map(source => source.name),
+    ['a-source', 'z-source']
+  );
+  assert.equal(
+    errorDiagnostic(() =>
+      resolveRegistrySources([...sources].reverse(), {
+        cacheRoot: tmpDir('bro-registry-cache-'),
+        timeoutMs: 10_000,
+        git,
+      })
+    ).code,
+    'registry.namespace_collision'
+  );
+});
+
+test('registry source validation rejects ownership negotiation, duplicates, and ambiguous paths', () => {
+  const invalid = [
+    [{ name: 'one', url: 'https://example.com/one.git', tier: 'verified' }],
+    [
+      { name: 'one', url: 'https://example.com/one.git' },
+      { name: 'one', url: 'https://example.com/two.git' },
+    ],
+    [{ name: 'one', path: 'relative-registry' }],
+    [{ name: 'one', url: 'https://example.com/one.git', path: '/tmp/one' }],
+    [{ name: 'one', url: 'https://example.com/one.git', ref: '' }],
+    [{ name: 'one', url: 'https://example.com/one.git', ref: '  ' }],
+    [{ name: 'one', url: './registry' }],
+    [{ name: 'one', url: '../registry' }],
+    [{ name: 'one', url: 'registry' }],
+    [{ name: 'one', url: '/tmp/registry' }],
+    [{ name: 'one', url: 'file:///tmp/registry' }],
+    [{ name: 'one', url: 'ssh://user:password@example.com/org/registry.git' }],
+  ] as unknown[];
+  for (const sources of invalid) {
+    const diagnostic = errorDiagnostic(() =>
+      resolveRegistrySources(sources as Parameters<typeof resolveRegistrySources>[0], {
+        cacheRoot: tmpDir('bro-registry-cache-'),
+      })
+    );
+    assert.equal(diagnostic.code, 'registry.source_invalid');
+  }
 });

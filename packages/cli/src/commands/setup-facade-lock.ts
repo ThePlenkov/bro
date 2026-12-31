@@ -15,11 +15,16 @@ import {
   readResolutionInputFile,
   resolveProjectConfigTrust,
   runBroLockSetup,
+  type SetupDiagnostic,
   type SetupProjectTrustProof,
   SetupResolutionError,
   STATIC_PRIORITY_PROJECTION_KEY,
   TRUST_PROJECT_CONFIG_ENV,
 } from '@broject/core';
+import {
+  REGISTRY_SOURCES_PROJECTION_KEY,
+  resolveRegistrySources,
+} from '@broject/core/registry-sources';
 import { runtimeFailure } from './command-failure.ts';
 import { cliVersion } from './githooks.ts';
 
@@ -34,6 +39,7 @@ export function parseFacadeLockArg(argv: string[]): false | string {
 interface FacadeResolutionInput {
   input: ResolutionInputFile;
   trust: ProjectConfigTrustResolution | null;
+  diagnostics: SetupDiagnostic[];
 }
 
 function promptTrustAnswer(question: string): Promise<string | null> {
@@ -95,12 +101,19 @@ function staticPriorityProjections(rows: Parameters<typeof createStaticPriorityP
 
 function facadeInputFromSetupConfig(
   setupConfig: ReturnType<typeof loadSetupConfig>
-): FacadeResolutionInput['input'] {
+): Pick<FacadeResolutionInput, 'input' | 'diagnostics'> {
+  const registries = resolveRegistrySources(setupConfig.config.sources ?? []);
   return {
-    ...setupResolutionSections(setupConfig.config),
-    configHashes: setupConfig.configHashes,
-    projectConfigTrusted: setupConfig.projectConfigTrusted,
-    projections: staticPriorityProjections(setupConfig.config.decide?.priorityTable ?? []),
+    input: {
+      ...setupResolutionSections(setupConfig.config),
+      configHashes: setupConfig.configHashes,
+      projectConfigTrusted: setupConfig.projectConfigTrusted,
+      projections: {
+        [REGISTRY_SOURCES_PROJECTION_KEY]: registries.projection,
+        ...staticPriorityProjections(setupConfig.config.decide?.priorityTable ?? []),
+      },
+    },
+    diagnostics: registries.diagnostics,
   };
 }
 
@@ -119,12 +132,17 @@ async function trustedFacadeResolutionInput(): Promise<FacadeResolutionInput> {
     projectTrusted: trust.trusted,
     ...(projectTrust === undefined ? {} : { projectTrust }),
   });
-  return { trust, input: facadeInputFromSetupConfig(setupConfig) };
+  const resolved = facadeInputFromSetupConfig(setupConfig);
+  return { trust, input: resolved.input, diagnostics: resolved.diagnostics };
 }
 
 async function facadeResolutionInput(inputPath: string): Promise<FacadeResolutionInput> {
   if (inputPath !== '') {
-    return { input: readResolutionInputFile(resolve(process.cwd(), inputPath)), trust: null };
+    return {
+      input: readResolutionInputFile(resolve(process.cwd(), inputPath)),
+      trust: null,
+      diagnostics: [],
+    };
   }
   return trustedFacadeResolutionInput();
 }
@@ -144,8 +162,10 @@ export async function runFacadeLockResolution(
   checkOnly: boolean,
   dryRun = false
 ): Promise<void> {
+  let inputDiagnostics: SetupDiagnostic[] = [];
   try {
     const loaded = await facadeResolutionInput(inputPath);
+    inputDiagnostics = loaded.diagnostics;
     const input = {
       ...loaded.input,
       coreVersion: loaded.input.coreVersion ?? cliVersion(),
@@ -157,14 +177,17 @@ export async function runFacadeLockResolution(
         outcome: emitted.outcome,
         lockPath: emitted.lockPath,
         summary: emitted.summary,
-        diagnostics: emitted.diagnostics,
+        diagnostics: [...loaded.diagnostics, ...emitted.diagnostics],
         ...ciTrustLog(loaded.trust),
       })
     );
   } catch (err) {
     if (err instanceof SetupResolutionError) {
       console.error(
-        JSON.stringify({ event: 'bro.setup.resolution', diagnostics: err.diagnostics })
+        JSON.stringify({
+          event: 'bro.setup.resolution',
+          diagnostics: [...err.diagnostics, ...inputDiagnostics],
+        })
       );
       runtimeFailure();
     }

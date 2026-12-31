@@ -84,6 +84,55 @@ describe('BRO-64 composition and layering', () => {
     });
   });
 
+  test('sources replace as one whole ordered array with no cross-layer concatenation', () => {
+    const first: BroSetupConfig = {
+      sources: [
+        { name: 'official', url: 'https://github.com/broject/bro-registry', ref: 'v1' },
+        { name: 'global-corp', url: 'https://git.example.com/global/registry.git' },
+      ],
+    };
+    const second: BroSetupConfig = {
+      sources: [{ name: 'project-corp', url: 'https://git.example.com/project/registry.git' }],
+    };
+    assert.deepEqual(composeConfig(first, second), second);
+    assert.deepEqual(composeConfig(first, { aliases: { one: '@ns/one' } }), {
+      aliases: { one: '@ns/one' },
+      sources: first.sources,
+    });
+  });
+
+  test('sources shape validation rejects tier negotiation and invalid locations', () => {
+    const malformed = [
+      { sources: {} },
+      { sources: [{ name: 'one' }] },
+      { sources: [{ name: 'one', url: 'https://example.com/r.git', path: '/tmp/r' }] },
+      { sources: [{ name: 'one', url: 'https://example.com/r.git', tier: 'verified' }] },
+      { sources: [{ name: 'one', url: 'https://example.com/r.git', unexpected: true }] },
+      { sources: [{ name: 'one', url: 42 }] },
+      { sources: [{ name: '', url: 'https://example.com/r.git' }] },
+      { sources: [{ name: '   ', url: 'https://example.com/r.git' }] },
+      { sources: [{ name: 'one', url: 'https://example.com/r.git', ref: '' }] },
+      { sources: [{ name: 'one', url: 'https://example.com/r.git', ref: '  ' }] },
+      { sources: [{ name: 'one', url: './registry' }] },
+      { sources: [{ name: 'one', url: 'registry' }] },
+      { sources: [{ name: 'one', url: '/tmp/registry' }] },
+      { sources: [{ name: 'one', url: 'file:///tmp/registry' }] },
+      { sources: [{ name: 'one', url: 'ssh://user:password@example.com/org/registry.git' }] },
+      {
+        sources: [
+          { name: 'one', url: 'https://example.com/one.git' },
+          { name: 'one', url: 'https://example.com/two.git' },
+        ],
+      },
+    ] as unknown[];
+    for (const preset of malformed) {
+      assert.equal(
+        errorCode(() => composeConfig(preset as BroSetupConfig)),
+        'config.invalid_shape'
+      );
+    }
+  });
+
   test('skills.required is operator config and replaces as one array key', () => {
     const first: BroSetupConfig = { skills: { required: ['@broject/one'] } };
     const second: BroSetupConfig = { skills: { required: ['@broject/two'] } };
@@ -465,6 +514,25 @@ describe('BRO-64 layer discovery and loading', () => {
     assert.equal(typeof loaded.configHashes.project, 'string');
     assert.equal(typeof loaded.configHashes.local, 'string');
     assert.equal(loaded.projectConfigTrusted, true);
+  });
+
+  test('a higher layer replaces the whole sources array rather than merging it', () => {
+    const repo = initRepo();
+    const home = tmpDir('bro64-home-sources-');
+    write(
+      home,
+      '.config/bro/bro.config.ts',
+      'export default { sources: [{ name: "global", url: "https://git.example.com/global.git" }] }\n'
+    );
+    write(
+      repo,
+      'bro.config.ts',
+      'export default { sources: [{ name: "project", url: "https://git.example.com/project.git" }] }\n'
+    );
+    const loaded = loadSetupConfig({ repoRoot: repo, homeDir: home, projectTrusted: true });
+    assert.deepEqual(loaded.config.sources, [
+      { name: 'project', url: 'https://git.example.com/project.git' },
+    ]);
   });
 
   test('project config is discovered and hashed but never executed without the trust bit', () => {

@@ -12,8 +12,9 @@ import {
   STATIC_PRIORITY_PROJECTION_KEY,
   verifyStaticPriorityProjection,
 } from '@broject/core';
+import { REGISTRY_SOURCES_PROJECTION_KEY } from '@broject/core/registry-sources';
 import { runSetupCommand } from './setup.ts';
-import { initRepo, insideAsync, tmpDir } from './testrepo.ts';
+import { git, initRepo, insideAsync, tmpDir } from './testrepo.ts';
 
 async function insideFacadeRepo<T>(dir: string, root: string, fn: () => Promise<T>): Promise<T> {
   const previousHome = process.env.HOME;
@@ -74,6 +75,74 @@ test('bro setup --facade-lock writes a valid zero-plugin lock without legacy gh/
     // the same invocation in check mode compares canonical content while
     // ignoring only generatedAt — and must not trip legacy skill-lock semantics
     await quiet(() => runSetupCommand(['--facade-lock', '--check']));
+  });
+});
+
+function scratchMarketplaceText(): string {
+  return `${JSON.stringify(
+    {
+      version: 1,
+      namespace: 'scratch',
+      plugins: [
+        {
+          name: 'tool',
+          description: 'scratch plugin',
+          versions: [
+            {
+              version: '1.0.0',
+              artifact: {
+                type: 'tarball',
+                url: 'https://example.com/tool.tgz',
+                sha256: 'a'.repeat(64),
+              },
+              implements: [{ slot: '@scratch/tool.provider', semver: '^1' }],
+              minCore: '0.1.0',
+            },
+          ],
+        },
+      ],
+    },
+    null,
+    2
+  )}\n`;
+}
+
+function scratchSourceProjection(revision: string, path: string) {
+  return {
+    version: 1,
+    sources: [
+      {
+        name: 'scratch',
+        namespace: 'scratch',
+        tier: 'local',
+        revision,
+        origin: { type: 'path', path },
+      },
+    ],
+  };
+}
+
+test('bare --facade-lock wires configured sources into the bro-65 registries projection', async () => {
+  const registry = initRepo('bro-facade-lock-registry-', checkout => {
+    writeFileSync(join(checkout, 'marketplace.json'), scratchMarketplaceText());
+  });
+  const revision = git(['rev-parse', 'HEAD'], registry.main).trim();
+  const { root, main } = initRepoWithIgnoredBro('bro-facade-lock-sources-');
+  await insideFacadeRepo(main, root, async () => {
+    writeLocalFacadeConfig(
+      main,
+      `export default ${JSON.stringify({
+        sources: [{ name: 'scratch', path: registry.main, ref: revision }],
+      })}\n`
+    );
+    await quiet(() => runSetupCommand(['--facade-lock']));
+    const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
+      projections: Record<string, { sources?: unknown[] }>;
+    };
+    assert.deepEqual(
+      lock.projections[REGISTRY_SOURCES_PROJECTION_KEY],
+      scratchSourceProjection(revision, registry.main)
+    );
   });
 });
 
