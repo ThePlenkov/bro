@@ -10,6 +10,11 @@ import {
   type HookPluginHandlers,
 } from './hook-dispatch.ts';
 import { canonicalPayloadHash, HOOK_PAYLOAD_MAX_BYTES, type JsonValue } from './hook-event.ts';
+import {
+  createStaticPriorityProjection,
+  STATIC_PRIORITY_PROJECTION_KEY,
+  type StaticPriorityRow,
+} from './priority-table.ts';
 import type { EventSlotContract } from './slot-contract.ts';
 import {
   EVENT,
@@ -381,15 +386,20 @@ async function attentionRowsFor(input: {
 
 test('core attention classification is catalog law and cannot be overridden', async () => {
   assert.deepEqual(
-    classifyAttentionCandidate('blocking', {
-      messageId: 'm',
-      severity: 'info',
-      text: 'x',
-    }),
+    classifyAttentionCandidate(
+      'blocking',
+      {
+        messageId: 'm',
+        severity: 'info',
+        text: 'x',
+      },
+      'plugin.a'
+    ),
     {
       messageId: 'm',
       severity: 'info',
       text: 'x',
+      pluginId: 'plugin.a',
       classification: 'blocking',
       blocking: true,
     }
@@ -417,6 +427,142 @@ test('core attention classification is catalog law and cannot be overridden', as
       ['urgent', 'advisory', false],
     ]
   );
+});
+
+function attentionFor(messageId: string) {
+  return { messageId, severity: 'warn' as const, text: messageId };
+}
+
+function transformAttention(messageId: string): HookPluginHandlers {
+  return {
+    transform: context => ({ payload: context.payload, attention: [attentionFor(messageId)] }),
+  };
+}
+
+function lockWithPriority(
+  tables: Record<string, ReturnType<typeof ordering>>,
+  rows: StaticPriorityRow[],
+  projectionOverride?: unknown
+): BroLock {
+  const lock = lockWith(tables);
+  lock.projections = {
+    ...lock.projections,
+    [STATIC_PRIORITY_PROJECTION_KEY]: projectionOverride ?? createStaticPriorityProjection(rows),
+  };
+  return lock;
+}
+
+function advisoryPriorityLock(): BroLock {
+  return lockWithPriority(
+    Object.fromEntries([
+      ['@broject/event.command.post', ordering({ transform: ['plugin.a', 'plugin.b'] })],
+    ]),
+    [
+      {
+        eventType: '@broject/event.command.post',
+        pluginId: 'plugin.a',
+        severity: '*',
+        rank: 20,
+      },
+      {
+        eventType: '@broject/event.command.post',
+        pluginId: 'plugin.b',
+        severity: '*',
+        rank: 5,
+      },
+      { eventType: '*', pluginId: '*', severity: '*', rank: 100, maxAdvisory: 1 },
+    ]
+  );
+}
+
+test('locked static priority orders and caps advisory attention with system plugin attribution', async () => {
+  const handlers = new Map<string, HookPluginHandlers>([
+    ['plugin.a', transformAttention('a-first')],
+    ['plugin.b', transformAttention('b-first')],
+  ]);
+  const result = await new HookDispatcher({
+    lock: advisoryPriorityLock(),
+    handlers,
+    repoStateHash: 'repo-state',
+  }).dispatch({ slotId: '@broject/event.command.post', payload: commandPostPayload() });
+  assert.deepEqual(
+    result.attention.map(row => [row.messageId, row.pluginId]),
+    [
+      ['a-first', 'plugin.a'],
+      ['b-first', 'plugin.b'],
+    ]
+  );
+  assert.deepEqual(
+    result.shown.map(row => row.messageId),
+    ['b-first']
+  );
+  assert.deepEqual(
+    result.suppressed.map(row => row.messageId),
+    ['a-first']
+  );
+});
+
+test('a malformed locked static priority projection fails loud before dispatch', () => {
+  const lock = lockWithPriority(Object.fromEntries([[EVENT_ID, ordering()]]), [], {
+    schema: 'forged',
+    rows: [],
+    tableHash: '0'.repeat(64),
+  });
+  assert.throws(
+    () =>
+      new HookDispatcher({
+        lock,
+        contracts: new Map([[EVENT_ID, EVENT]]),
+        handlers: new Map(),
+        repoStateHash: 'repo-state',
+      }),
+    (err: unknown) =>
+      err instanceof Error &&
+      Object.getOwnPropertyDescriptor(err, 'code')?.value === 'decide.priority_invalid'
+  );
+});
+
+test('locked static priority never caps blocking attention', async () => {
+  const candidate = {
+    messageId: 'blocking-message',
+    severity: 'urgent' as const,
+    text: 'blocking',
+  };
+  const handlers = new Map<string, HookPluginHandlers>([
+    ['plugin.a', { validate: () => ({ decision: 'allow', attention: [candidate] }) }],
+  ]);
+  const lock = lockWithPriority(
+    Object.fromEntries([[EVENT_ID, ordering({ validate: ['plugin.a'] })]]),
+    [{ eventType: '*', pluginId: '*', severity: '*', rank: 1, maxAdvisory: 0 }]
+  );
+  const result = await new HookDispatcher({
+    lock,
+    contracts: new Map([[EVENT_ID, EVENT]]),
+    handlers,
+    repoStateHash: 'repo-state',
+  }).dispatch({ slotId: EVENT_ID, payload: commandPayload() });
+  assert.deepEqual(
+    result.shown.map(row => row.messageId),
+    ['blocking-message']
+  );
+  assert.deepEqual(result.suppressed, []);
+});
+
+test('lone-surrogate attention message ids are malformed handler results', async () => {
+  const handlers = new Map<string, HookPluginHandlers>([
+    [
+      'bad',
+      {
+        validate: () => ({
+          decision: 'allow' as const,
+          attention: [{ messageId: '\ud800', severity: 'info' as const, text: 'ill-formed' }],
+        }),
+      },
+    ],
+  ]);
+  const result = await dispatchForTest(ordering({ validate: ['bad'] }), handlers);
+  assert.equal(result.status, 'vetoed');
+  assert.deepEqual(result.attention, []);
 });
 
 test('extension catalog entries classify non-core events', async () => {

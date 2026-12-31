@@ -6273,6 +6273,18 @@ function fleetRouter(raw) {
 		mode
 	};
 }
+// packages/core/src/tree-manifest.ts
+/** Byte order of the UTF-8 encoding — NOT UTF-16 code units. For ASCII
+*  the two agree; for non-ASCII paths they do not, and the spec sorts by
+*  byte order so independent implementations agree regardless of
+*  language runtime. */
+function comparePathBytes(a, b) {
+	return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 // packages/core/src/config.ts
 /**
 * bro configuration — three merged layers, precedence local > project >
@@ -10504,18 +10516,6 @@ function taskStoreFromPick(pick, dir) {
 		slotHolder: s.slot === void 0 ? void 0 : (name) => Promise.resolve(s.slot(name)?.holder() ?? null)
 	};
 }
-// packages/core/src/tree-manifest.ts
-/** Byte order of the UTF-8 encoding — NOT UTF-16 code units. For ASCII
-*  the two agree; for non-ASCII paths they do not, and the spec sorts by
-*  byte order so independent implementations agree regardless of
-*  language runtime. */
-function comparePathBytes(a, b) {
-	return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-}
-new TextDecoder("utf-8", {
-	fatal: true,
-	ignoreBOM: true
-});
 // packages/core/src/slot-contract.ts
 const MERGE_STRATEGIES = [
 	"tagged-union",
@@ -10541,6 +10541,93 @@ const SHAPE_RULES = {
 	event: [rule("phases", `must be a non-empty list drawn from ${EVENT_PHASES.join(" | ")}`, (c) => isNonEmptyListOf(c.phases, EVENT_PHASES)), rule("maxReentrancyDepth", "must be 0 or 1", (c) => c.maxReentrancyDepth === 0 || c.maxReentrancyDepth === 1)]
 };
 new Set(Object.keys(SHAPE_RULES));
+// packages/core/src/immutable-map.ts
+/** immutableMap — a read-only live view over fixed bootstrap-core entries.
+*  The backing map is module-private to the caller; the exported view exposes
+*  lookup/iteration only, so catalog law cannot be rewritten by mutation. */
+function immutableMap(entries) {
+	const backing = new Map(entries);
+	let view;
+	view = Object.freeze({
+		size: backing.size,
+		get: (key) => backing.get(key),
+		has: (key) => backing.has(key),
+		entries: () => backing.entries(),
+		keys: () => backing.keys(),
+		values: () => backing.values(),
+		forEach: (callbackfn, thisArg) => {
+			backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
+		},
+		[Symbol.iterator]: () => backing.entries()
+	});
+	return view;
+}
+// packages/core/src/decision-roles.ts
+const DECISION_ROLE_SEMVER = "1.0.0";
+const DECISION_ROLE_TIMEOUT_MS = 3e4;
+function contractFor(slotId) {
+	return Object.freeze({
+		shape: "query",
+		id: slotId,
+		semver: DECISION_ROLE_SEMVER,
+		supportedModes: Object.freeze(["single"]),
+		merge: "tagged-union",
+		timeoutMs: DECISION_ROLE_TIMEOUT_MS,
+		onError: "fail-open-with-provenance"
+	});
+}
+function defineDecisionRole(row) {
+	return Object.freeze({
+		...row,
+		contract: contractFor(row.slotId)
+	});
+}
+/** The spec-table facts, in spec-table order, with prose cells normalized into closed tokens. */
+const DECISION_ROLES = Object.freeze([
+	defineDecisionRole({
+		role: "arbiter",
+		slotId: "decide.arbiter",
+		job: "attention allocation: what the agent sees in hooks",
+		contextBudget: "hundreds",
+		invocation: "async-precomputed",
+		cardinality: "single",
+		fallback: "static-priority-table"
+	}),
+	defineDecisionRole({
+		role: "advisor",
+		slotId: "decide.advisor",
+		job: "expert audit on request",
+		contextBudget: "tens-of-thousands",
+		invocation: "manual",
+		cardinality: "single",
+		fallback: "unavailable"
+	}),
+	defineDecisionRole({
+		role: "scorer",
+		slotId: "decide.scorer",
+		job: "arena evaluation per rubric",
+		contextBudget: "medium",
+		invocation: "arena-run",
+		cardinality: "single",
+		fallback: "deterministic-scoring"
+	}),
+	defineDecisionRole({
+		role: "router",
+		slotId: "decide.router",
+		job: "model/agent/skill/plugin selection",
+		contextBudget: "small",
+		invocation: "selection-event",
+		cardinality: "single",
+		fallback: "mechanical-router-default"
+	})
+]);
+const DECISION_ROLE_SLOT_CONTRACTS = Object.freeze(DECISION_ROLES.map((row) => row.contract));
+immutableMap(DECISION_ROLES.map((row) => [row.slotId, row]));
+[...Object.freeze([
+	"info",
+	"warn",
+	"urgent"
+])];
 const CORE_HOOK_EVENT_SEMVER = "1.0.0";
 const STRING = { kind: "string" };
 const INTEGER = { kind: "integer" };
@@ -10848,28 +10935,15 @@ const CORE_HOOK_EVENTS = Object.freeze([
 	}
 ].map(defineCatalogRow));
 Object.freeze(CORE_HOOK_EVENTS.map((entry) => entry.id));
-function immutableMap(entries) {
-	const backing = new Map(entries);
-	let view;
-	view = Object.freeze({
-		size: backing.size,
-		get: (key) => backing.get(key),
-		has: (key) => backing.has(key),
-		entries: () => backing.entries(),
-		keys: () => backing.keys(),
-		values: () => backing.values(),
-		forEach: (callbackfn, thisArg) => {
-			backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
-		},
-		[Symbol.iterator]: () => backing.entries()
-	});
-	return view;
-}
-immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, entry.contract]));
+/** Contracts for setup-time resolution and dispatcher construction. The
+*  registry is a read-only view at runtime as well as at the type level:
+*  catalog law cannot be rewritten by mutating the exported map. */
+const CORE_HOOK_EVENT_CONTRACTS = immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, entry.contract]));
 immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
 	attention: entry.attention,
 	validatePayload: entry.validatePayload
 })]));
+new Map([...CORE_HOOK_EVENT_CONTRACTS.entries(), ...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract])]);
 new TextDecoder("utf-8", { ignoreBOM: true });
 new TextDecoder("utf-8", {
 	fatal: true,

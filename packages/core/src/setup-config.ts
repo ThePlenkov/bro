@@ -1,24 +1,34 @@
 /**
  * setup-config — BRO-64's TypeScript-native setup configuration shape.
  *
- * This module owns the v1 vocabulary (`slots`, `aliases`, and operator-required `skills`), the typed
- * identity/composition helpers, per-key replacement semantics, and shape
+ * This module owns the v1 vocabulary (`slots`, `aliases`, and operator-required `skills`),
+ * child-spec extensions such as BRO-68 `decide`, the typed identity/composition
+ * helpers, per-key replacement semantics, and shape
  * validation of evaluated config. It is deliberately independent of the
  * legacy deep-merge `bro.config.json` machinery in config.ts: the facade
  * lock consumes this shape, while the legacy loader keeps serving the
  * pre-facade CLI surface until its migration lands.
  */
 import type { BroConfig } from './config.ts';
+import type { StaticPriorityRow } from './priority-table.ts';
 import type { SlotResolutionConfig } from './resolution.ts';
 import { SetupResolutionError } from './setup-error.ts';
+import { comparePathBytes } from './tree-manifest.ts';
 
-/** BRO-64 v1 config vocabulary. `active` remains declarative data here;
- *  BRO-63's resolver owns semantic checks against contracts and plugins. */
+/** BRO-64 config vocabulary plus owned child-spec sections. `active` remains
+ *  declarative data here; BRO-63's resolver owns semantic checks against
+ *  contracts and plugins, and BRO-68 owns priority-row semantics. */
 export interface BroSetupConfig {
   slots?: Record<string, SlotResolutionConfig>;
   aliases?: Record<string, string>;
   /** BRO-69 operator law; plugins can never mark themselves required. */
   skills?: { required?: string[] };
+  /** BRO-68 decision-model legislation. `priorityTable` is replaced as one
+   *  whole table by the highest-precedence layer that legislates `decide`;
+   *  rows are canonicalized and conflict-checked during lock resolution. */
+  decide?: {
+    priorityTable?: StaticPriorityRow[];
+  };
 }
 
 /** A preset is ordinary data or a zero-argument factory. Factories let a
@@ -32,7 +42,7 @@ export type SetupConfigPreset = BroSetupConfig | (() => BroSetupConfig);
  *  the first shape passes setup-config validation. */
 export function defineConfig(config: BroSetupConfig): BroSetupConfig;
 export function defineConfig<T extends Partial<BroConfig> & Record<string, unknown>>(
-  config: T & { slots?: never; aliases?: never }
+  config: T & { slots?: never; aliases?: never; skills?: never; decide?: never }
 ): T;
 export function defineConfig(config: unknown): unknown {
   return config;
@@ -43,24 +53,34 @@ function materialize(preset: SetupConfigPreset): BroSetupConfig {
   return validateSetupConfigShape(config, 'composeConfig preset');
 }
 
+function mergedObjectSection<T extends object>(base: T | undefined, replacement: T | undefined) {
+  if (base === undefined) return replacement;
+  if (replacement === undefined) return base;
+  return { ...base, ...replacement };
+}
+
+function replacedSection<T>(base: T | undefined, replacement: T | undefined): T | undefined {
+  return replacement ?? base;
+}
+
 function overlayConfig(base: BroSetupConfig, replacement: BroSetupConfig): BroSetupConfig {
-  const out: BroSetupConfig = {};
-  if (base.slots !== undefined || replacement.slots !== undefined) {
-    out.slots = { ...base.slots, ...replacement.slots };
-  }
-  if (base.aliases !== undefined || replacement.aliases !== undefined) {
-    out.aliases = { ...base.aliases, ...replacement.aliases };
-  }
-  if (base.skills !== undefined || replacement.skills !== undefined) {
-    out.skills = { ...base.skills, ...replacement.skills };
-  }
-  return out;
+  const slots = mergedObjectSection(base.slots, replacement.slots);
+  const aliases = mergedObjectSection(base.aliases, replacement.aliases);
+  const skills = mergedObjectSection(base.skills, replacement.skills);
+  const decide = replacedSection(base.decide, replacement.decide);
+  return {
+    ...(slots === undefined ? {} : { slots }),
+    ...(aliases === undefined ? {} : { aliases }),
+    ...(skills === undefined ? {} : { skills }),
+    ...(decide === undefined ? {} : { decide }),
+  };
 }
 
 /** Compose configs inside one file. Later arguments replace earlier ones
- *  per `slots[<id>]` key and per alias name — never per nested field and
- *  never by concatenating arrays. Preset functions are evaluated exactly
- *  once, when materialized here. */
+ *  per `slots[<id>]` key and per alias name; BRO-68's priority table is one
+ *  whole-table replacement unit. There is never nested field merging or
+ *  array concatenation. Preset functions are evaluated exactly once, when
+ *  materialized here. */
 export function composeConfig(...configs: SetupConfigPreset[]): BroSetupConfig {
   let composed: BroSetupConfig = {};
   for (const preset of configs) {
@@ -93,7 +113,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function ownKeys(value: Record<string, unknown>): string[] {
-  return Object.keys(value).sort((left, right) => left.localeCompare(right));
+  return Object.keys(value).sort(comparePathBytes);
 }
 
 interface KnownKeysInput {
@@ -307,6 +327,19 @@ function validateSkills(input: { value: unknown; path: string }): void {
   }
 }
 
+function validateDecide(input: { value: unknown; path: string }): void {
+  if (!isObject(input.value)) invalidShape({ path: input.path, issue: 'decide must be an object' });
+  requireKnownKeys({
+    value: input.value,
+    allowed: ['priorityTable'],
+    path: input.path,
+    where: 'decide',
+  });
+  if (input.value.priorityTable !== undefined && !Array.isArray(input.value.priorityTable)) {
+    invalidShape({ path: input.path, issue: 'decide.priorityTable must be an array' });
+  }
+}
+
 /** Validate that an evaluated default export is exactly BRO-64 v1 data.
  *  Resolution still owns semantic checks (unknown slots, supported modes,
  *  resolvable active refs, and exclusivity); this boundary rejects malformed
@@ -315,13 +348,14 @@ export function validateSetupConfigShape(value: unknown, path: string): BroSetup
   if (!isObject(value)) invalidShape({ path, issue: 'default export must be an object' });
   requireKnownKeys({
     value,
-    allowed: ['slots', 'aliases', 'skills'],
+    allowed: ['slots', 'aliases', 'skills', 'decide'],
     path,
     where: 'top-level config',
   });
   if (value.slots !== undefined) validateSlots({ value: value.slots, path });
   if (value.aliases !== undefined) validateAliases({ value: value.aliases, path });
   if (value.skills !== undefined) validateSkills({ value: value.skills, path });
+  if (value.decide !== undefined) validateDecide({ value: value.decide, path });
   validateJsonValue({ value, path, seen: new Set() });
   return value as BroSetupConfig;
 }

@@ -9,6 +9,7 @@
  * byte-identical lock modulo generatedAt.
  */
 import { join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   type BroLock,
   canonicalLockJson,
@@ -17,9 +18,15 @@ import {
   writeBroLockAtomic,
 } from './bro-lock.ts';
 import { gitTry } from './git.ts';
+import { DECISION_ROLE_SLOT_CONTRACTS } from './decision-roles.ts';
 import { CORE_HOOK_EVENT_CONTRACTS, CORE_HOOK_EVENT_IDS } from './hook-catalog.ts';
 import { ioReadText } from './io.ts';
 import { broStateDir } from './modes.ts';
+import {
+  createStaticPriorityProjection,
+  parseStaticPriorityProjection,
+  STATIC_PRIORITY_PROJECTION_KEY,
+} from './priority-table.ts';
 import { type SetupDiagnostic, SetupResolutionError } from './setup-error.ts';
 import { SKILL_INDEX_PROJECTION_KEY } from './skills-lifecycle.ts';
 import { resolveSkillLifecycle } from './skills-resolution.ts';
@@ -232,62 +239,33 @@ function validateContracts(contracts: SlotContract[]): SlotContract[] {
   return sorted;
 }
 
-function sameStringList(left: readonly string[] | undefined, right: readonly string[]): boolean {
-  return (
-    left !== undefined &&
-    left.length === right.length &&
-    left.every((item, i) => item === right.at(i))
-  );
-}
-
-const CORE_EVENT_SCALAR_RULES: readonly ((
-  contract: EventSlotContract,
-  core: EventSlotContract
-) => boolean)[] = [
-  (contract, core) => contract.id === core.id,
-  (contract, core) => contract.semver === core.semver,
-  (contract, core) => contract.maxReentrancyDepth === core.maxReentrancyDepth,
-  (contract, core) => contract.timeoutMs === core.timeoutMs,
-];
-
-function sameCoreEventScalars(contract: EventSlotContract, core: EventSlotContract): boolean {
-  return CORE_EVENT_SCALAR_RULES.every(rule => rule(contract, core));
-}
-
-function sameCoreEventKeys(contract: EventSlotContract, core: EventSlotContract): boolean {
-  const contractKeys = Object.keys(contract).sort(comparePathBytes);
-  const coreKeys = Object.keys(core).sort(comparePathBytes);
-  return sameStringList(contractKeys, coreKeys);
-}
-
-function sameCoreEventContract(contract: SlotContract, core: EventSlotContract): boolean {
-  if (contract.shape !== 'event') return false;
-  return (
-    sameCoreEventKeys(contract, core) &&
-    sameCoreEventScalars(contract, core) &&
-    contract.shimMajors === undefined &&
-    sameStringList(contract.supportedModes, core.supportedModes) &&
-    sameStringList(contract.phases, core.phases)
-  );
+function samePlainData(left: unknown, right: unknown): boolean {
+  return isDeepStrictEqual(left, right);
 }
 
 /** The core catalog is part of bootstrap-core resolution input whether or
  *  not the host repeated it. An exact duplicate is the legitimate core
  *  facade declaration and dedupes; any different declaration of a core id is
  *  an attempted redefinition of catalog law and fails as a duplicate slot. */
-function withCoreEventContracts(contracts: SlotContract[]): SlotContract[] {
-  const merged: SlotContract[] = [...CORE_HOOK_EVENT_CONTRACTS.values()];
+const CORE_SLOT_CONTRACTS: ReadonlyMap<string, SlotContract> = new Map([
+  ...CORE_HOOK_EVENT_CONTRACTS.entries(),
+  ...DECISION_ROLE_SLOT_CONTRACTS.map(
+    contract => [contract.id, contract] as [string, SlotContract]
+  ),
+]);
+
+function withCoreSlotContracts(contracts: SlotContract[]): SlotContract[] {
+  const coreContracts = CORE_SLOT_CONTRACTS;
+  const merged: SlotContract[] = [...coreContracts.values()];
   for (const contract of contracts) {
-    const core = CORE_HOOK_EVENT_CONTRACTS.get(contract.id);
+    const core = coreContracts.get(contract.id);
     if (core === undefined) {
       merged.push(contract);
-    } else if (!sameCoreEventContract(contract, core)) {
+    } else if (!samePlainData(contract, core)) {
       fatal(
-        diagnostic(
-          'contract.duplicate_slot',
-          `core catalog event ${contract.id} cannot be redeclared`,
-          { slot: contract.id }
-        )
+        diagnostic('contract.duplicate_slot', `core slot ${contract.id} cannot be redeclared`, {
+          slot: contract.id,
+        })
       );
     }
   }
@@ -777,7 +755,8 @@ function buildSlotWork(
   aliases: AliasMap
 ): SlotWork[] {
   const configured = byBytes(Object.entries(slots), ([id]) => id).map(([rawId, config]) => {
-    const id = rawId.startsWith('@') ? rawId : expandRef(rawId, aliases);
+    const id =
+      rawId.startsWith('@') || CORE_SLOT_CONTRACTS.has(rawId) ? rawId : expandRef(rawId, aliases);
     const contract = contracts.get(id);
     if (contract === undefined) {
       fatal(
@@ -1248,6 +1227,7 @@ function populateResolvedLock(parts: ResolvedLockParts): BroLock {
   lock.projections = {
     ...inheritedProjections,
     [SKILL_INDEX_PROJECTION_KEY]: skills.projection,
+    [STATIC_PRIORITY_PROJECTION_KEY]: staticPriorityProjectionOutput(inheritedProjections),
   };
   return lock;
 }
@@ -1260,7 +1240,7 @@ export function resolveBroLock(
   } = {}
 ): SetupResolutionResult {
   const contracts = validateContracts(
-    withCoreEventContracts(validateContracts(input.contracts ?? []))
+    withCoreSlotContracts(validateContracts(input.contracts ?? []))
   );
   const plugins = input.plugins ?? [];
   const contractMap = new Map(contracts.map(c => [c.id, c]));
@@ -1286,6 +1266,15 @@ export function resolveBroLock(
     diagnostics: warnings,
     summary: resolutionSummary(verified, works, resolvedSlots),
   };
+}
+
+function staticPriorityProjectionOutput(projections: Record<string, unknown>): unknown {
+  const priorityProjection = Object.getOwnPropertyDescriptor(
+    projections,
+    STATIC_PRIORITY_PROJECTION_KEY
+  )?.value;
+  if (priorityProjection === undefined) return createStaticPriorityProjection([]);
+  return parseStaticPriorityProjection(priorityProjection);
 }
 
 /** Resolve the lock path BRO-63 owns: `<repo>/.bro/bro.lock` in a

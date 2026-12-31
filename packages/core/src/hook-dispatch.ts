@@ -14,6 +14,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BroLock, LockedHookOrdering } from './bro-lock.ts';
+import {
+  parseStaticPriorityProjection,
+  resolveStaticPriority,
+  STATIC_PRIORITY_PROJECTION_KEY,
+  type StaticPriorityRow,
+} from './priority-table.ts';
+import { wellFormedString } from './well-formed.ts';
 import { CORE_HOOK_EVENT_CATALOG, CORE_HOOK_EVENT_CONTRACTS } from './hook-catalog.ts';
 import {
   admitJsonPayload,
@@ -35,6 +42,9 @@ import type { EventSlotContract } from './slot-contract.ts';
 export type AttentionClass = 'blocking' | 'advisory';
 
 export interface ClassifiedAttentionCandidate extends AttentionCandidate {
+  /** bootstrap-core attribution of the handler that emitted the candidate;
+   *  plugins cannot self-declare this priority-table key. */
+  pluginId: string;
   /** catalog law — never emitter-controlled severity. */
   classification: AttentionClass;
   blocking: boolean;
@@ -158,7 +168,12 @@ export interface HookDispatchResult {
   finalPayloadHash?: string;
   veto?: HookVeto;
   failure?: HookFailure;
+  /** candidates in emission order — decision inputs, not the final agent view. */
   attention: ClassifiedAttentionCandidate[];
+  /** BRO-68's final static-table view: blocking first, then surviving advisory rows. */
+  shown: ClassifiedAttentionCandidate[];
+  /** advisory overflow suppressed by the locked static table. */
+  suppressed: ClassifiedAttentionCandidate[];
   emitted: QueuedHookEmission[];
   /** Independent depth-1 occurrence results drained after this event. They
    *  are exposed so their attention and outcomes remain consumable; they
@@ -318,7 +333,7 @@ function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): b
 }
 
 function nonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0;
+  return typeof value === 'string' && value.length > 0 && wellFormedString(value);
 }
 
 function attentionSeverity(value: unknown): boolean {
@@ -445,18 +460,20 @@ function resultAttention(result: unknown): AttentionCandidate[] {
 
 export function classifyAttentionCandidate(
   attentionClass: AttentionClass,
-  candidate: AttentionCandidate
+  candidate: AttentionCandidate,
+  pluginId: string
 ): ClassifiedAttentionCandidate {
   return Object.freeze({
     ...candidate,
+    pluginId,
     classification: attentionClass,
     blocking: attentionClass === 'blocking',
   });
 }
 
-function collectAttention(state: DispatchState, result: unknown): void {
+function collectAttention(state: DispatchState, result: unknown, pluginId: string): void {
   for (const candidate of resultAttention(result)) {
-    state.attention.push(classifyAttentionCandidate(state.attentionClass, candidate));
+    state.attention.push(classifyAttentionCandidate(state.attentionClass, candidate, pluginId));
   }
 }
 
@@ -827,7 +844,7 @@ async function runValidatePhase(state: DispatchState): Promise<Terminal | null> 
         message: invocation.message ?? 'validate handler failed',
       };
     }
-    collectAttention(state, invocation.result);
+    collectAttention(state, invocation.result, pluginId);
     const terminal = validateTerminal(invocation.result, pluginId);
     row.outcome = terminal === null ? 'allowed' : 'vetoed';
     if (terminal !== null) row.code = terminal.code;
@@ -856,7 +873,7 @@ async function runTransformPhase(state: DispatchState): Promise<Terminal | null>
       appendSkippedAfterTransform(state, index, 'transform handler failed closed');
       return transformFailure(pluginId, invocation.message ?? 'transform handler failed');
     }
-    collectAttention(state, invocation.result);
+    collectAttention(state, invocation.result, pluginId);
     if (!plainResultObject(invocation.result)) {
       row.outcome = 'unchanged';
       state.rows.push(row);
@@ -889,7 +906,7 @@ async function runObservePhase(state: DispatchState): Promise<void> {
         state.rows.push(row);
         continue;
       }
-      collectAttention(state, invocation.result);
+      collectAttention(state, invocation.result, pluginId);
       row.outcome = 'observed';
       state.rows.push(row);
     }
@@ -972,7 +989,8 @@ function dispatchState(input: DispatchStateInput): DispatchState {
 function baseDispatchResult(
   state: DispatchState,
   status: HookEventStatus,
-  journal: HookEventOccurrence
+  journal: HookEventOccurrence,
+  priority: { shown: ClassifiedAttentionCandidate[]; suppressed: ClassifiedAttentionCandidate[] }
 ): HookDispatchResult {
   return {
     eventId: state.eventId,
@@ -981,6 +999,8 @@ function baseDispatchResult(
     depth: state.depth,
     originalPayloadHash: state.originalPayloadHash,
     attention: state.attention,
+    shown: priority.shown,
+    suppressed: priority.suppressed,
     emitted: state.emitted,
     emissionRejections: state.emissionRejections,
     journal,
@@ -1023,9 +1043,13 @@ function applyTerminalOutcome(result: HookDispatchResult, terminal: Terminal | n
  */
 export class HookDispatcher {
   private readonly options: HookDispatcherOptions;
+  private readonly priorityRows: readonly StaticPriorityRow[];
 
   constructor(options: HookDispatcherOptions) {
     this.options = options;
+    const projection = recordValue(options.lock.projections, STATIC_PRIORITY_PROJECTION_KEY);
+    this.priorityRows =
+      projection === undefined ? [] : parseStaticPriorityProjection(projection).rows;
   }
 
   async dispatch(request: HookDispatchRequest): Promise<HookDispatchResult> {
@@ -1105,7 +1129,12 @@ export class HookDispatcher {
     const status: HookEventStatus = terminal?.status ?? 'completed';
     const journal = makeOccurrence(state, status);
     this.options.journal?.recordEvent(journal);
-    const result = baseDispatchResult(state, status, journal);
+    const priority = resolveStaticPriority({
+      table: this.priorityRows,
+      eventType: state.slotId,
+      candidates: state.attention,
+    });
+    const result = baseDispatchResult(state, status, journal, priority);
     applyCompletedPayload(result, state, journal);
     applyTerminalOutcome(result, terminal);
     return result;
