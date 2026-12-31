@@ -38,6 +38,7 @@
         "daemon",
         "resume",
         "serve",
+        "server",
         "provider",
         "mcp",
         "pulse",
@@ -1022,6 +1023,32 @@
       "skill": "serve",
       "configKey": "serve",
       "plan": false,
+      "external": false
+    },
+    "server": {
+      "name": "server",
+      "group": "fleet",
+      "summary": "Optional BRO-73 API server — mounts the bro.lock endpoint projection",
+      "spellings": [
+        "server",
+        "fleet server"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "plan": false,
+      "contract": {
+        "flags": {
+          "--host <host>": "bind host (default 127.0.0.1; explicit LAN bind only)",
+          "--port <n>": "TCP port 0-65535 (default 0 — ephemeral)",
+          "--lock <path>": "bro.lock path (default: current repo/machine lock)",
+          "--token-env <name>": "bearer-token environment variable (default BRO_SERVER_TOKEN)"
+        },
+        "exits": {
+          "0": "server stopped cleanly after SIGINT/SIGTERM",
+          "1": "invalid lockfile, inconsistent projection, or bind/runtime failure",
+          "2": "usage — bad flags/port/host or missing token environment variable"
+        }
+      },
       "external": false
     },
     "provider": {

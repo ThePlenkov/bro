@@ -19,6 +19,7 @@
     "daemon",
     "resume",
     "serve",
+    "server",
     "provider",
     "mcp",
     "pulse",

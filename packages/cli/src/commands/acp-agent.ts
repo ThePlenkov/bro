@@ -185,6 +185,7 @@ export const SLASH_BLOCKLIST: ReadonlySet<string> = new Set([
   'loop',
   'mcp',
   'serve',
+  'server',
   'wait',
   'watch',
   'watchdog',
@@ -197,27 +198,33 @@ export const SLASH_BLOCKLIST: ReadonlySet<string> = new Set([
  *  are poll loops, `drive --every` re-arms supervision cadences,
  *  `fleet --live`/`--every` is a TTY repaint. Checked at invocation —
  *  the name stays advertised for its bounded subs. */
-const SLASH_SUB_BLOCKLIST: Readonly<Record<string, ReadonlySet<string>>> = {
-  convoy: new Set(['wait']),
-  mesh: new Set(['wait']),
-};
-const SLASH_FLAG_BLOCKLIST: Readonly<Record<string, ReadonlySet<string>>> = {
-  drive: new Set(['--every']),
-  fleet: new Set(['--every', '--live']),
-};
+const SLASH_SUB_BLOCKLIST: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['convoy', new Set(['wait'])],
+  ['mesh', new Set(['wait'])],
+]);
+const SLASH_FLAG_BLOCKLIST: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['drive', new Set(['--every'])],
+  ['fleet', new Set(['--every', '--live'])],
+]);
 
 /** Why this argv can never be a session turn — a `/name sub` or
  *  `/name --flag` that is an unbounded waiter/loop. Returns the
  *  blocked shape for the in-band refusal, undefined when runnable. */
+function flagName(arg: string): string {
+  const equals = arg.indexOf('=');
+  return equals === -1 ? arg : arg.slice(0, equals);
+}
+
 export function slashTurnBlocked(name: string, args: string[]): string | undefined {
-  if (args[0] !== undefined && SLASH_SUB_BLOCKLIST[name]?.has(args[0]) === true) {
-    return `${name} ${args[0]}`;
+  const first = args.at(0);
+  if (first !== undefined && SLASH_SUB_BLOCKLIST.get(name)?.has(first) === true) {
+    return `${name} ${first}`;
   }
-  const flags = SLASH_FLAG_BLOCKLIST[name];
+  const flags = SLASH_FLAG_BLOCKLIST.get(name);
   if (flags === undefined) {
     return undefined;
   }
-  const hit = args.find(a => flags.has(a) || flags.has(a.split('=')[0] ?? ''));
+  const hit = args.find(a => flags.has(a) || flags.has(flagName(a)));
   return hit === undefined ? undefined : `${name} ${hit}`;
 }
 
@@ -236,12 +243,27 @@ export function advertisedCommands(dump: ContractDump): AvailableCommand[] {
 /** `/name args…` at the very start of the flattened prompt — strict:
  *  leading context or whitespace means free-form text, not a command.
  *  The args stay RAW — tokenizing is the runner's job (an unclosed
- *  quote is the command's own error to report). */
-const SLASH_RE = /^\/([A-Za-z][\w-]*)(?:\s([\s\S]*))?$/;
+ *  quote is the command's own error to report). The grammar is scanned
+ *  directly: `[A-Za-z][\w-]*`, then one whitespace separator before
+ *  the raw remainder. */
+const NAME_START_CHARS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
+const NAME_CHARS = new Set(
+  'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-'
+);
+
+function isWhitespace(char: string): boolean {
+  return char.trim() === '';
+}
 
 export function matchSlash(text: string): { name: string; args: string } | undefined {
-  const m = SLASH_RE.exec(text);
-  return m === null ? undefined : { name: m[1] ?? '', args: m[2] ?? '' };
+  if (!text.startsWith('/') || !NAME_START_CHARS.has(text.charAt(1))) return undefined;
+  let end = 2;
+  while (end < text.length && NAME_CHARS.has(text.charAt(end))) end++;
+  if (end < text.length && !isWhitespace(text.charAt(end))) return undefined;
+  return {
+    name: text.slice(1, end),
+    args: end < text.length ? text.slice(end + 1) : '',
+  };
 }
 
 // ── the slash runner ────────────────────────────────────────────────────────
@@ -275,7 +297,7 @@ export async function runSlash(
   signal: AbortSignal,
   chunk: (text: string) => void
 ): Promise<void> {
-  const bin = argv[0];
+  const bin = argv.at(0);
   if (bin === undefined) {
     chunk('bro acp: empty slash argv — nothing to exec');
     return;
@@ -535,8 +557,8 @@ export async function runAcpAgent(sel: AcpAgentSel, deps: AcpAgentDeps = {}): Pr
     return acpProxy(deps.streams.upstream, deps.streams.downstream, opts);
   }
   const config = loadConfig(deps.dir ?? process.cwd());
-  const providers = config.providers ?? {};
-  const pick = resolveAcpAgentProvider(providers, config.fleet?.routing, sel);
+  const providers = config.providers;
+  const pick = resolveAcpAgentProvider(providers, config.fleet.routing, sel);
   log(`bro acp: agent mode — downstream is ${pick.name} (${pick.via})`);
   // the downstream argv is the entry's own command — the same spawn
   // shape acpOpen uses for acp entries (shell words + --profile)

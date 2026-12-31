@@ -627,6 +627,24 @@ export type {
   SkillDescriptor,
   SkillIndexProjection,
 } from './skills-lifecycle.ts';
+export {
+  createServerEndpointsProjection,
+  parseServerEndpointsProjection,
+  SERVER_ENDPOINT_ROUTE_PREFIX,
+  SERVER_ENDPOINTS_PROJECTION_KEY,
+  SERVER_ENDPOINTS_SCHEMA,
+  serverEndpointPath,
+  serverEndpointsFromLock,
+  ServerEndpointsProjectionError,
+  verifyServerEndpointsProjection,
+} from './server-endpoints.ts';
+export type {
+  ProjectedServerEndpoint,
+  ServerEndpointIssue,
+  ServerEndpointMethod,
+  ServerEndpointShape,
+  ServerEndpointsProjection,
+} from './server-endpoints.ts';
 export { isSlotId, validateSlotContract } from './slot-contract.ts';
 export type {
   BaseSlotContract,

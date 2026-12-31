@@ -173,6 +173,7 @@ describe('bro acp — the advertised slash set', () => {
       'herdr',
       'mcp',
       'serve',
+      'server',
       'daemon',
       'wait',
       'watch',
@@ -426,6 +427,10 @@ describe('bro acp — matchSlash', () => {
     assert.equal(matchSlash('  /act'), undefined);
     assert.equal(matchSlash('/'), undefined);
     assert.equal(matchSlash(''), undefined);
+    assert.equal(matchSlash('/1act status'), undefined);
+    assert.equal(matchSlash('/act?status'), undefined);
+    assert.deepEqual(matchSlash('/act '), { name: 'act', args: '' });
+    assert.deepEqual(matchSlash('/act\nstatus'), { name: 'act', args: 'status' });
   });
 });
 

@@ -26,6 +26,7 @@ installLogTimestamps();
 
 const CONFIG_FREE_STARTUP_COMMANDS: ReadonlySet<string | undefined> = new Set([
   'hooks',
+  'server',
   'skills',
   'trust',
 ]);
@@ -34,6 +35,7 @@ function configFreeStartup(argv: string[]): boolean {
   const cmd = argv.at(0);
   return (
     CONFIG_FREE_STARTUP_COMMANDS.has(cmd) ||
+    (cmd === 'fleet' && argv.at(1) === 'server') ||
     (cmd === 'self' && argv.at(1) === 'skills') ||
     (cmd === 'setup' && argv.includes('--facade-lock'))
   );
@@ -111,9 +113,10 @@ const cli = defineCommand({
     // loading here would bind them to the host cwd before the payload exists.
     // Trust maintenance is likewise bootstrap-core: it must recover from a
     // hostile config, so startup must not execute config to reach it.
-    // `bro skills` is a lockfile-only runtime surface; its legacy subcommands
-    // load their own config after dispatch. The facade-lock setup path is the
-    // same bootstrap boundary; legacy setup keeps its existing config behavior
+    // `bro skills` and `bro server` are lockfile-only runtime surfaces;
+    // server startup in particular must not execute unrelated config plugins
+    // before it can mount `bro.lock`. The facade-lock setup path is the same
+    // bootstrap boundary; legacy setup keeps its existing config behavior
     // during migration.
     if (!configFreeStartup(argv)) {
       await loadExternalPlugins(
