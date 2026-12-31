@@ -421,7 +421,7 @@ function applyTracking(item: MirrorQueueItemV1, event: MirrorEventV1): void {
     item.deleted = true;
     return;
   }
-  item.tracked = true;
+  if (!item.deleted) item.tracked = true;
 }
 
 function deadLetterPendingAfterDelete(item: MirrorQueueItemV1, event: MirrorEventV1): void {

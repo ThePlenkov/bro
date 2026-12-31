@@ -40,6 +40,17 @@ function applyCreateThenDelete() {
   return { created, state: markMirrorEventApplied(state, deletedEvent('2')).state };
 }
 
+function deleteSuccessWithNewerPending() {
+  const created = selectedEvent('1', 'bd-1', 'created');
+  const deleted = deletedEvent('2');
+  const newerUpdate = selectedEvent('3', 'bd-1', 'newer-update');
+  let state = enqueueMirrorEvent(emptyState(), created).state;
+  state = markMirrorEventApplied(state, created).state;
+  state = enqueueMirrorEvent(state, deleted).state;
+  state = enqueueMirrorEvent(state, newerUpdate).state;
+  return { deleted, newerUpdate, appliedDelete: markMirrorEventApplied(state, deleted) };
+}
+
 test('unsigned decimal ordering is numeric at arbitrary precision, not Number precision', () => {
   assert.equal(compareUnsignedDecimal('0002', '2'), 0);
   assert.ok(compareUnsignedDecimal('2', '10') < 0);
@@ -291,14 +302,7 @@ test('backend delete memory turns a reappearing non-delete id into an explicit d
 });
 
 test('delete success turns a newer non-delete pending payload into an explicit reuse dead letter', () => {
-  const created = selectedEvent('1', 'bd-1', 'created');
-  const deleted = deletedEvent('2');
-  const newerUpdate = selectedEvent('3', 'bd-1', 'newer-update');
-  let state = enqueueMirrorEvent(emptyState(), created).state;
-  state = markMirrorEventApplied(state, created).state;
-  state = enqueueMirrorEvent(state, deleted).state;
-  state = enqueueMirrorEvent(state, newerUpdate).state;
-  const appliedDelete = markMirrorEventApplied(state, deleted);
+  const appliedDelete = deleteSuccessWithNewerPending().appliedDelete;
   assert.equal(appliedDelete.state.items[0]?.deleted, true);
   assert.equal(appliedDelete.state.items[0]?.pending, undefined);
   assert.equal(appliedDelete.state.items[0]?.deadLetters[0]?.code, 'mirror.deleted_id_reuse');
@@ -310,6 +314,14 @@ test('a stale create success cannot untombstone an item whose newer delete alrea
   const staleSuccess = markMirrorEventApplied(setup.state, setup.created);
   assert.equal(staleSuccess.state.items[0]?.deleted, true);
   assert.equal(staleSuccess.state.items[0]?.tracked, false);
+});
+
+test('a late non-delete success after delete keeps the tombstone instead of violating state', () => {
+  const setup = deleteSuccessWithNewerPending();
+  const lateSuccess = markMirrorEventApplied(setup.appliedDelete.state, setup.newerUpdate);
+  assert.equal(lateSuccess.state.items[0]?.tracked, false);
+  assert.equal(lateSuccess.state.items[0]?.deleted, true);
+  assert.equal(lateSuccess.state.items[0]?.deadLetters.length, 1);
 });
 
 test('redelivery of a deleted-id reuse observation does not duplicate its dead letter', () => {
