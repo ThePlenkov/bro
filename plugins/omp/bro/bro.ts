@@ -10694,74 +10694,39 @@ const TASK_QUERY_SLOT_CONTRACT = Object.freeze({
 });
 /** The complete task-facade slot declaration, in spec-table order. */
 const TASK_SLOT_CONTRACTS = Object.freeze([TASK_COMMAND_SLOT_CONTRACT, TASK_QUERY_SLOT_CONTRACT]);
-new TextDecoder("utf-8", { ignoreBOM: true });
-new TextDecoder("utf-8", {
-	fatal: true,
-	ignoreBOM: true
+const PROJECT_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "project.query",
+	semver: "1.0.0",
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: 5e3,
+	onError: "fail-open-with-provenance"
 });
-// packages/core/src/mirror-event.ts
-const MIRROR_CONTRACT_SEMVER = "1.0.0";
-const MIRROR_CONTROL_TIMEOUT_MS = 9e5;
-const MIRROR_SINK_SLOT_CONTRACT = Object.freeze({
+/** The complete project-facade slot declaration, in spec-table order. */
+const PROJECT_SLOT_CONTRACTS = Object.freeze([PROJECT_QUERY_SLOT_CONTRACT]);
+// packages/core/src/coordinate-facade.ts
+const COORDINATE_FACADE_SEMVER = "1.0.0";
+const COORDINATE_COMMAND_TIMEOUT_MS = 1e4;
+const COORDINATE_EVENTS_TIMEOUT_MS = 2e3;
+const COORDINATE_COMMAND_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "coordinate.command",
+	semver: COORDINATE_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: COORDINATE_COMMAND_TIMEOUT_MS
+});
+const COORDINATE_EVENTS_SLOT_CONTRACT = Object.freeze({
 	shape: "event",
-	id: "mirror.sink",
-	semver: MIRROR_CONTRACT_SEMVER,
+	id: "coordinate.events",
+	semver: COORDINATE_FACADE_SEMVER,
 	supportedModes: Object.freeze(["multi"]),
 	phases: Object.freeze(["observe"]),
 	maxReentrancyDepth: 0,
-	timeoutMs: 100
+	timeoutMs: COORDINATE_EVENTS_TIMEOUT_MS
 });
-const MIRROR_CONTROL_SLOT_CONTRACT = Object.freeze({
-	shape: "command",
-	id: "mirror.control",
-	semver: MIRROR_CONTRACT_SEMVER,
-	supportedModes: Object.freeze(["single"]),
-	timeoutMs: MIRROR_CONTROL_TIMEOUT_MS
-});
-Object.freeze([MIRROR_SINK_SLOT_CONTRACT, MIRROR_CONTROL_SLOT_CONTRACT]);
-const MIRROR_EVENT_OPS = Object.freeze([
-	"snapshot",
-	"create",
-	"update",
-	"close",
-	"delete",
-	"dep_add",
-	"dep_remove"
-]);
-new Set(MIRROR_EVENT_OPS);
-const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
-const isString = (value) => typeof value === "string";
-const isBoolean = (value) => typeof value === "boolean";
-function field(input) {
-	return input;
-}
-const LINEAGE_IDENTITY_FIELDS = [
-	field({
-		key: "id",
-		required: true,
-		valid: isNonEmptyString,
-		message: "must be a non-empty string"
-	}),
-	field({
-		key: "issueType",
-		required: true,
-		valid: isString,
-		message: "must be a string"
-	}),
-	field({
-		key: "structural",
-		required: true,
-		valid: isBoolean,
-		message: "must be a boolean"
-	})
-];
-[...LINEAGE_IDENTITY_FIELDS];
-[...LINEAGE_IDENTITY_FIELDS];
-new Set(MIRROR_EVENT_OPS);
-new TextDecoder("utf-8", {
-	fatal: true,
-	ignoreBOM: true
-});
+/** The complete coordinate-facade slot declaration, in spec-table order. */
+const COORDINATE_SLOT_CONTRACTS = Object.freeze([COORDINATE_COMMAND_SLOT_CONTRACT, COORDINATE_EVENTS_SLOT_CONTRACT]);
 [...Object.freeze([
 	"info",
 	"warn",
@@ -10858,7 +10823,7 @@ const GATE_POST_SCHEMA = objectSchema({
 	sessionId: STRING,
 	extensions: EXTENSIONS
 });
-function isRecord(value) {
+function isRecord$1(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function asciiLetter(value) {
@@ -10883,7 +10848,7 @@ function qualifiedId(value) {
 	return slash > 1 && slash < value.length - 1 && value.indexOf("/", slash + 1) < 0;
 }
 function extensionsObject(value) {
-	return isRecord(value) && Object.keys(value).every(qualifiedId);
+	return isRecord$1(value) && Object.keys(value).every(qualifiedId);
 }
 const LEAF_VALIDATORS = /* @__PURE__ */ new Map([
 	["string", (value) => typeof value === "string"],
@@ -10958,7 +10923,7 @@ function leafMessage(kind) {
 	return LEAF_MESSAGES.get(kind) ?? "must satisfy the payload contract";
 }
 function validateObjectBranch(frame, schema) {
-	if (!isRecord(frame.value)) {
+	if (!isRecord$1(frame.value)) {
 		pushFrameIssue(frame, "must be an object");
 		return;
 	}
@@ -11085,8 +11050,15 @@ immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
 new Map([
 	...CORE_HOOK_EVENT_CONTRACTS.entries(),
 	...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
+	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...PROJECT_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...COORDINATE_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
 ]);
+new TextDecoder("utf-8", { ignoreBOM: true });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause
@@ -11152,6 +11124,69 @@ function registerSupervisionHost(name, host) {
 		if (hosts.get(name) === host) hosts.delete(name);
 	};
 }
+// packages/core/src/mirror-event.ts
+const MIRROR_CONTRACT_SEMVER = "1.0.0";
+const MIRROR_CONTROL_TIMEOUT_MS = 9e5;
+const MIRROR_SINK_SLOT_CONTRACT = Object.freeze({
+	shape: "event",
+	id: "mirror.sink",
+	semver: MIRROR_CONTRACT_SEMVER,
+	supportedModes: Object.freeze(["multi"]),
+	phases: Object.freeze(["observe"]),
+	maxReentrancyDepth: 0,
+	timeoutMs: 100
+});
+const MIRROR_CONTROL_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "mirror.control",
+	semver: MIRROR_CONTRACT_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: MIRROR_CONTROL_TIMEOUT_MS
+});
+Object.freeze([MIRROR_SINK_SLOT_CONTRACT, MIRROR_CONTROL_SLOT_CONTRACT]);
+const MIRROR_EVENT_OPS = Object.freeze([
+	"snapshot",
+	"create",
+	"update",
+	"close",
+	"delete",
+	"dep_add",
+	"dep_remove"
+]);
+new Set(MIRROR_EVENT_OPS);
+const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
+const isString = (value) => typeof value === "string";
+const isBoolean = (value) => typeof value === "boolean";
+function field(input) {
+	return input;
+}
+const LINEAGE_IDENTITY_FIELDS = [
+	field({
+		key: "id",
+		required: true,
+		valid: isNonEmptyString,
+		message: "must be a non-empty string"
+	}),
+	field({
+		key: "issueType",
+		required: true,
+		valid: isString,
+		message: "must be a string"
+	}),
+	field({
+		key: "structural",
+		required: true,
+		valid: isBoolean,
+		message: "must be a boolean"
+	})
+];
+[...LINEAGE_IDENTITY_FIELDS];
+[...LINEAGE_IDENTITY_FIELDS];
+new Set(MIRROR_EVENT_OPS);
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 // packages/agent-plugins/omp/src/omp-supervision.ts
 const DEFAULT_POLL_MS = 5e3;
 /**
