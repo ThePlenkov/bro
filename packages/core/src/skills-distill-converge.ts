@@ -23,13 +23,32 @@ import {
   UTF8,
 } from './skills-distill-shared.ts';
 import { type DistillArtifactProvenance, validArtifactProvenance } from './skills-distill-wrap.ts';
-import { parseSkillCatalogBytes, type SkillDescriptor } from './skills-lifecycle.ts';
+import {
+  compareSkillVersions,
+  parseSkillCatalogBytes,
+  type SkillDescriptor,
+} from './skills-lifecycle.ts';
 import { validRfc3339Timestamp } from './skills-telemetry.ts';
-import { comparePathBytes, hashPluginTree } from './tree-manifest.ts';
+import { comparePathBytes, hashPluginTree, type ManifestEntry } from './tree-manifest.ts';
 
 export interface DistillComparisonArtifact {
   path: string;
   state: 'active' | 'dormant' | 'prior-distilled';
+  /** Locked artifact-tree pin for active/dormant comparisons. Curated and
+   *  grandfathered artifacts are trusted as patch baselines only when the
+   *  complete current tree matches this pin; distilled artifacts instead
+   *  need exact-hash approval. */
+  expectedTreeHash?: string;
+}
+
+/** Keep one comparison row per artifact tree. Later rows win state metadata
+ *  for the same locator; the input order otherwise remains deterministic. */
+export function dedupeDistillComparisons(
+  comparisons: readonly DistillComparisonArtifact[]
+): DistillComparisonArtifact[] {
+  const byPath = new Map<string, DistillComparisonArtifact>();
+  for (const row of comparisons) byPath.set(row.path, row);
+  return [...byPath.values()];
 }
 
 interface ArtifactRecord {
@@ -39,6 +58,7 @@ interface ArtifactRecord {
   treeHash: string;
   descriptor: SkillDescriptor;
   files: Map<string, Buffer>;
+  modes: Map<string, ManifestEntry['mode']>;
 }
 
 interface RootedArtifactPaths {
@@ -72,6 +92,7 @@ interface ArtifactReadInput {
   path: string;
   state: ArtifactRecord['state'];
   approvedHashes?: ReadonlySet<string>;
+  expectedTreeHash?: string;
 }
 
 function readArtifactRecords(input: ArtifactReadInput): ArtifactRecord[] | null {
@@ -86,10 +107,15 @@ function readArtifactRecords(input: ArtifactReadInput): ArtifactRecord[] | null 
       artifactTreeHash: hashed.treeHash,
     });
     if (parsed.skills.length === 0) return null;
+    if (input.expectedTreeHash !== undefined && hashed.treeHash !== input.expectedTreeHash) {
+      return null;
+    }
+    const pinned = input.expectedTreeHash !== undefined;
     const files = readArtifactFiles({
       root: path,
       paths: hashed.entries.map(entry => entry.path),
     });
+    const modes = new Map(hashed.entries.map(entry => [entry.path, entry.mode]));
     if (
       parsed.skills.some(skill => skill.descriptor.lifecycle.status === 'distilled') &&
       provenanceFromFiles(files) === null
@@ -100,10 +126,13 @@ function readArtifactRecords(input: ArtifactReadInput): ArtifactRecord[] | null 
       path,
       state: input.state,
       trustedBaseline:
-        skill.descriptor.lifecycle.status !== 'distilled' || approvedHashes.has(hashed.treeHash),
+        skill.descriptor.lifecycle.status === 'distilled'
+          ? approvedHashes.has(hashed.treeHash)
+          : pinned,
       treeHash: hashed.treeHash,
       descriptor: skill.descriptor,
       files,
+      modes,
     }));
   } catch {
     return null;
@@ -171,19 +200,44 @@ function collisionMatters(collision: ReturnType<typeof collisionOf>): boolean {
   );
 }
 
-function chooseTarget(next: ArtifactRecord, others: ArtifactRecord[]): ArtifactRecord | null {
-  const sorted = [...others].sort((left, right) => comparePathBytes(left.treeHash, right.treeHash));
+function byTreeHash(left: ArtifactRecord, right: ArtifactRecord): number {
+  return comparePathBytes(left.treeHash, right.treeHash);
+}
+
+function chooseCollisionTarget(
+  next: ArtifactRecord,
+  others: ArtifactRecord[]
+): ArtifactRecord | null {
+  const sorted = [...others].sort(byTreeHash);
   const exact = sorted.find(row => row.treeHash === next.treeHash);
   if (exact !== undefined) return exact;
   const sameId = sorted.filter(row => row.descriptor.id === next.descriptor.id);
   const collisions = sorted.filter(row => collisionMatters(collisionOf(next, row)));
-  return (
-    sameId.find(row => row.trustedBaseline) ??
-    sameId.at(0) ??
-    collisions.find(row => row.trustedBaseline) ??
-    collisions.at(0) ??
-    null
-  );
+  return sameId.at(0) ?? collisions.at(0) ?? null;
+}
+
+function compareArtifactVersions(left: ArtifactRecord, right: ArtifactRecord): number {
+  const version = compareSkillVersions(left.descriptor.version, right.descriptor.version);
+  if (version !== 0) return version;
+  return comparePathBytes(left.treeHash, right.treeHash);
+}
+
+function chooseApprovalBaseline(
+  next: ArtifactRecord,
+  others: ArtifactRecord[]
+): ArtifactRecord | null {
+  const trusted = others.filter(row => row.trustedBaseline).sort(byTreeHash);
+  const exact = trusted.find(row => row.treeHash === next.treeHash);
+  if (exact !== undefined) return exact;
+  const sameId = trusted.filter(row => row.descriptor.id === next.descriptor.id);
+  const prior = sameId
+    .filter(row => compareSkillVersions(row.descriptor.version, next.descriptor.version) < 0)
+    .sort(compareArtifactVersions);
+  if (prior.length > 0) return prior.at(-1) ?? null;
+  const current = sameId
+    .filter(row => compareSkillVersions(row.descriptor.version, next.descriptor.version) === 0)
+    .sort(compareArtifactVersions);
+  return current.at(-1) ?? null;
 }
 
 function outcomeOf(next: ArtifactRecord, target: ArtifactRecord | null): DistillConvergeOutcome {
@@ -193,25 +247,55 @@ function outcomeOf(next: ArtifactRecord, target: ArtifactRecord | null): Distill
   return 'merge';
 }
 
-function splitLines(bytes: Buffer | undefined): string[] {
-  if (bytes === undefined) return [];
-  const lines = UTF8.decode(bytes).split('\n');
-  if (lines.at(-1) === '') lines.pop();
-  return lines;
+interface SplitTextLines {
+  lines: string[];
+  finalNewline: boolean;
+}
+
+function splitLines(bytes: Buffer | undefined): SplitTextLines | null {
+  if (bytes === undefined) return { lines: [], finalNewline: true };
+  try {
+    if (bytes.length === 0) return { lines: [], finalNewline: false };
+    const finalNewline = bytes.at(-1) === 0x0a;
+    const lines = UTF8.decode(bytes).split('\n');
+    if (finalNewline) lines.pop();
+    return { lines, finalNewline };
+  } catch {
+    return null;
+  }
 }
 
 interface LinePair {
-  oldLines: string[];
-  newLines: string[];
+  oldLines: SplitTextLines;
+  newLines: SplitTextLines;
+}
+
+function lacksFinalNewline(lines: SplitTextLines, index: number): boolean {
+  return index === lines.lines.length - 1 && !lines.finalNewline;
+}
+
+function sameDiffLine(input: {
+  left: SplitTextLines;
+  leftIndex: number;
+  right: SplitTextLines;
+  rightIndex: number;
+}): boolean {
+  return [
+    input.left.lines.at(input.leftIndex) === input.right.lines.at(input.rightIndex),
+    lacksFinalNewline(input.left, input.leftIndex) ===
+      lacksFinalNewline(input.right, input.rightIndex),
+  ].every(Boolean);
 }
 
 function prefixContinues(input: { pair: LinePair; index: number }): boolean {
   const left = input.pair.oldLines;
   const right = input.pair.newLines;
   const index = input.index;
-  return [index < left.length, index < right.length, left.at(index) === right.at(index)].every(
-    Boolean
-  );
+  return [
+    index < left.lines.length,
+    index < right.lines.length,
+    sameDiffLine({ left, leftIndex: index, right, rightIndex: index }),
+  ].every(Boolean);
 }
 
 function commonPrefix(pair: LinePair): number {
@@ -223,11 +307,12 @@ function commonPrefix(pair: LinePair): number {
 function suffixContinues(input: { pair: LinePair; prefix: number; count: number }): boolean {
   const left = input.pair.oldLines;
   const right = input.pair.newLines;
-  const count = input.count;
+  const leftIndex = left.lines.length - 1 - input.count;
+  const rightIndex = right.lines.length - 1 - input.count;
   return [
-    count < left.length - input.prefix,
-    count < right.length - input.prefix,
-    left.at(left.length - 1 - count) === right.at(right.length - 1 - count),
+    input.count < left.lines.length - input.prefix,
+    input.count < right.lines.length - input.prefix,
+    sameDiffLine({ left, leftIndex, right, rightIndex }),
   ].every(Boolean);
 }
 
@@ -237,33 +322,112 @@ function commonSuffix(input: { pair: LinePair; prefix: number }): number {
   return count;
 }
 
+function pushDiffRow(
+  rows: string[],
+  input: { sign: ' ' | '-' | '+'; text: string; missingNewline: boolean }
+): void {
+  rows.push(`${input.sign}${input.text}`);
+  if (input.missingNewline) rows.push('\\ No newline at end of file');
+}
+
+function appendDiffRows(
+  rows: string[],
+  input: {
+    lines: SplitTextLines;
+    start: number;
+    stop: number;
+    sign: ' ' | '-' | '+';
+  }
+): void {
+  for (let index = input.start; index < input.stop; index += 1) {
+    pushDiffRow(rows, {
+      sign: input.sign,
+      text: input.lines.lines.at(index) ?? '',
+      missingNewline: lacksFinalNewline(input.lines, index),
+    });
+  }
+}
+
 function hunkLines(pair: LinePair): string[] {
   const prefix = commonPrefix(pair);
   const suffix = commonSuffix({ pair, prefix });
-  const oldLines = pair.oldLines;
-  const newLines = pair.newLines;
-  const lines = [
-    ...oldLines.slice(0, prefix).map(line => ` ${line}`),
-    ...oldLines.slice(prefix, oldLines.length - suffix).map(line => `-${line}`),
-    ...newLines.slice(prefix, newLines.length - suffix).map(line => `+${line}`),
-    ...oldLines.slice(oldLines.length - suffix).map(line => ` ${line}`),
-  ];
+  const oldLines = pair.oldLines.lines;
+  const newLines = pair.newLines.lines;
+  const rows: string[] = [];
+  appendDiffRows(rows, { lines: pair.oldLines, start: 0, stop: prefix, sign: ' ' });
+  appendDiffRows(rows, {
+    lines: pair.oldLines,
+    start: prefix,
+    stop: oldLines.length - suffix,
+    sign: '-',
+  });
+  appendDiffRows(rows, {
+    lines: pair.newLines,
+    start: prefix,
+    stop: newLines.length - suffix,
+    sign: '+',
+  });
+  appendDiffRows(rows, {
+    lines: pair.oldLines,
+    start: oldLines.length - suffix,
+    stop: oldLines.length,
+    sign: ' ',
+  });
   const oldStart = oldLines.length === 0 ? 0 : 1;
   const newStart = newLines.length === 0 ? 0 : 1;
-  return [`@@ -${oldStart},${oldLines.length} +${newStart},${newLines.length} @@`, ...lines];
+  return [`@@ -${oldStart},${oldLines.length} +${newStart},${newLines.length} @@`, ...rows];
 }
 
 interface FileDiffInput {
   path: string;
   oldBytes: Buffer | undefined;
   newBytes: Buffer | undefined;
+  oldMode: ManifestEntry['mode'] | undefined;
+  newMode: ManifestEntry['mode'] | undefined;
+}
+
+function modeDiffLines(input: {
+  path: string;
+  oldMode: ManifestEntry['mode'] | undefined;
+  newMode: ManifestEntry['mode'] | undefined;
+}): string[] {
+  if (input.oldMode === input.newMode) return [];
+  const header = `diff --git a/${input.path} b/${input.path}`;
+  if (input.oldMode === undefined) return [header, `new file mode 100${input.newMode}`];
+  if (input.newMode === undefined) return [header, `deleted file mode 100${input.oldMode}`];
+  return [header, `old mode 100${input.oldMode}`, `new mode 100${input.newMode}`];
+}
+
+function binaryDiff(input: { oldName: string; newName: string }): string {
+  return [
+    `--- ${input.oldName}`,
+    `+++ ${input.newName}`,
+    `Binary files ${input.oldName} and ${input.newName} differ`,
+    '',
+  ].join('\n');
 }
 
 function fileDiff(input: FileDiffInput): string {
-  const pair = { oldLines: splitLines(input.oldBytes), newLines: splitLines(input.newBytes) };
+  const sameBytes =
+    input.oldBytes !== undefined &&
+    input.newBytes !== undefined &&
+    input.oldBytes.equals(input.newBytes);
+  if (sameBytes) return [...modeDiffLines(input), ''].join('\n');
+  const oldLines = splitLines(input.oldBytes);
+  const newLines = splitLines(input.newBytes);
   const oldName = input.oldBytes === undefined ? '/dev/null' : `a/${input.path}`;
   const newName = input.newBytes === undefined ? '/dev/null' : `b/${input.path}`;
-  return [`--- ${oldName}`, `+++ ${newName}`, ...hunkLines(pair), ''].join('\n');
+  const modes = modeDiffLines(input);
+  if (oldLines === null || newLines === null) {
+    return [...modes, binaryDiff({ oldName, newName })].join('\n');
+  }
+  return [
+    ...modes,
+    `--- ${oldName}`,
+    `+++ ${newName}`,
+    ...hunkLines({ oldLines, newLines }),
+    '',
+  ].join('\n');
 }
 
 function sameFileBytes(input: { left: Buffer | undefined; right: Buffer | undefined }): boolean {
@@ -272,13 +436,23 @@ function sameFileBytes(input: { left: Buffer | undefined; right: Buffer | undefi
   return input.left.equals(input.right);
 }
 
+function sameFileMode(input: {
+  left: ManifestEntry['mode'] | undefined;
+  right: ManifestEntry['mode'] | undefined;
+}): boolean {
+  return input.left === input.right;
+}
+
 function treeDiff(before: ArtifactRecord | null, after: ArtifactRecord): string {
   const paths = new Set([...after.files.keys(), ...(before?.files.keys() ?? [])]);
   const chunks = byteSorted([...paths]).map(path => {
     const oldBytes = before?.files.get(path);
     const newBytes = after.files.get(path);
-    if (sameFileBytes({ left: oldBytes, right: newBytes })) return '';
-    return fileDiff({ path, oldBytes, newBytes });
+    const oldMode = before?.modes.get(path);
+    const newMode = after.modes.get(path);
+    const sameBytes = sameFileBytes({ left: oldBytes, right: newBytes });
+    if (sameBytes && sameFileMode({ left: oldMode, right: newMode })) return '';
+    return fileDiff({ path, oldBytes, newBytes, oldMode, newMode });
   });
   return chunks.filter(chunk => chunk !== '').join('\n');
 }
@@ -286,8 +460,17 @@ function treeDiff(before: ArtifactRecord | null, after: ArtifactRecord): string 
 interface ReviewInput {
   next: ArtifactRecord;
   target: ArtifactRecord | null;
+  baseline: ArtifactRecord | null;
   outcome: DistillConvergeOutcome;
   createdAt: string;
+}
+
+function reviewArtifactRef(record: ArtifactRecord): {
+  artifactSha256: string;
+  skillId: string;
+  state: string;
+} {
+  return { artifactSha256: record.treeHash, skillId: record.descriptor.id, state: record.state };
 }
 
 function reviewOf(input: ReviewInput): DistillReview {
@@ -301,10 +484,8 @@ function reviewOf(input: ReviewInput): DistillReview {
     schema: DISTILL_REVIEW_SCHEMA,
     artifactSha256: next.treeHash,
     outcome: input.outcome,
-    target:
-      target === null
-        ? null
-        : { artifactSha256: target.treeHash, skillId: target.descriptor.id, state: target.state },
+    target: target === null ? null : reviewArtifactRef(target),
+    baseline: input.baseline === null ? null : reviewArtifactRef(input.baseline),
     evidenceRefs: artifactProvenanceRefs(next),
     vocabularyCollision: collision,
     diff: 'diff.patch',
@@ -316,6 +497,7 @@ interface ComparisonLoadInput {
   root: string;
   comparisons: DistillComparisonArtifact[] | undefined;
   approvedHashes: ReadonlySet<string>;
+  skipPath?: string;
 }
 
 function loadComparisons(load: ComparisonLoadInput): ArtifactRecord[] {
@@ -323,20 +505,23 @@ function loadComparisons(load: ComparisonLoadInput): ArtifactRecord[] {
     path,
     state: 'prior-distilled' as const,
   }));
-  return [...prior, ...(load.comparisons ?? [])].flatMap(row => {
-    const records = readArtifactRecords({
-      path: row.path,
-      state: row.state,
-      approvedHashes: load.approvedHashes,
+  return dedupeDistillComparisons([...prior, ...(load.comparisons ?? [])])
+    .filter(row => row.path !== load.skipPath)
+    .flatMap(row => {
+      const records = readArtifactRecords({
+        path: row.path,
+        state: row.state,
+        approvedHashes: load.approvedHashes,
+        ...(row.expectedTreeHash === undefined ? {} : { expectedTreeHash: row.expectedTreeHash }),
+      });
+      if (records === null) {
+        fail(
+          'skills.distill_comparison_invalid',
+          `comparison artifact at ${row.path} is missing or invalid`
+        );
+      }
+      return records;
     });
-    if (records === null) {
-      fail(
-        'skills.distill_comparison_invalid',
-        `comparison artifact at ${row.path} is missing or invalid`
-      );
-    }
-    return records;
-  });
 }
 
 export interface DistillConvergeOptions extends DistillStageOptions {
@@ -400,20 +585,22 @@ export function runDistillConverge(invocation: DistillConvergeInvocation): {
     root,
     comparisons: invocation.comparisons,
     approvedHashes,
-  }).filter(row => row.path !== artifactPath);
-  const target = chooseTarget(next, others);
+    skipPath: artifactPath,
+  });
+  const target = chooseCollisionTarget(next, others);
+  const baseline = chooseApprovalBaseline(next, others);
   const outcome = outcomeOf(next, target);
   const createdAt = validatedStageTime({ now: invocation.now });
-  const review = reviewOf({ next, target, outcome, createdAt });
+  const review = reviewOf({ next, target, baseline, outcome, createdAt });
   const directory = join(root, 'reviews', invocation.artifactSha256);
   ioEnsurePrivateDirectory(directory);
   ioWritePrivateTextAtomic({
-    path: join(directory, 'review.json'),
-    content: canonicalRecord(review),
+    path: join(directory, 'diff.patch'),
+    content: treeDiff(baseline, next),
   });
   ioWritePrivateTextAtomic({
-    path: join(directory, 'diff.patch'),
-    content: treeDiff(target, next),
+    path: join(directory, 'review.json'),
+    content: canonicalRecord(review),
   });
   return { review, directory };
 }

@@ -11,6 +11,7 @@ import {
   hasHelpFlag,
   positionals,
   printUsage,
+  sessionIdFromEnv,
 } from '@broject/core';
 import { flag, flagZone } from './args.ts';
 import {
@@ -212,14 +213,14 @@ function showCommand(input: ShowInvocation): void {
     return;
   }
   const skill = loaded.projection.skills.find(row => row.id === input.id);
-  const session = process.env.BRO_SESSION_ID ?? process.env.DEVIN_SESSION_ID;
+  const session = sessionIdFromEnv();
   emitSkillTelemetryEvent({
     event: 'skill_invoked',
     skillId: input.id,
     ...(skill === undefined
       ? {}
       : { skillVersion: skill.version, artifactSha256: skill.artifactTreeHash }),
-    ...(typeof session === 'string' && session !== '' ? { sessionId: session } : {}),
+    ...(session === undefined ? {} : { sessionId: session }),
   });
   process.stdout.write(read.contents);
   process.exitCode = 0;

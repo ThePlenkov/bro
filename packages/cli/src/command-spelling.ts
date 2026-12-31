@@ -81,9 +81,13 @@ export function broCommandSpelling(argv: string[]): string {
     const memberName = argv.at(1);
     const member =
       memberName === undefined ? undefined : groupMember({ group: first, name: memberName });
-    if (memberName === undefined || member === undefined) return ['bro', ...tokens].join(' ');
-    tokens.push(memberName);
-    pushNestedSubcommand({ tokens, subs: pluginSubs(member), argv });
+    if (memberName !== undefined && member !== undefined) {
+      tokens.push(memberName);
+      pushNestedSubcommand({ tokens, subs: pluginSubs(member), argv });
+      return ['bro', ...tokens].join(' ');
+    }
+    const host = groupMember({ group: first, name: first });
+    if (host !== undefined) pushNestedSubcommand({ tokens, subs: pluginSubs(host), argv });
     return ['bro', ...tokens].join(' ');
   }
   const plugin = registryPlugin({ name: first });

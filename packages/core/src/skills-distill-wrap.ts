@@ -197,7 +197,7 @@ export interface DistillWrapInvocation extends DistillStageOptions {
 export function runDistillWrap(invocation: DistillWrapInvocation): WrappedDistilledArtifact {
   const root = distillRoot(invocation.stateDir);
   ensureDistillDirs(root, ['quarantine']);
-  const input = readDraft(root, invocation.candidateId);
+  const input = readDraft({ root, candidateId: invocation.candidateId });
   const createdAt = invocation.now ?? new Date().toISOString();
   if (!validRfc3339Timestamp(createdAt))
     fail('skills.distill_invalid_clock', 'now must be RFC 3339');

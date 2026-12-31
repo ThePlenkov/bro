@@ -9,6 +9,8 @@ test('command spelling keeps declared nested commands and drops operands', () =>
   );
   assert.equal(broCommandSpelling(['review', 'act', 'status', '123']), 'bro review act status');
   assert.equal(broCommandSpelling(['act', 'status', 'free-text-secret']), 'bro act status');
+  assert.equal(broCommandSpelling(['pipeline', 'accept', 'run-id-secret']), 'bro pipeline accept');
+  assert.equal(broCommandSpelling(['pipeline', 'answer', 'run-id-secret']), 'bro pipeline answer');
 });
 
 test('command spelling never copies undeclared positional text', () => {

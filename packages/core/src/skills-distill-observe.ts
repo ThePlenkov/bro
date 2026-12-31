@@ -3,6 +3,10 @@
 import { join } from 'node:path';
 import { ioWritePrivateTextAtomic } from './io.ts';
 import {
+  maximalRepeatedSequences,
+  type RepeatedSequence,
+} from './skills-distill-maximal-repeat.ts';
+import {
   candidateId,
   candidatePath,
   type SkillDistillCandidate,
@@ -12,6 +16,7 @@ import {
   byteSorted,
   canonicalRecord,
   DISTILL_CANDIDATE_SCHEMA,
+  DISTILL_MIN_SEQUENCE_LENGTH,
   DISTILL_MIN_SESSIONS,
   DISTILL_WINDOW_DAYS,
   distillRoot,
@@ -37,6 +42,7 @@ interface Observation {
 interface SequenceGroup {
   sequence: string[];
   sessions: Map<string, Observation[][]>;
+  positions: ReadonlyMap<string, readonly number[]>;
 }
 
 function observationOf(event: SkillTelemetryEvent): Observation | null {
@@ -74,66 +80,50 @@ function observationsBySession(
   return sessions;
 }
 
-function occurrenceKey(sequence: string[]): string {
-  return sequence.join('\u0000');
+function sortedSessionEntries<T>(sessions: ReadonlyMap<string, T>): [string, T][] {
+  return [...sessions.entries()].sort(([left], [right]) => comparePathBytes(left, right));
 }
 
-function addSequenceOccurrences(
-  groups: Map<string, SequenceGroup>,
-  rows: Observation[],
-  session: string
-): void {
-  for (let length = 2; length <= rows.length; length += 1) {
-    for (let start = 0; start + length <= rows.length; start += 1) {
-      const occurrence = rows.slice(start, start + length);
-      const sequence = occurrence.map(row => row.command);
-      const key = occurrenceKey(sequence);
-      const group = groups.get(key) ?? { sequence, sessions: new Map<string, Observation[][]>() };
-      const occurrences = group.sessions.get(session) ?? [];
-      occurrences.push(occurrence);
-      group.sessions.set(session, occurrences);
-      groups.set(key, group);
-    }
+function windowMatches(input: { rows: Observation[]; start: number; sequence: string[] }): boolean {
+  return input.sequence.every(
+    (command, offset) => input.rows[input.start + offset]?.command === command
+  );
+}
+
+function occurrenceStarts(rows: Observation[], sequence: string[]): number[] {
+  const starts: number[] = [];
+  for (let start = 0; start + sequence.length <= rows.length; start += 1) {
+    if (windowMatches({ rows, start, sequence })) starts.push(start);
   }
+  return starts;
+}
+
+function materializeRepeated(
+  candidate: RepeatedSequence,
+  sessions: Map<string, Observation[]>
+): SequenceGroup {
+  const occurrences = new Map<string, Observation[][]>();
+  const positions = new Map<string, readonly number[]>();
+  for (const session of byteSorted([...candidate.positions.keys()])) {
+    const rows = sessions.get(session) ?? [];
+    const starts = occurrenceStarts(rows, candidate.sequence);
+    positions.set(session, starts);
+    occurrences.set(
+      session,
+      starts.map(start => rows.slice(start, start + candidate.sequence.length))
+    );
+  }
+  return { sequence: candidate.sequence, sessions: occurrences, positions };
 }
 
 function collectSequenceGroups(sessions: Map<string, Observation[]>): SequenceGroup[] {
-  const groups = new Map<string, SequenceGroup>();
-  for (const [session, rows] of [...sessions.entries()].sort(([left], [right]) =>
-    comparePathBytes(left, right)
-  )) {
-    addSequenceOccurrences(groups, rows, session);
-  }
-  return [...groups.values()].filter(group => group.sessions.size >= DISTILL_MIN_SESSIONS);
-}
-
-function contiguousSubsequence(shorter: string[], longer: string[]): boolean {
-  if (shorter.length > longer.length) return false;
-  for (let start = 0; start + shorter.length <= longer.length; start += 1) {
-    if (shorter.every((command, index) => longer[start + index] === command)) return true;
-  }
-  return false;
-}
-
-function sessionSubset(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  return [...left].every(session => right.has(session));
-}
-
-function redundantGroup(group: SequenceGroup, selected: SequenceGroup[]): boolean {
-  const sessions = new Set(group.sessions.keys());
-  return selected.some(longer => {
-    if (longer.sequence.length <= group.sequence.length) return false;
-    if (!contiguousSubsequence(group.sequence, longer.sequence)) return false;
-    return sessionSubset(sessions, new Set(longer.sessions.keys()));
-  });
-}
-
-function sortSequenceGroups(groups: SequenceGroup[]): SequenceGroup[] {
-  return [...groups].sort((left, right) => {
-    const length = right.sequence.length - left.sequence.length;
-    if (length !== 0) return length;
-    return comparePathBytes(occurrenceKey(left.sequence), occurrenceKey(right.sequence));
-  });
+  const input = sortedSessionEntries(sessions).map(([session, rows]) => ({
+    session,
+    commands: rows.map(row => row.command),
+  }));
+  return maximalRepeatedSequences(input, DISTILL_MIN_SESSIONS)
+    .filter(candidate => candidate.sequence.length >= DISTILL_MIN_SEQUENCE_LENGTH)
+    .map(candidate => materializeRepeated(candidate, sessions));
 }
 
 function emptyOutcomeCounts(): Record<SkillTelemetryOutcome, number> {
@@ -202,11 +192,7 @@ export function observeSkillCandidates(
   const startMs = endMs - DISTILL_WINDOW_DAYS * 24 * 60 * 60 * 1000;
   const sessions = observationsBySession(events, startMs, endMs);
   const window = candidateWindow(options.now);
-  const selected: SequenceGroup[] = [];
-  for (const group of sortSequenceGroups(collectSequenceGroups(sessions))) {
-    if (!redundantGroup(group, selected)) selected.push(group);
-  }
-  return selected.map(group => candidateOf(group, window));
+  return collectSequenceGroups(sessions).map(group => candidateOf(group, window));
 }
 
 export interface DistillObserveOptions {

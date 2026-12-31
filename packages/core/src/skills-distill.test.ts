@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
-import { chmodSync, cpSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveBroLock, type ResolutionPlugin } from './resolution.ts';
 import {
   APPROVED_DISTILLED_SCHEMA,
   readApprovedDistilledStore,
+  observeSkillCandidates,
+  dedupeDistillComparisons,
   readDistillReviewBundle,
   runDistillConverge,
   runDistillDocument,
@@ -28,9 +38,16 @@ import {
   validSkillTelemetryEvent,
 } from './skills-telemetry.ts';
 import { tmpDir } from './testtmp.ts';
-import { hashPluginTree } from './tree-manifest.ts';
+import { comparePathBytes, hashPluginTree } from './tree-manifest.ts';
 
 const NOW = '2026-01-30T12:00:00.000Z';
+
+function writtenTelemetryEvent(
+  result: ReturnType<typeof appendSkillTelemetryEvent>
+): SkillTelemetryEvent {
+  assert.ok('event' in result);
+  return result.event;
+}
 
 function telemetryPaths() {
   const root = tmpDir('bro69-telemetry-');
@@ -55,12 +72,12 @@ test('telemetry appends the exact schema with monotonic sequence and private loc
   const second = appendSkillTelemetryEvent(input, paths);
   assert.equal(first.ok, true);
   assert.equal(second.ok, true);
-  if (first.ok && second.ok) {
-    assert.equal(first.event.schema, SKILL_TELEMETRY_SCHEMA);
-    assert.equal(first.event.seq, 1);
-    assert.equal(second.event.seq, 2);
-    assert.equal(first.event.ts, NOW);
-  }
+  const firstEvent = writtenTelemetryEvent(first);
+  const secondEvent = writtenTelemetryEvent(second);
+  assert.equal(firstEvent.schema, SKILL_TELEMETRY_SCHEMA);
+  assert.equal(firstEvent.seq, 1);
+  assert.equal(secondEvent.seq, 2);
+  assert.equal(firstEvent.ts, NOW);
   assert.equal(statSync(paths.telemetryPath).mode & 0o777, 0o600);
   assert.equal(statSync(paths.saltPath).mode & 0o777, 0o600);
   assert.equal(loadSkillTelemetrySalt(paths.saltPath).length, 32);
@@ -96,6 +113,65 @@ test('telemetry write failures warn once without throwing into the user operatio
   }
   assert.equal(warnings.length, 1);
   assert.match(warnings.at(0) ?? '', /skills\.telemetry_write_failed/u);
+});
+
+test('telemetry reading skips one interrupted utf8 row and keeps later evidence', () => {
+  const paths = telemetryPaths();
+  mkdirSync(join(paths.telemetryPath, '..'), { recursive: true });
+  const row = `${JSON.stringify({
+    schema: SKILL_TELEMETRY_SCHEMA,
+    seq: 1,
+    ts: NOW,
+    event: 'command_observed',
+    command: 'bro alpha',
+    outcome: 'success',
+  })}\n`;
+  writeFileSync(
+    paths.telemetryPath,
+    Buffer.concat([Buffer.from(row), Buffer.from([0xff, 0x0a]), Buffer.from(row)])
+  );
+  assert.equal(readSkillTelemetryEvents(paths.telemetryPath).length, 2);
+});
+
+test('telemetry append terminates an interrupted partial row before the next event', () => {
+  const paths = telemetryPaths();
+  const input = {
+    event: 'command_observed' as const,
+    command: 'bro alpha',
+    outcome: 'success' as const,
+    ts: NOW,
+  };
+  assert.equal(appendSkillTelemetryEvent(input, paths).ok, true);
+  writeFileSync(paths.telemetryPath, '{"interrupted"', { flag: 'a' });
+  assert.equal(appendSkillTelemetryEvent({ ...input, command: 'bro beta' }, paths).ok, true);
+  const rows = readSkillTelemetryEvents(paths.telemetryPath);
+  assert.deepEqual(
+    rows.map(row => row.command),
+    ['bro alpha', 'bro beta']
+  );
+});
+
+test('BRO_TELEMETRY=0 skips local command telemetry before touching state', () => {
+  const paths = telemetryPaths();
+  const previous = process.env.BRO_TELEMETRY;
+  process.env.BRO_TELEMETRY = '0';
+  try {
+    const result = emitSkillTelemetryEvent(
+      {
+        event: 'command_observed',
+        command: 'bro review act status',
+        outcome: 'success',
+        ts: NOW,
+      },
+      paths
+    );
+    assert.deepEqual(result, { ok: true, skipped: true });
+    assert.equal(existsSync(paths.telemetryPath), false);
+    assert.equal(existsSync(paths.saltPath), false);
+  } finally {
+    if (previous === undefined) delete process.env.BRO_TELEMETRY;
+    else process.env.BRO_TELEMETRY = previous;
+  }
 });
 
 test('telemetry validation closes the envelope and repo keys are keyed hashes', () => {
@@ -188,6 +264,84 @@ test('observe is deterministic and requires three sessions in the thirty-day win
   assert.equal(none.candidates.length, 0);
 });
 
+test('observe keeps independent repeated workflows instead of only the longest one', () => {
+  const rows = [
+    ['bro x', 'bro alpha', 'bro beta', 'bro y', 'bro gamma', 'bro delta'],
+    ['bro z', 'bro alpha', 'bro beta', 'bro gamma', 'bro delta'],
+    ['bro alpha', 'bro beta', 'bro w', 'bro gamma', 'bro delta'],
+  ];
+  const events: SkillTelemetryEvent[] = rows.flatMap((commands, sessionIndex) =>
+    commands.map((command, commandIndex) => ({
+      schema: SKILL_TELEMETRY_SCHEMA,
+      seq: sessionIndex * 100 + commandIndex + 1,
+      ts: '2026-01-29T10:00:00.000Z',
+      event: 'command_observed' as const,
+      sessionId: `independent-s${sessionIndex + 1}`,
+      command,
+      outcome: 'success' as const,
+    }))
+  );
+  const sequences = observeSkillCandidates(events, { now: NOW }).map(
+    candidate => candidate.sequence
+  );
+  assert.ok(sequences.some(sequence => sequence.join(' ') === 'bro alpha bro beta'));
+  assert.ok(sequences.some(sequence => sequence.join(' ') === 'bro gamma bro delta'));
+});
+
+test('observe does not publish one-command candidates', () => {
+  const events: SkillTelemetryEvent[] = ['single-s1', 'single-s2', 'single-s3'].map(
+    (sessionId, index) => ({
+      schema: SKILL_TELEMETRY_SCHEMA,
+      seq: index + 1,
+      ts: '2026-01-29T10:00:00.000Z',
+      event: 'command_observed',
+      sessionId,
+      command: 'bro alpha',
+      outcome: 'success',
+    })
+  );
+  assert.deepEqual(observeSkillCandidates(events, { now: NOW }), []);
+});
+
+test('observe never joins commands across session boundaries', () => {
+  const rows = [['bro a'], ['bro b', 'bro a'], ['bro b']];
+  const events: SkillTelemetryEvent[] = rows.flatMap((commands, sessionIndex) =>
+    commands.map((command, commandIndex) => ({
+      schema: SKILL_TELEMETRY_SCHEMA,
+      seq: sessionIndex * 100 + commandIndex + 1,
+      ts: '2026-01-29T10:00:00.000Z',
+      event: 'command_observed' as const,
+      sessionId: `boundary-s${sessionIndex + 1}`,
+      command,
+      outcome: 'success' as const,
+    }))
+  );
+  assert.deepEqual(observeSkillCandidates(events, { now: NOW }), []);
+});
+
+test('observe scans long sessions without retaining every contiguous slice', () => {
+  const sequence = Array.from({ length: 1000 }, (_, index) => `bro c${index}`);
+  const events: SkillTelemetryEvent[] = [];
+  let seq = 0;
+  for (const sessionId of ['long-s1', 'long-s2', 'long-s3']) {
+    for (const command of sequence) {
+      seq += 1;
+      events.push({
+        schema: SKILL_TELEMETRY_SCHEMA,
+        seq,
+        ts: '2026-01-29T10:00:00.000Z',
+        event: 'command_observed',
+        sessionId,
+        command,
+        outcome: 'success',
+      });
+    }
+  }
+  const candidates = observeSkillCandidates(events, { now: NOW });
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0]?.sequence.length, 1000);
+});
+
 test('document, wrap, and converge are deterministic local stages with quarantined output', () => {
   const { stateDir, candidate } = pipelineFixture();
   const documented = runDistillDocument(candidate.id, { stateDir, now: NOW });
@@ -216,11 +370,35 @@ test('document, wrap, and converge are deterministic local stages with quarantin
   });
   assert.equal(converged.review.outcome, 'create');
   assert.equal(converged.review.target, null);
+  assert.equal(converged.review.baseline, null);
   assert.equal(converged.review.artifactSha256, wrapped.artifactSha256);
   assert.equal(['create', 'update', 'merge', 'reject'].includes(converged.review.outcome), true);
   const diff = readFileSync(join(converged.directory, 'diff.patch'), 'utf8');
   assert.match(diff, /--- \/dev\/null/u);
+  assert.match(diff, /new file mode 100644/u);
   assert.match(diff, /@@ -0,0 \+1,[1-9][0-9]* @@/u);
+});
+
+test('document refuses to overwrite an operator-edited draft', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  const documented = runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const instructionsPath = join(documented.directory, 'instructions.md');
+  writeFileSync(instructionsPath, '# operator edit\n');
+  assert.throws(
+    () => runDistillDocument(candidate.id, { stateDir, now: NOW }),
+    /skills\.distill_draft_exists/u
+  );
+  assert.equal(readFileSync(instructionsPath, 'utf8'), '# operator edit\n');
+});
+
+test('wrap rejects unsupported operator-added draft files instead of dropping them', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  const documented = runDistillDocument(candidate.id, { stateDir, now: NOW });
+  writeFileSync(join(documented.directory, 'helper.sh'), '#!/bin/sh\n');
+  assert.throws(
+    () => runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW }),
+    /unsupported draft file\(s\): helper\.sh/u
+  );
 });
 
 test('wrap rejects undetermined facade use instead of guessing requirements', () => {
@@ -252,6 +430,25 @@ test('wrap accepts requirements exactly derived from observed facade use', () =>
   assert.deepEqual(wrapped.descriptor.requires, [requirement]);
 });
 
+test('wrap rejects requirement duplicates that do not account for the descriptor multiset', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  const documented = runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const first = { slot: 'tasks.read', range: '^1' };
+  const second = { slot: 'task.query', range: '^1' };
+  const descriptorPath = join(documented.directory, 'descriptor.json');
+  const descriptor = JSON.parse(readFileSync(descriptorPath, 'utf8')) as Record<string, unknown>;
+  descriptor.requires = [first, second];
+  writeFileSync(descriptorPath, `${JSON.stringify(descriptor)}\n`, 'utf8');
+  const provenancePath = join(documented.directory, 'draft.provenance.json');
+  const provenance = JSON.parse(readFileSync(provenancePath, 'utf8')) as Record<string, unknown>;
+  provenance.facadeUse = [first, first];
+  writeFileSync(provenancePath, `${JSON.stringify(provenance)}\n`, 'utf8');
+  assert.throws(
+    () => runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW }),
+    /skills\.distill_draft_invalid/u
+  );
+});
+
 test('review bundles reject tampered diff paths before approval display', () => {
   const { stateDir, candidate } = pipelineFixture();
   runDistillDocument(candidate.id, { stateDir, now: NOW });
@@ -277,6 +474,64 @@ function copyWrappedArtifact(input: { source: string; label: string }): string {
   return target;
 }
 
+function rewriteCatalogLifecycle(input: { path: string; status: string }): void {
+  const catalogPath = join(input.path, 'skills.catalog.json');
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
+    skills: { lifecycle: Record<string, unknown> }[];
+  };
+  const row = catalog.skills[0];
+  assert.ok(row !== undefined);
+  row.lifecycle.status = input.status;
+  writeFileSync(catalogPath, `${JSON.stringify(catalog)}\n`);
+}
+
+function rewriteCatalogVersion(input: { path: string; version: string }): void {
+  const catalogPath = join(input.path, 'skills.catalog.json');
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
+    skills: Record<string, unknown>[];
+  };
+  const row = catalog.skills[0];
+  assert.ok(row !== undefined);
+  row.version = input.version;
+  writeFileSync(catalogPath, `${JSON.stringify(catalog)}\n`);
+}
+
+function approvalStoreForHashes(input: { label: string; hashes: string[] }): string {
+  const approvalStorePath = join(
+    tmpDir(`bro69-approvals-${input.label}-`),
+    'approved-distilled.json'
+  );
+  const approvals = Object.fromEntries(
+    input.hashes.map(hash => [
+      hash,
+      { approvedAt: NOW, approvedBy: 'operator-test', source: 'distill:test' },
+    ])
+  );
+  writeFileSync(
+    approvalStorePath,
+    `${JSON.stringify({ schema: APPROVED_DISTILLED_SCHEMA, approvals })}\n`
+  );
+  return approvalStorePath;
+}
+
+function approvedComparisonStore(path: string): string {
+  const approvalStorePath = join(tmpDir('bro69-comparison-approval-'), 'approved-distilled.json');
+  writeFileSync(
+    approvalStorePath,
+    `${JSON.stringify({
+      schema: APPROVED_DISTILLED_SCHEMA,
+      approvals: {
+        [hashPluginTree(path).treeHash]: {
+          approvedAt: NOW,
+          approvedBy: 'operator-test',
+          source: 'distill:test',
+        },
+      },
+    })}\n`
+  );
+  return approvalStorePath;
+}
+
 function convergeAgainst(input: {
   stateDir: string;
   artifactSha256: string;
@@ -286,6 +541,7 @@ function convergeAgainst(input: {
     artifactSha256: input.artifactSha256,
     stateDir: input.stateDir,
     comparisons: [{ path: input.path, state: 'prior-distilled' }],
+    approvalStorePath: approvedComparisonStore(input.path),
     now: NOW,
   });
 }
@@ -347,6 +603,7 @@ test('converge chooses reject, update, merge, or create exactly once from compar
   assert.equal(merge.review.outcome, 'merge');
   assert.equal(merge.review.vocabularyCollision.skillId, false);
   assert.ok(merge.review.vocabularyCollision.summaryTokens.includes('alpha'));
+  assert.ok(readFileSync(join(merge.directory, 'diff.patch'), 'utf8').includes('instructions.md'));
 
   for (const review of [rejected.review, update.review, merge.review]) {
     assert.equal(
@@ -354,6 +611,89 @@ test('converge chooses reject, update, merge, or create exactly once from compar
       1
     );
   }
+});
+
+test('converge ignores unapproved distilled baselines and represents binary deletion explicitly', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const wrapped = runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW });
+
+  const unapproved = copyWrappedArtifact({ source: wrapped.path, label: 'untrusted' });
+  writeFileSync(join(unapproved, 'instructions.md'), '# hidden unreviewed instructions\n');
+  const hidden = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    comparisons: [{ path: unapproved, state: 'prior-distilled' }],
+    now: NOW,
+  });
+  assert.equal(hidden.review.outcome, 'update');
+  assert.equal(hidden.review.target?.skillId, wrapped.descriptor.id);
+  assert.ok(readFileSync(join(hidden.directory, 'diff.patch'), 'utf8').includes('instructions.md'));
+
+  const binaryBase = copyWrappedArtifact({ source: wrapped.path, label: 'binary-base' });
+  writeFileSync(join(binaryBase, 'asset.bin'), Buffer.from([0xff, 0x00, 0xfe, 0x01]));
+  const binary = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    comparisons: [{ path: binaryBase, state: 'prior-distilled' }],
+    approvalStorePath: approvedComparisonStore(binaryBase),
+    now: NOW,
+  });
+  const diff = readFileSync(join(binary.directory, 'diff.patch'), 'utf8');
+  assert.ok(diff.includes('Binary files a/asset.bin and /dev/null differ'));
+});
+
+test('converge review diff represents executable-bit changes', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const wrapped = runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW });
+  const executableBase = copyWrappedArtifact({ source: wrapped.path, label: 'mode-base' });
+  chmodSync(join(executableBase, 'instructions.md'), 0o755);
+  const converged = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    comparisons: [{ path: executableBase, state: 'prior-distilled' }],
+    approvalStorePath: approvedComparisonStore(executableBase),
+    now: NOW,
+  });
+  const diff = readFileSync(join(converged.directory, 'diff.patch'), 'utf8');
+  assert.match(diff, /old mode 100755/u);
+  assert.match(diff, /new mode 100644/u);
+  assert.doesNotMatch(diff, /^[+-]# /mu);
+});
+
+test('converge review diff marks a missing final newline explicitly', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const wrapped = runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW });
+  const newlineBase = copyWrappedArtifact({ source: wrapped.path, label: 'newline-base' });
+  const catalogPath = join(newlineBase, 'skills.catalog.json');
+  const catalog = readFileSync(catalogPath);
+  assert.equal(catalog.at(-1), 0x0a);
+  writeFileSync(catalogPath, catalog.subarray(0, catalog.length - 1));
+  const converged = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    comparisons: [{ path: newlineBase, state: 'prior-distilled' }],
+    approvalStorePath: approvedComparisonStore(newlineBase),
+    now: NOW,
+  });
+  const diff = readFileSync(join(converged.directory, 'diff.patch'), 'utf8');
+  assert.ok(diff.includes('\\ No newline at end of file'));
+});
+
+test('comparison artifact locators are deduplicated before tree reads', () => {
+  assert.deepEqual(
+    dedupeDistillComparisons([
+      { path: '/artifact', state: 'active' },
+      { path: '/other', state: 'dormant' },
+      { path: '/artifact', state: 'active' },
+    ]),
+    [
+      { path: '/artifact', state: 'active' },
+      { path: '/other', state: 'dormant' },
+    ]
+  );
 });
 
 function distilledPlugin(input: { path: string; treeHash: string }): ResolutionPlugin {
@@ -364,6 +704,75 @@ function distilledPlugin(input: { path: string; treeHash: string }): ResolutionP
     implements: [{ slot: 'skills.catalog', semver: '^1' }],
   };
 }
+
+test('converge verifies pinned curated baselines and distrusts self-labels', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const wrapped = runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW });
+  const selfLabelled = copyWrappedArtifact({ source: wrapped.path, label: 'self-curated' });
+  rewriteCatalogLifecycle({ path: selfLabelled, status: 'curated' });
+  const unpinned = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    comparisons: [{ path: selfLabelled, state: 'active' }],
+    now: NOW,
+  });
+  assert.equal(unpinned.review.target?.artifactSha256, hashPluginTree(selfLabelled).treeHash);
+  assert.equal(unpinned.review.baseline, null);
+
+  const pinnedArtifact = copyWrappedArtifact({ source: wrapped.path, label: 'pinned-curated' });
+  rewriteCatalogLifecycle({ path: pinnedArtifact, status: 'curated' });
+  const pinnedHash = hashPluginTree(pinnedArtifact).treeHash;
+  const trusted = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    comparisons: [{ path: pinnedArtifact, state: 'active', expectedTreeHash: pinnedHash }],
+    now: NOW,
+  });
+  assert.equal(trusted.review.baseline?.artifactSha256, pinnedHash);
+
+  writeFileSync(join(pinnedArtifact, 'instructions.md'), '# tampered after setup\n');
+  assert.throws(
+    () =>
+      runDistillConverge({
+        artifactSha256: wrapped.artifactSha256,
+        stateDir,
+        comparisons: [{ path: pinnedArtifact, state: 'active', expectedTreeHash: pinnedHash }],
+        now: NOW,
+      }),
+    /skills\.distill_comparison_invalid/u
+  );
+});
+
+test('converge uses the newest prior approved version as the patch baseline', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const wrapped = runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW });
+  const older = copyWrappedArtifact({ source: wrapped.path, label: 'version-older' });
+  const prior = copyWrappedArtifact({ source: wrapped.path, label: 'version-prior' });
+  const future = copyWrappedArtifact({ source: wrapped.path, label: 'version-future' });
+  rewriteCatalogVersion({ path: older, version: '0.0.9' });
+  rewriteCatalogVersion({ path: prior, version: '0.0.10' });
+  rewriteCatalogVersion({ path: future, version: '0.2.0' });
+  const olderHash = hashPluginTree(older).treeHash;
+  const priorHash = hashPluginTree(prior).treeHash;
+  const futureHash = hashPluginTree(future).treeHash;
+  const converged = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    approvalStorePath: approvalStoreForHashes({
+      label: 'versioned',
+      hashes: [olderHash, priorHash, futureHash],
+    }),
+    comparisons: [
+      { path: older, state: 'prior-distilled' },
+      { path: future, state: 'prior-distilled' },
+      { path: prior, state: 'prior-distilled' },
+    ],
+    now: NOW,
+  });
+  assert.equal(converged.review.baseline?.artifactSha256, priorHash);
+});
 
 test('converge prefers an approved same-skill baseline for the review diff', () => {
   const { stateDir, candidate } = pipelineFixture();
@@ -401,9 +810,58 @@ test('converge prefers an approved same-skill baseline for the review diff', () 
     now: NOW,
   });
   assert.equal(converged.review.target?.artifactSha256, olderHash);
+  assert.equal(converged.review.baseline?.artifactSha256, olderHash);
   const diff = readFileSync(join(converged.directory, 'diff.patch'), 'utf8');
   assert.match(diff, /-# older approved instructions/u);
   assert.doesNotMatch(diff, /-# newer unapproved instructions/u);
+});
+
+test('converge names a patch baseline separately from an unapproved collision target', () => {
+  const { stateDir, candidate } = pipelineFixture();
+  runDistillDocument(candidate.id, { stateDir, now: NOW });
+  const wrapped = runDistillWrap({ candidateId: candidate.id, stateDir, now: NOW });
+  const left = join(tmpDir('bro69-left-target-'), 'artifact');
+  const right = join(tmpDir('bro69-right-target-'), 'artifact');
+  cpSync(wrapped.path, left, { recursive: true });
+  cpSync(wrapped.path, right, { recursive: true });
+  writeFileSync(join(left, 'instructions.md'), '# left prior instructions\n');
+  writeFileSync(join(right, 'instructions.md'), '# right prior instructions\n');
+  const leftHash = hashPluginTree(left).treeHash;
+  const rightHash = hashPluginTree(right).treeHash;
+  const [unapproved, approved] = [
+    { path: left, hash: leftHash },
+    { path: right, hash: rightHash },
+  ].sort((leftRow, rightRow) => comparePathBytes(leftRow.hash, rightRow.hash));
+  const approvalStorePath = join(
+    tmpDir('bro69-split-baseline-approvals-'),
+    'approved-distilled.json'
+  );
+  writeFileSync(
+    approvalStorePath,
+    `${JSON.stringify({
+      schema: APPROVED_DISTILLED_SCHEMA,
+      approvals: {
+        [approved.hash]: { approvedAt: NOW, approvedBy: 'operator-test', source: 'distill:test' },
+      },
+    })}\n`
+  );
+
+  const converged = runDistillConverge({
+    artifactSha256: wrapped.artifactSha256,
+    stateDir,
+    approvalStorePath,
+    comparisons: [
+      { path: unapproved.path, state: 'prior-distilled' },
+      { path: approved.path, state: 'prior-distilled' },
+    ],
+    now: NOW,
+  });
+  assert.equal(converged.review.target?.artifactSha256, unapproved.hash);
+  assert.equal(converged.review.baseline?.artifactSha256, approved.hash);
+  assert.notEqual(
+    converged.review.target?.artifactSha256,
+    converged.review.baseline?.artifactSha256
+  );
 });
 
 function resolveDistilledSkill(input: {

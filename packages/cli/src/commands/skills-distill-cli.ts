@@ -7,6 +7,7 @@
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import {
+  dedupeDistillComparisons,
   type DistillComparisonArtifact,
   emitSkillTelemetryEvent,
   readDistillReviewBundle,
@@ -14,6 +15,7 @@ import {
   runDistillDocument,
   runDistillObserve,
   runDistillWrap,
+  sessionIdFromEnv,
   SkillDistillError,
   writeDistilledApproval,
 } from '@broject/core';
@@ -35,7 +37,7 @@ export interface ApproveInvocation {
 }
 
 function usageError(message: string): never {
-  console.error(`error: ${message} — see \`bro skills --help\``);
+  console.error(`error: ${terminalSafeDiagnostic(message)} — see \`bro skills --help\``);
   process.exit(2);
 }
 
@@ -96,13 +98,9 @@ export function parseApproveInvocation(argv: string[]): ApproveInvocation {
   return { artifactSha256: artifactSha256 as string, root: parsed.root };
 }
 
-function sessionId(): string | undefined {
-  const session = process.env.BRO_SESSION_ID ?? process.env.DEVIN_SESSION_ID;
-  return typeof session === 'string' && session !== '' ? session : undefined;
-}
-
 function telemetry(input: Parameters<typeof emitSkillTelemetryEvent>[0]): void {
-  emitSkillTelemetryEvent({ ...input, sessionId: sessionId() });
+  const session = sessionIdFromEnv();
+  emitSkillTelemetryEvent({ ...input, ...(session === undefined ? {} : { sessionId: session }) });
 }
 
 function output(invocation: { json: boolean }, value: unknown, human: string): void {
@@ -119,15 +117,18 @@ function lockComparisons(root: string): DistillComparisonArtifact[] {
       'active/dormant comparison needs a valid current lockfile'
     );
   }
-  return loaded.value.projection.skills.map(skill => ({
-    path: skill.artifactLocator,
-    state: skill.state,
-  }));
+  return dedupeDistillComparisons(
+    loaded.value.projection.skills.map(skill => ({
+      path: skill.artifactLocator,
+      state: skill.state,
+      expectedTreeHash: skill.artifactTreeHash,
+    }))
+  );
 }
 
 function reportStageError(err: unknown): never {
   if (err instanceof SkillDistillError) {
-    console.error(`error: ${err.message}`);
+    console.error(`error: ${terminalSafeDiagnostic(err.message)}`);
     process.exit(1);
   }
   throw err;
@@ -183,16 +184,24 @@ async function runConverge(invocation: DistillInvocation): Promise<void> {
 
 /** Run one local distillation stage. No stage performs network I/O or changes
  *  project config; activation remains a later explicit operator decision. */
-const STAGE_RUNNERS: Record<DistillStage, (invocation: DistillInvocation) => Promise<void>> = {
-  observe: runObserve,
-  document: runDocument,
-  wrap: runWrap,
-  converge: runConverge,
-};
+const STAGE_RUNNERS = new Map<DistillStage, (invocation: DistillInvocation) => Promise<void>>([
+  ['observe', runObserve],
+  ['document', runDocument],
+  ['wrap', runWrap],
+  ['converge', runConverge],
+]);
+
+function stageRunner(stage: DistillStage): (invocation: DistillInvocation) => Promise<void> {
+  const runner = STAGE_RUNNERS.get(stage);
+  if (runner === undefined) {
+    throw new SkillDistillError('skills.distill_stage_invalid', `unknown distill stage ${stage}`);
+  }
+  return runner;
+}
 
 export async function runSkillsDistillCommand(invocation: DistillInvocation): Promise<void> {
   try {
-    await STAGE_RUNNERS[invocation.stage](invocation);
+    await stageRunner(invocation.stage)(invocation);
   } catch (err) {
     reportStageError(err);
   }
@@ -203,32 +212,70 @@ function operatorIdentity(): string {
   return typeof identity === 'string' && identity !== '' ? identity : 'local-operator';
 }
 
+const TERMINAL_CONTROL_CODES = new Set([
+  ...Array.from({ length: 0x20 }, (_, code) => code),
+  ...Array.from({ length: 0x21 }, (_, index) => 0x7f + index),
+  ...Array.from({ length: 5 }, (_, index) => 0x202a + index),
+  ...Array.from({ length: 4 }, (_, index) => 0x2066 + index),
+]);
+TERMINAL_CONTROL_CODES.delete(0x09);
+TERMINAL_CONTROL_CODES.delete(0x0a);
+
+export function terminalSafeReviewText(text: string): string {
+  return [...text]
+    .map(char => {
+      const code = char.codePointAt(0) ?? 0;
+      if (!TERMINAL_CONTROL_CODES.has(code)) return char;
+      return `\\u${code.toString(16).padStart(4, '0')}`;
+    })
+    .join('');
+}
+
+/** Diagnostics are single-line terminal output even when the failing local
+ *  filename contains linefeeds or terminal control characters. */
+export function terminalSafeDiagnostic(text: string): string {
+  return terminalSafeReviewText(text).replaceAll('\n', '\\n');
+}
+
 function displayReviewBundle(artifactSha256: string): void {
   const bundle = readDistillReviewBundle(artifactSha256);
-  process.stdout.write(`${JSON.stringify(bundle.review, null, 2)}\n`);
-  process.stdout.write(bundle.diff);
+  process.stdout.write(`${terminalSafeReviewText(JSON.stringify(bundle.review, null, 2))}\n`);
+  process.stdout.write(terminalSafeReviewText(bundle.diff));
   if (!bundle.diff.endsWith('\n')) process.stdout.write('\n');
 }
 
+export function missingApprovalTerminalStreams(input: {
+  stdin: boolean;
+  stdout: boolean;
+  stderr: boolean;
+}): string[] {
+  return Object.entries(input)
+    .filter(([, interactive]) => interactive !== true)
+    .map(([name]) => name);
+}
+
 function requireInteractiveApproval(): void {
-  if (process.stdin.isTTY !== true) {
+  const missing = missingApprovalTerminalStreams({
+    stdin: process.stdin.isTTY === true,
+    stdout: process.stdout.isTTY === true,
+    stderr: process.stderr.isTTY === true,
+  });
+  if (missing.length > 0) {
     throw new SkillDistillError(
       'skills.approve_noninteractive',
-      'non-interactive approval is forbidden; run bro skills approve in a terminal'
+      `non-interactive approval is forbidden; review evidence and confirmation need terminal ${missing.join(', ')}`
     );
   }
 }
 
-async function interactiveApproval(artifactSha256: string): Promise<boolean> {
+function interactiveApproval(artifactSha256: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    const answer = await rl.question(
-      `Approve exact artifact ${artifactSha256}? Type "approve" to confirm: `
-    );
-    return ['approve', 'yes'].includes(answer.trim().toLowerCase());
-  } finally {
-    rl.close();
-  }
+  return rl
+    .question(`Approve exact artifact ${artifactSha256}? Type "approve" to confirm: `)
+    .finally(() => {
+      rl.close();
+    })
+    .then(answer => ['approve', 'yes'].includes(answer.trim().toLowerCase()));
 }
 
 /** Human approval seam. The converge bundle and diff are displayed before the

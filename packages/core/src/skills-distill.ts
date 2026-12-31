@@ -12,6 +12,7 @@ export {
   DISTILL_CANDIDATE_SCHEMA,
   DISTILL_DRAFT_SCHEMA,
   DISTILL_GENERATOR_VERSION,
+  DISTILL_MIN_SEQUENCE_LENGTH,
   DISTILL_MIN_SESSIONS,
   DISTILL_REVIEW_SCHEMA,
   DISTILL_WINDOW_DAYS,
@@ -31,7 +32,7 @@ export { runDistillDocument } from './skills-distill-document.ts';
 export type { DistillStageOptions } from './skills-distill-document.ts';
 export { runDistillWrap } from './skills-distill-wrap.ts';
 export type { WrappedDistilledArtifact } from './skills-distill-wrap.ts';
-export { runDistillConverge } from './skills-distill-converge.ts';
+export { dedupeDistillComparisons, runDistillConverge } from './skills-distill-converge.ts';
 export type {
   DistillComparisonArtifact,
   DistillConvergeOptions,

@@ -18,6 +18,7 @@ import {
   emitSkillTelemetryEvent,
   skillTelemetryOutcomeForExit,
   skillTelemetryRepositoryRoot,
+  sessionIdFromEnv,
 } from '@broject/core';
 import { otelSpan, setAmbient } from '@broject/providers';
 import { broCommandSpelling } from './command-spelling.ts';
@@ -66,18 +67,13 @@ const META_COMMANDS: ReadonlySet<string | undefined> = new Set([
   '-h',
 ]);
 
-function commandTelemetrySession(): string | undefined {
-  const session = process.env.BRO_SESSION_ID ?? process.env.DEVIN_SESSION_ID;
-  return typeof session === 'string' && session !== '' ? session : undefined;
-}
-
 function emitObservedCommand(input: {
   argv: string[];
   startedAt: number;
   exitCode: number;
   repoKey: string | undefined;
 }): void {
-  const session = commandTelemetrySession();
+  const session = sessionIdFromEnv();
   emitSkillTelemetryEvent({
     event: 'command_observed',
     command: broCommandSpelling(input.argv),

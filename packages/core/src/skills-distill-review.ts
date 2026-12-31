@@ -24,6 +24,7 @@ export interface DistillReview {
   artifactSha256: string;
   outcome: DistillConvergeOutcome;
   target: null | { artifactSha256: string; skillId: string; state: string };
+  baseline: null | { artifactSha256: string; skillId: string; state: string };
   evidenceRefs: string[];
   vocabularyCollision: {
     skillId: boolean;
@@ -68,6 +69,7 @@ function validDistillReview(value: unknown, artifactSha256: string): value is Di
     'artifactSha256',
     'outcome',
     'target',
+    'baseline',
     'evidenceRefs',
     'vocabularyCollision',
     'diff',
@@ -79,6 +81,7 @@ function validDistillReview(value: unknown, artifactSha256: string): value is Di
     own(value, 'artifactSha256') === artifactSha256,
     ['create', 'update', 'merge', 'reject'].includes(String(own(value, 'outcome'))),
     validReviewTarget(own(value, 'target')),
+    validReviewTarget(own(value, 'baseline')),
     stringArray(own(value, 'evidenceRefs')),
     validCollision(own(value, 'vocabularyCollision')),
     own(value, 'diff') === 'diff.patch',

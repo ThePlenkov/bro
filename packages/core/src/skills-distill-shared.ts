@@ -15,6 +15,7 @@ export const DISTILL_GENERATOR_VERSION = 'bro.skills-distill.v1';
 export const APPROVED_DISTILLED_SCHEMA = 'bro.approved-distilled.v1';
 export const DISTILL_WINDOW_DAYS = 30;
 export const DISTILL_MIN_SESSIONS = 3;
+export const DISTILL_MIN_SEQUENCE_LENGTH = 2;
 
 export const SHA256_HEX = /^[0-9a-f]{64}$/u;
 export const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });

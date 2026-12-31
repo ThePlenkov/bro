@@ -62,6 +62,7 @@ export interface SkillTelemetryPaths {
 
 export type SkillTelemetryWriteResult =
   | { ok: true; event: SkillTelemetryEvent }
+  | { ok: true; skipped: true }
   | {
       ok: false;
       code: 'skills.telemetry_invalid' | 'skills.telemetry_write_failed';
@@ -382,19 +383,25 @@ function seqOfLine(input: { line: string }): number {
   }
 }
 
-/** Recover the next per-file sequence from the tail. Writer-generated rows are
- *  small single-line JSON values; corrupt or oversized trailing bytes degrade
- *  to sequence one rather than blocking the user operation. */
-function nextSequence(input: { path: string }): number {
-  let tail: Buffer;
+/** Recover the next per-file sequence and row-boundary state from the tail.
+ *  Writer-generated rows are small single-line JSON values; corrupt or
+ *  oversized trailing bytes degrade to sequence one rather than blocking the
+ *  user operation. A partial trailing row is terminated before the next
+ *  append so corruption cannot consume that new event too. */
+function appendPosition(input: { path: string }): { seq: number; needsSeparator: boolean } {
+  let tail: { bytes: Buffer; size: number };
   try {
-    tail = ioReadRegularFileTail(input.path, 1024 * 1024).bytes;
+    tail = ioReadRegularFileTail(input.path, 1024 * 1024);
   } catch (err) {
-    if (missingFile(err)) return 1;
+    if (missingFile(err)) return { seq: 1, needsSeparator: false };
     throw err;
   }
-  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(tail);
-  return text.split('\n').reduce((max, line) => Math.max(max, seqOfLine({ line })), 0) + 1;
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(tail.bytes);
+  const seq = text.split('\n').reduce((max, line) => Math.max(max, seqOfLine({ line })), 0) + 1;
+  return {
+    seq,
+    needsSeparator: tail.size > 0 && tail.bytes.at(-1) !== 0x0a,
+  };
 }
 
 function eventJson(event: SkillTelemetryEvent): string {
@@ -426,17 +433,19 @@ export function appendSkillTelemetryEvent(
     loadSkillTelemetrySalt(target.salt);
     const ts = input.ts ?? new Date().toISOString();
     const release = acquireFileLock(`${target.telemetry}.lock`, {
-      waitMs: 250,
+      waitMs: 0,
       label: 'skill telemetry lock',
     });
     try {
+      const position = appendPosition({ path: target.telemetry });
       const event: SkillTelemetryEvent = {
         ...input,
         schema: SKILL_TELEMETRY_SCHEMA,
-        seq: nextSequence({ path: target.telemetry }),
+        seq: position.seq,
         ts,
       };
-      ioAppendPrivateText({ path: target.telemetry, content: eventJson(event) });
+      const separator = position.needsSeparator ? '\n' : '';
+      ioAppendPrivateText({ path: target.telemetry, content: `${separator}${eventJson(event)}` });
       return { ok: true, event };
     } finally {
       release();
@@ -478,6 +487,7 @@ export function emitSkillTelemetryEvent(
   input: SkillTelemetryEventInput,
   options: SkillTelemetryPaths = {}
 ): SkillTelemetryWriteResult {
+  if (process.env.BRO_TELEMETRY === '0') return { ok: true, skipped: true };
   const result = appendSkillTelemetryEvent(input, options);
   if (warnableWriteFailure(result)) {
     telemetryWarningPrinted = true;
@@ -494,6 +504,31 @@ export function emitSkillTelemetryEvent(
 
 /** Read the local JSONL telemetry log. Rows that do not validate are skipped
  *  by the distillation scanner rather than silently reinterpreted. */
+function telemetryRowBytes(bytes: Buffer): Buffer[] {
+  const rows: Buffer[] = [];
+  let start = 0;
+  while (start < bytes.length) {
+    const end = bytes.indexOf(0x0a, start);
+    const stop = end === -1 ? bytes.length : end;
+    if (stop > start) rows.push(bytes.subarray(start, stop));
+    if (end === -1) break;
+    start = end + 1;
+  }
+  return rows;
+}
+
+function telemetryEventFromRow(input: {
+  row: Buffer;
+  decoder: TextDecoder;
+}): SkillTelemetryEvent | null {
+  try {
+    const parsed: unknown = JSON.parse(input.decoder.decode(input.row));
+    return validSkillTelemetryEvent(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readSkillTelemetryEvents(path: string): SkillTelemetryEvent[] {
   let bytes: Buffer;
   try {
@@ -502,17 +537,8 @@ export function readSkillTelemetryEvents(path: string): SkillTelemetryEvent[] {
     if (missingFile(err)) return [];
     throw err;
   }
-  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  return text
-    .split('\n')
-    .filter(line => line !== '')
-    .map(line => {
-      try {
-        const parsed: unknown = JSON.parse(line);
-        return validSkillTelemetryEvent(parsed) ? parsed : null;
-      } catch {
-        return null;
-      }
-    })
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  return telemetryRowBytes(bytes)
+    .map(row => telemetryEventFromRow({ row, decoder }))
     .filter((event): event is SkillTelemetryEvent => event !== null);
 }
