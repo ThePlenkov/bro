@@ -5,8 +5,22 @@
  * subcommands delegate unchanged to the pre-existing implementation.
  */
 import { resolve } from 'node:path';
-import { type ExitCode, hasHelpFlag, positionals, printUsage } from '@broject/core';
+import {
+  type ExitCode,
+  emitSkillTelemetryEvent,
+  hasHelpFlag,
+  positionals,
+  printUsage,
+} from '@broject/core';
 import { flag, flagZone } from './args.ts';
+import {
+  parseApproveInvocation,
+  parseDistillInvocation,
+  runSkillsApproveCommand,
+  runSkillsDistillCommand,
+  type ApproveInvocation,
+  type DistillInvocation,
+} from './skills-distill-cli.ts';
 import { runSkillsCommand as runLegacySkillsCommand } from './skills.ts';
 import {
   activeSkills,
@@ -26,13 +40,23 @@ function usage(exitCode: ExitCode = 2): never {
 Read the BRO-69 locked skill catalog, or materialise legacy
 config-declared agent-skill deps into .agents/skills/.
 
-Lifecycle commands (lockfile-only; no network or plugin resolution):
+Lifecycle commands (no network or plugin resolution; catalog reads are lockfile-only):
   bro skills       active locked skills as <id>@<version> — <summary>
   bro skills --dormant
                    dormant locked skills with machine-readable reason codes
   bro skills show <id>
                    verify the artifact tree and write exact instructions
                    to stdout; refuses unknown, dormant, or tampered ids
+  bro skills distill observe
+                   scan local telemetry and write candidate records
+  bro skills distill document <candidateId>
+                   write a deterministic evidence-cited draft
+  bro skills distill wrap <candidateId>
+                   write a quarantined exact-hash catalog artifact
+  bro skills distill converge <artifactSha256>
+                   write exactly one review outcome and diff bundle
+  bro skills approve <artifactSha256>
+                   interactively approve the exact reviewed artifact hash
 
 Legacy vendor commands:
   add <source>    add an external source to the project vendor tree
@@ -96,26 +120,54 @@ interface ShowInvocation {
   id: string;
 }
 
-type LifecycleInvocation = CatalogInvocation | ShowInvocation | null;
+interface DistillLifecycleInvocation {
+  kind: 'distill';
+  invocation: DistillInvocation;
+}
 
-function parseLifecycle(argv: string[]): LifecycleInvocation {
-  if (argv.length === 0 || argv[0]?.startsWith('-') === true) {
-    const positional = scanOptions(argv, true);
-    if (positional.length > 0) usageError(`unexpected argument ${JSON.stringify(positional[0])}`);
-    const zone = flagZone(argv);
-    return {
-      kind: 'catalog',
-      root: rootOf(argv),
-      json: zone.includes('--json'),
-      dormant: zone.includes('--dormant'),
-    };
-  }
-  if (argv[0] !== 'show') return null;
+interface ApproveLifecycleInvocation {
+  kind: 'approve';
+  invocation: ApproveInvocation;
+}
+
+type LifecycleInvocation =
+  | CatalogInvocation
+  | ShowInvocation
+  | DistillLifecycleInvocation
+  | ApproveLifecycleInvocation
+  | null;
+
+function catalogInvocation(argv: string[]): CatalogInvocation {
+  const positional = scanOptions(argv, true);
+  if (positional.length > 0) usageError(`unexpected argument ${JSON.stringify(positional[0])}`);
+  const zone = flagZone(argv);
+  return {
+    kind: 'catalog',
+    root: rootOf(argv),
+    json: zone.includes('--json'),
+    dormant: zone.includes('--dormant'),
+  };
+}
+
+function showInvocation(argv: string[]): ShowInvocation {
   const rest = argv.slice(1);
   const positional = scanOptions(rest, false);
   const id = positional.at(0);
   if (id === undefined || positional.length !== 1) usageError('show needs exactly one skill id');
   return { kind: 'show', id, root: rootOf(rest) };
+}
+
+function parseLifecycle(argv: string[]): LifecycleInvocation {
+  if (argv.length === 0) return catalogInvocation(argv);
+  if (argv[0]?.startsWith('-') === true) return catalogInvocation(argv);
+  if (argv[0] === 'distill') {
+    return { kind: 'distill', invocation: parseDistillInvocation(argv.slice(1)) };
+  }
+  if (argv[0] === 'approve') {
+    return { kind: 'approve', invocation: parseApproveInvocation(argv.slice(1)) };
+  }
+  if (argv[0] !== 'show') return null;
+  return showInvocation(argv);
 }
 
 function lockOrReport(root: string): SkillLifecycleLock | null {
@@ -159,11 +211,21 @@ function showCommand(input: ShowInvocation): void {
     process.exitCode = 1;
     return;
   }
+  const skill = loaded.projection.skills.find(row => row.id === input.id);
+  const session = process.env.BRO_SESSION_ID ?? process.env.DEVIN_SESSION_ID;
+  emitSkillTelemetryEvent({
+    event: 'skill_invoked',
+    skillId: input.id,
+    ...(skill === undefined
+      ? {}
+      : { skillVersion: skill.version, artifactSha256: skill.artifactTreeHash }),
+    ...(typeof session === 'string' && session !== '' ? { sessionId: session } : {}),
+  });
   process.stdout.write(read.contents);
   process.exitCode = 0;
 }
 
-export function runSkillsCommand(argv: string[]): void {
+export async function runSkillsCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv)) usage(0);
   const lifecycle = parseLifecycle(argv);
   if (lifecycle === null) {
@@ -171,5 +233,7 @@ export function runSkillsCommand(argv: string[]): void {
     return;
   }
   if (lifecycle.kind === 'catalog') catalogCommand(lifecycle);
-  else showCommand(lifecycle);
+  else if (lifecycle.kind === 'show') showCommand(lifecycle);
+  else if (lifecycle.kind === 'distill') await runSkillsDistillCommand(lifecycle.invocation);
+  else await runSkillsApproveCommand(lifecycle.invocation);
 }

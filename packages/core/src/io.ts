@@ -35,6 +35,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   closeSync,
   constants,
   fchmodSync,
@@ -75,12 +76,70 @@ export function ioEnsureDirectory(path: string): void {
   mkdirSync(path, { recursive: true });
 }
 
+/** Ensure an operator-owned private state directory has exactly the requested
+ *  private mode. Recursive creation applies the mode to newly created
+ *  components; chmod then repairs a pre-existing broader directory because
+ *  local state privacy is part of the data contract, not a best-effort hint. */
+export function ioEnsurePrivateDirectory(path: string, mode: 0o700 | 0o755 = 0o700): void {
+  mkdirSync(path, { recursive: true, mode });
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`private state path is not a real directory: ${path}`);
+  }
+  chmodSync(path, mode);
+}
+
+/** Create one operator-owned private binary file only when absent. Returns
+ *  false when an existing file won the creation race; callers then read the
+ *  winner so a machine-local secret is generated exactly once. */
+export function ioWritePrivateBytesIfAbsent(path: string, content: Buffer): boolean {
+  ioEnsureParent(path);
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  let fd: number;
+  try {
+    fd = openSync(path, flags, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  try {
+    fchmodSync(fd, 0o600);
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
+/** Repair the final private-state file's mode without following a symlink.
+ *  Callers use this only after the same no-follow boundary established that
+ *  the path is a regular file. */
+export function ioEnsurePrivateFileMode(path: string, mode: 0o600 = 0o600): void {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const fd = openSync(path, flags);
+  try {
+    if (!fstatSync(fd).isFile()) throw new IoNotRegularFileError();
+    fchmodSync(fd, mode);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Write one artifact payload file inside the operator-owned extraction
  *  staging tree. The mode is normalized by the tar reader to the tree
  *  manifest's 644/755 alphabet before it reaches this seam. */
 export function ioWriteArtifactBytes(path: string, content: Buffer, mode: 0o644 | 0o755): void {
   ioEnsureParent(path);
-  writeFileSync(path, content, { mode });
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(path, flags, mode);
+  try {
+    fchmodSync(fd, mode);
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Remove one operator-owned artifact staging tree or one canonical cache
@@ -118,6 +177,7 @@ export function ioAppendPrivateText(input: IoPrivateTextAppend): void {
     constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
   const fd = openSync(input.path, flags, 0o600);
   try {
+    fchmodSync(fd, 0o600);
     writeFileSync(fd, input.content, 'utf8');
   } finally {
     closeSync(fd);
