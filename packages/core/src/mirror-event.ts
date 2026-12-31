@@ -275,13 +275,8 @@ interface FieldRule {
   message: string;
 }
 
-function field(
-  key: string,
-  required: boolean,
-  valid: FieldRule['valid'],
-  message: string
-): FieldRule {
-  return { key, required, valid, message };
+function field(input: FieldRule): FieldRule {
+  return input;
 }
 
 const IDENTIFIER_START_CHARS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$');
@@ -344,58 +339,130 @@ function validateObjectShape(
   return issues;
 }
 
+const LINEAGE_IDENTITY_FIELDS: readonly FieldRule[] = [
+  field({
+    key: 'id',
+    required: true,
+    valid: isNonEmptyString,
+    message: 'must be a non-empty string',
+  }),
+  field({ key: 'issueType', required: true, valid: isString, message: 'must be a string' }),
+  field({ key: 'structural', required: true, valid: isBoolean, message: 'must be a boolean' }),
+];
+
 const ANCESTOR_FIELDS: readonly FieldRule[] = [
-  field('id', true, isNonEmptyString, 'must be a non-empty string'),
-  field('issueType', true, isString, 'must be a string'),
-  field('structural', true, isBoolean, 'must be a boolean'),
-  field('labels', true, isStringArray, 'must be a string array'),
+  ...LINEAGE_IDENTITY_FIELDS,
+  field({ key: 'labels', required: true, valid: isStringArray, message: 'must be a string array' }),
 ];
 
 const WORK_ITEM_FIELDS: readonly FieldRule[] = [
-  field('id', true, isNonEmptyString, 'must be a non-empty string'),
-  field('issueType', true, isString, 'must be a string'),
-  field('structural', true, isBoolean, 'must be a boolean'),
-  field('ephemeral', true, isBoolean, 'must be a boolean'),
-  field('title', true, isString, 'must be a string'),
-  field('body', true, isString, 'must be a string'),
-  field('status', true, isString, 'must be a string'),
-  field('labels', true, isStringArray, 'must be a string array'),
-  field('externalRef', false, isString, 'must be a string when present'),
-  field('parentId', true, isStringOrNull, 'must be a string or null'),
-  field('ancestors', true, Array.isArray, 'must be an array'),
-  field('blockedBy', true, isStringArray, 'must be a string array'),
+  ...LINEAGE_IDENTITY_FIELDS,
+  field({ key: 'ephemeral', required: true, valid: isBoolean, message: 'must be a boolean' }),
+  field({ key: 'title', required: true, valid: isString, message: 'must be a string' }),
+  field({ key: 'body', required: true, valid: isString, message: 'must be a string' }),
+  field({ key: 'status', required: true, valid: isString, message: 'must be a string' }),
+  field({ key: 'labels', required: true, valid: isStringArray, message: 'must be a string array' }),
+  field({
+    key: 'externalRef',
+    required: false,
+    valid: isString,
+    message: 'must be a string when present',
+  }),
+  field({
+    key: 'parentId',
+    required: true,
+    valid: isStringOrNull,
+    message: 'must be a string or null',
+  }),
+  field({ key: 'ancestors', required: true, valid: Array.isArray, message: 'must be an array' }),
+  field({
+    key: 'blockedBy',
+    required: true,
+    valid: isStringArray,
+    message: 'must be a string array',
+  }),
 ];
 
 const TOMBSTONE_FIELDS: readonly FieldRule[] = [
-  field('id', true, isNonEmptyString, 'must be a non-empty string'),
-  field('deleted', true, value => value === true, 'must be exactly true'),
+  field({
+    key: 'id',
+    required: true,
+    valid: isNonEmptyString,
+    message: 'must be a non-empty string',
+  }),
+  field({
+    key: 'deleted',
+    required: true,
+    valid: value => value === true,
+    message: 'must be exactly true',
+  }),
 ];
 
 const EDGE_FIELDS: readonly FieldRule[] = [
-  field(
-    'kind',
-    true,
-    value => typeof value === 'string' && EDGE_KINDS.has(value),
-    'must be parent | blocks'
-  ),
-  field('targetId', true, isNonEmptyString, 'must be a non-empty string'),
+  field({
+    key: 'kind',
+    required: true,
+    valid: value => typeof value === 'string' && EDGE_KINDS.has(value),
+    message: 'must be parent | blocks',
+  }),
+  field({
+    key: 'targetId',
+    required: true,
+    valid: isNonEmptyString,
+    message: 'must be a non-empty string',
+  }),
 ];
 
 const EVENT_FIELDS: readonly FieldRule[] = [
-  field('eventVersion', true, value => value === 1, 'must be exactly 1'),
-  field('eventId', true, isNonEmptyString, 'must be a non-empty string'),
-  field('backend', true, isNonEmptyString, 'must be a non-empty string'),
-  field('backendInstance', true, isNonEmptyString, 'must be a non-empty string'),
-  field('sequence', true, isUnsignedDecimal, 'must be an unsigned decimal integer string'),
-  field('occurredAt', true, isRfc3339Timestamp, 'must be an RFC 3339 timestamp'),
-  field(
-    'op',
-    true,
-    value => typeof value === 'string' && EVENT_OPS.has(value),
-    'must be a BRO-72 mirror operation'
-  ),
-  field('subject', true, isRecord, 'must be an object'),
-  field('edge', false, isRecord, 'must be an object when present'),
+  field({
+    key: 'eventVersion',
+    required: true,
+    valid: value => value === 1,
+    message: 'must be exactly 1',
+  }),
+  field({
+    key: 'eventId',
+    required: true,
+    valid: isNonEmptyString,
+    message: 'must be a non-empty string',
+  }),
+  field({
+    key: 'backend',
+    required: true,
+    valid: isNonEmptyString,
+    message: 'must be a non-empty string',
+  }),
+  field({
+    key: 'backendInstance',
+    required: true,
+    valid: isNonEmptyString,
+    message: 'must be a non-empty string',
+  }),
+  field({
+    key: 'sequence',
+    required: true,
+    valid: isUnsignedDecimal,
+    message: 'must be an unsigned decimal integer string',
+  }),
+  field({
+    key: 'occurredAt',
+    required: true,
+    valid: isRfc3339Timestamp,
+    message: 'must be an RFC 3339 timestamp',
+  }),
+  field({
+    key: 'op',
+    required: true,
+    valid: value => typeof value === 'string' && EVENT_OPS.has(value),
+    message: 'must be a BRO-72 mirror operation',
+  }),
+  field({ key: 'subject', required: true, valid: isRecord, message: 'must be an object' }),
+  field({
+    key: 'edge',
+    required: false,
+    valid: isRecord,
+    message: 'must be an object when present',
+  }),
 ];
 
 function validateAncestorArray(value: unknown, path: string): MirrorContractIssue[] {
@@ -429,6 +496,9 @@ function parentLineageIssues(item: Record<string, JsonValue>, path: string): Mir
 /** Validate the full-item subject branch, including the lineage invariant
  *  implied by `ancestors[0]` being the immediate parent. */
 export function validateMirrorWorkItemV1(value: unknown, path = 'subject'): MirrorContractIssue[] {
+  if (!isJsonValue(value)) {
+    return [{ path, message: 'must be inside the closed JSON-value algebra' }];
+  }
   const issues = validateObjectShape(value, path, WORK_ITEM_FIELDS);
   if (!isRecord(value)) return issues;
   return [

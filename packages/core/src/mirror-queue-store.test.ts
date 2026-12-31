@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ioWritePrivateTextAtomic } from './io.ts';
+import { ioReadText, ioWritePrivateTextAtomic } from './io.ts';
 import {
   FileMirrorEventQueue,
   MirrorQueueStateError,
@@ -62,6 +62,25 @@ test('key mismatch and malformed durable bytes fail loudly instead of emptying w
   assert.throws(() => wrongReader.readState(), /state key does not match/);
 });
 
+test('a recovered pending event from another backend instance is loud state corruption', () => {
+  const { key, path } = queuePair();
+  const queue = new FileMirrorEventQueue({ path, key });
+  queue.enqueue(mirrorEvent({ item: { id: 'bd-1', labels: [MIRROR_LEAF_LABEL] } }));
+  const persisted = JSON.parse(ioReadText(path)) as {
+    items: { pending?: { event: { backendInstance: string } } }[];
+  };
+  if (persisted.items[0]?.pending !== undefined) {
+    persisted.items[0].pending.event.backendInstance = 'bd:foreign';
+  }
+  ioWritePrivateTextAtomic({ path, content: `${JSON.stringify(persisted)}\n` });
+  assert.throws(
+    () => new FileMirrorEventQueue({ path, key }).readState(),
+    error =>
+      error instanceof MirrorQueueStateError &&
+      error.issues.some(issue => issue.message === 'must match the durable queue key')
+  );
+});
+
 test('noncanonical item byte order is state corruption, not a silent reorder recovery', () => {
   const { key, path } = queuePair();
   const state = {
@@ -79,6 +98,13 @@ test('noncanonical item byte order is state corruption, not a silent reorder rec
     error =>
       error instanceof MirrorQueueStateError &&
       error.issues.some(issue => issue.message === 'must be in UTF-8 byte order')
+  );
+});
+
+test('queue construction rejects cwd-relative state paths before any filesystem use', () => {
+  assert.throws(
+    () => new FileMirrorEventQueue({ path: 'mirror-state.json', key: mirrorStateKey() }),
+    /state path must be absolute/
   );
 });
 

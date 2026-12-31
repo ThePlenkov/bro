@@ -28,6 +28,18 @@ function firstPending(state: MirrorQueueStateV1) {
   return pending;
 }
 
+function deletedEvent(sequence: string) {
+  return mirrorEvent({ sequence, op: 'delete', subject: { id: 'bd-1', deleted: true } });
+}
+
+function applyCreateThenDelete() {
+  const created = selectedEvent('1', 'bd-1', 'created');
+  let state = enqueueMirrorEvent(emptyState(), created).state;
+  state = markMirrorEventApplied(state, created).state;
+  state = enqueueMirrorEvent(state, deletedEvent('2')).state;
+  return { created, state: markMirrorEventApplied(state, deletedEvent('2')).state };
+}
+
 test('unsigned decimal ordering is numeric at arbitrary precision, not Number precision', () => {
   assert.equal(compareUnsignedDecimal('0002', '2'), 0);
   assert.ok(compareUnsignedDecimal('2', '10') < 0);
@@ -35,12 +47,13 @@ test('unsigned decimal ordering is numeric at arbitrary precision, not Number pr
   assert.ok(compareUnsignedDecimal('100000000000000000000', '99999999999999999999') > 0);
 });
 
-test('unselected ordinary work advances the durable cursor without creating queue state', () => {
+test('unselected ordinary work advances the durable cursor without creating pending work', () => {
   const result = enqueueMirrorEvent(emptyState(), mirrorEvent({ sequence: '7' }));
   assert.equal(result.disposition, 'dropped-unselected');
   assert.equal(result.selected, false);
   assert.equal(result.state.cursor, '7');
-  assert.deepEqual(result.state.items, []);
+  assert.equal(result.state.items[0]?.pending, undefined);
+  assert.equal(result.state.items[0]?.observedSequence, '7');
 });
 
 test('selected work enqueues and newer arbitrary-precision sequences coalesce over older ones', () => {
@@ -78,8 +91,34 @@ test('removing opt-in cancels unprojected pending work because stickiness starts
   });
   const result = enqueueMirrorEvent(created.state, removed);
   assert.equal(result.disposition, 'dropped-unselected');
-  assert.deepEqual(result.state.items, []);
+  assert.equal(result.state.items[0]?.pending?.canceled, true);
+  assert.equal(result.state.items[0]?.observedSequence, '2');
   assert.equal(result.state.cursor, '2');
+  assert.deepEqual(orderedMirrorPendingEvents(result.state), []);
+});
+
+test('an older selected snapshot cannot revive work canceled by a newer observation', () => {
+  const created = enqueueMirrorEvent(emptyState(), selectedEvent('1', 'bd-1', 'created'));
+  const removed = mirrorEvent({ sequence: '3', item: { id: 'bd-1', labels: [] } });
+  const canceled = enqueueMirrorEvent(created.state, removed).state;
+  const staleSnapshot = enqueueMirrorEvent(canceled, selectedEvent('2', 'bd-1', 'stale-snapshot'));
+  assert.equal(staleSnapshot.disposition, 'coalesced-stale');
+  assert.equal(staleSnapshot.state.items[0]?.pending?.event.eventId, 'event-3');
+  assert.equal(staleSnapshot.state.items[0]?.pending?.canceled, true);
+});
+
+test('an in-flight create success reactivates the newer canceled observation', () => {
+  const created = selectedEvent('1', 'bd-1', 'created');
+  const removal = mirrorEvent({ sequence: '2', item: { id: 'bd-1', labels: [] } });
+  let state = enqueueMirrorEvent(emptyState(), created).state;
+  state = enqueueMirrorEvent(state, removal).state;
+  assert.deepEqual(orderedMirrorPendingEvents(state), []);
+  const applied = markMirrorEventApplied(state, created);
+  assert.equal(applied.state.items[0]?.tracked, true);
+  assert.deepEqual(
+    orderedMirrorPendingEvents(applied.state).map(queued => queued.event.eventId),
+    [removal.eventId]
+  );
 });
 
 test('projection success makes selection sticky through label removal, close, and backend delete', () => {
@@ -167,6 +206,36 @@ test('independent same-sequence rows use UTF-8 byte-order item ids as the total 
   );
 });
 
+test('a superseded failure backs off the newer pending payload instead of being lost', () => {
+  const older = selectedEvent('1', 'bd-1', 'older');
+  const newer = selectedEvent('2', 'bd-1', 'newer');
+  let state = enqueueMirrorEvent(emptyState(), older).state;
+  state = enqueueMirrorEvent(state, newer).state;
+  const failure = recordMirrorEventFailure(
+    state,
+    older,
+    { class: 'rate-limit', retryAfterMs: 5_000 },
+    1000
+  );
+  assert.equal(failure.disposition, 'pending');
+  assert.equal(firstPending(failure.state).event.eventId, 'newer');
+  assert.equal(firstPending(failure.state).consecutiveFailures, 1);
+  assert.equal(firstPending(failure.state).nextAttemptAt, 6000);
+});
+
+test('a superseded success resets the newer pending payload consecutive-failure epoch', () => {
+  const older = selectedEvent('1', 'bd-1', 'older');
+  const newer = selectedEvent('2', 'bd-1', 'newer');
+  let state = enqueueMirrorEvent(emptyState(), older).state;
+  state = recordMirrorEventFailure(state, older, { class: 'server' }, 1000).state;
+  state = enqueueMirrorEvent(state, newer).state;
+  const applied = markMirrorEventApplied(state, older);
+  assert.equal(applied.disposition, 'superseded');
+  assert.equal(firstPending(applied.state).event.eventId, 'newer');
+  assert.equal(firstPending(applied.state).consecutiveFailures, 0);
+  assert.equal(firstPending(applied.state).nextAttemptAt, undefined);
+});
+
 test('retryable failures stay pending with durable exponential or Retry-After backoff', () => {
   const event = selectedEvent('1');
   let state = enqueueMirrorEvent(emptyState(), event).state;
@@ -208,6 +277,58 @@ test('authentication failure becomes an immediate dead letter with only sanitize
   });
   assert.equal(result.state.items[0]?.pending, undefined);
   assert.equal(result.state.items[0]?.deadLetters.length, 1);
+});
+
+test('backend delete memory turns a reappearing non-delete id into an explicit dead letter', () => {
+  const reappearing = enqueueMirrorEvent(
+    applyCreateThenDelete().state,
+    selectedEvent('3', 'bd-1', 'reappearing')
+  );
+  assert.equal(reappearing.disposition, 'dead-letter');
+  assert.equal(reappearing.deadLetter?.code, 'mirror.deleted_id_reuse');
+  assert.equal(reappearing.state.items[0]?.pending, undefined);
+  assert.equal(reappearing.state.items[0]?.deadLetters.length, 1);
+});
+
+test('delete success turns a newer non-delete pending payload into an explicit reuse dead letter', () => {
+  const created = selectedEvent('1', 'bd-1', 'created');
+  const deleted = deletedEvent('2');
+  const newerUpdate = selectedEvent('3', 'bd-1', 'newer-update');
+  let state = enqueueMirrorEvent(emptyState(), created).state;
+  state = markMirrorEventApplied(state, created).state;
+  state = enqueueMirrorEvent(state, deleted).state;
+  state = enqueueMirrorEvent(state, newerUpdate).state;
+  const appliedDelete = markMirrorEventApplied(state, deleted);
+  assert.equal(appliedDelete.state.items[0]?.deleted, true);
+  assert.equal(appliedDelete.state.items[0]?.pending, undefined);
+  assert.equal(appliedDelete.state.items[0]?.deadLetters[0]?.code, 'mirror.deleted_id_reuse');
+  assert.equal(appliedDelete.state.items[0]?.deadLetters[0]?.sequence, '3');
+});
+
+test('a stale create success cannot untombstone an item whose newer delete already applied', () => {
+  const setup = applyCreateThenDelete();
+  const staleSuccess = markMirrorEventApplied(setup.state, setup.created);
+  assert.equal(staleSuccess.state.items[0]?.deleted, true);
+  assert.equal(staleSuccess.state.items[0]?.tracked, false);
+});
+
+test('redelivery of a deleted-id reuse observation does not duplicate its dead letter', () => {
+  const deleted = deletedEvent('1');
+  let state = enqueueMirrorEvent(emptyState(), deleted).state;
+  state = markMirrorEventApplied(state, deleted).state;
+  const reappearing = selectedEvent('2', 'bd-1', 'reappearing');
+  state = enqueueMirrorEvent(state, reappearing).state;
+  const duplicate = enqueueMirrorEvent(state, reappearing);
+  assert.equal(duplicate.disposition, 'dropped-stale');
+  assert.equal(duplicate.state.items[0]?.deadLetters.length, 1);
+});
+
+test('foreign backend events fail loudly instead of entering a keyed queue', () => {
+  const foreign = mirrorEvent({
+    backendInstance: 'bd:foreign',
+    item: { id: 'bd-1', labels: [MIRROR_LEAF_LABEL] },
+  });
+  assert.throws(() => enqueueMirrorEvent(emptyState(), foreign), /backend identity/);
 });
 
 test('the eighth consecutive item failure is a dead letter and is never silently dropped', () => {

@@ -10,6 +10,7 @@ import {
   MIRROR_SINK_SLOT_CONTRACT,
   MIRROR_SINK_TIMEOUT_MS,
   validateMirrorEventV1,
+  validateMirrorWorkItemV1,
 } from './mirror-event.ts';
 import { mirrorEvent, mirrorWorkItem } from './mirror-test-utils.ts';
 import { validateSlotContract } from './slot-contract.ts';
@@ -179,6 +180,16 @@ test('validation issue paths quote ambiguous keys instead of echoing raw path te
         issue.message.includes('not in the mirror event contract')
     ),
     issues.map(issue => `${issue.path} ${issue.message}`).join('; ')
+  );
+});
+
+test('standalone work-item validation uses the same closed JSON algebra as event validation', () => {
+  const sparseLabels = mirrorWorkItem();
+  sparseLabels.labels = new Array(1);
+  assert.ok(
+    validateMirrorWorkItemV1(sparseLabels).some(issue =>
+      issue.message.includes('closed JSON-value algebra')
+    )
   );
 });
 

@@ -859,6 +859,7 @@ export {
   MIRROR_QUEUE_STATE_VERSION,
   MIRROR_RETRY_BASE_MS,
   MIRROR_RETRY_CAP_MS,
+  MirrorQueueEventError,
   orderedMirrorPendingEvents,
   recordMirrorEventFailure,
 } from './mirror-queue.ts';

@@ -6,10 +6,10 @@
  * tracker or network I/O.
  */
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { withFileLock } from './filelock.ts';
 import { canonicalJson, type JsonValue } from './hook-event.ts';
-import { ioPathKind, ioReadRegularFileTail, ioWritePrivateTextAtomic } from './io.ts';
+import { ioReadRegularFileTail, ioWritePrivateTextAtomic } from './io.ts';
 import {
   isUnsignedDecimal,
   MIRROR_EVENT_OPS,
@@ -55,6 +55,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0;
+
+const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
+
+const isOptionalUnsignedDecimal = (value: unknown): value is string | undefined =>
+  value === undefined || isUnsignedDecimal(value);
 
 const isNonNegativeNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -211,7 +216,7 @@ function validateDeadLetter(value: unknown, path: string): MirrorContractIssue[]
 }
 
 function validateQueuedEvent(value: unknown, path: string): MirrorContractIssue[] {
-  const allowed = ['event', 'consecutiveFailures', 'nextAttemptAt'];
+  const allowed = ['event', 'consecutiveFailures', 'nextAttemptAt', 'canceled'];
   const shape = exactShapeIssues({ value, keys: allowed, path });
   if (!isRecord(value)) return shape;
   return [
@@ -229,11 +234,38 @@ function validateQueuedEvent(value: unknown, path: string): MirrorContractIssue[
             'must be a non-negative epoch millisecond number'
           ),
         ]),
+    ...(value.canceled === undefined || typeof value.canceled === 'boolean'
+      ? []
+      : [issue(childPath(path, 'canceled'), 'must be a boolean when present')]),
   ];
 }
 
+const ITEM_FIELD_RULES: readonly StateFieldRule[] = [
+  { key: 'id', valid: isNonEmptyString, message: 'must be a non-empty string' },
+  { key: 'tracked', valid: isBoolean, message: 'must be a boolean' },
+  { key: 'deleted', valid: isBoolean, message: 'must be a boolean' },
+  {
+    key: 'appliedSequence',
+    valid: isOptionalUnsignedDecimal,
+    message: 'must be an unsigned decimal integer string',
+  },
+  {
+    key: 'observedSequence',
+    valid: isOptionalUnsignedDecimal,
+    message: 'must be an unsigned decimal integer string',
+  },
+];
+
 function validateItem(value: unknown, path: string): MirrorContractIssue[] {
-  const allowed = ['id', 'tracked', 'deleted', 'appliedSequence', 'pending', 'deadLetters'];
+  const allowed = [
+    'id',
+    'tracked',
+    'deleted',
+    'appliedSequence',
+    'observedSequence',
+    'pending',
+    'deadLetters',
+  ];
   const shape = exactShapeIssues({ value, keys: allowed, path });
   if (!isRecord(value)) return shape;
   const base = [
@@ -243,18 +275,7 @@ function validateItem(value: unknown, path: string): MirrorContractIssue[] {
       keys: ['id', 'tracked', 'deleted', 'deadLetters'],
       path,
     }),
-    ...(isNonEmptyString(value.id)
-      ? []
-      : [issue(childPath(path, 'id'), 'must be a non-empty string')]),
-    ...(typeof value.tracked === 'boolean'
-      ? []
-      : [issue(childPath(path, 'tracked'), 'must be a boolean')]),
-    ...(typeof value.deleted === 'boolean'
-      ? []
-      : [issue(childPath(path, 'deleted'), 'must be a boolean')]),
-    ...(value.appliedSequence === undefined || isUnsignedDecimal(value.appliedSequence)
-      ? []
-      : [issue(childPath(path, 'appliedSequence'), 'must be an unsigned decimal integer string')]),
+    ...ITEM_FIELD_RULES.flatMap(rule => validateStateField({ value, rule, path })),
     ...(value.pending === undefined
       ? []
       : validateQueuedEvent(value.pending, childPath(path, 'pending'))),
@@ -263,10 +284,15 @@ function validateItem(value: unknown, path: string): MirrorContractIssue[] {
   return [...base, ...itemConsistencyIssues(value, path)];
 }
 
-function pendingSubject(value: Record<string, unknown>): Record<string, unknown> | undefined {
+function pendingEventRecord(value: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!isRecord(value.pending)) return undefined;
-  if (!isRecord(value.pending.event)) return undefined;
-  return isRecord(value.pending.event.subject) ? value.pending.event.subject : undefined;
+  return isRecord(value.pending.event) ? value.pending.event : undefined;
+}
+
+function pendingSubject(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  const event = pendingEventRecord(value);
+  if (event === undefined) return undefined;
+  return isRecord(event.subject) ? event.subject : undefined;
 }
 
 function itemConsistencyIssues(
@@ -284,6 +310,27 @@ function itemConsistencyIssues(
   return issues;
 }
 
+interface BackendIdentityValidationInput {
+  item: unknown;
+  key: unknown;
+  path: string;
+}
+
+const BACKEND_IDENTITY_FIELDS = ['backend', 'backendInstance'] as const;
+
+function backendIdentityIssues(input: BackendIdentityValidationInput): MirrorContractIssue[] {
+  if (!isRecord(input.item) || !isRecord(input.key)) return [];
+  const event = pendingEventRecord(input.item);
+  if (event === undefined) return [];
+  return BACKEND_IDENTITY_FIELDS.flatMap(field => {
+    const actual = Object.getOwnPropertyDescriptor(event, field)?.value;
+    const expected = Object.getOwnPropertyDescriptor(input.key, field)?.value;
+    return actual === expected
+      ? []
+      : [issue(`${input.path}.pending.event.${field}`, 'must match the durable queue key')];
+  });
+}
+
 function itemOrderingIssues(items: unknown[], path: string): MirrorContractIssue[] {
   return items.flatMap((item, index) => {
     if (index === 0) return [];
@@ -298,6 +345,26 @@ function itemOrderingIssues(items: unknown[], path: string): MirrorContractIssue
   });
 }
 
+interface ItemsValidationInput {
+  value: Record<string, unknown>;
+  path: string;
+}
+
+function validateItemsField(input: ItemsValidationInput): MirrorContractIssue[] {
+  if (!Array.isArray(input.value.items)) {
+    return [issue(childPath(input.path, 'items'), 'must be an array')];
+  }
+  const itemsPath = childPath(input.path, 'items');
+  const itemIssues = input.value.items.flatMap((item, index) => {
+    const itemPath = `${itemsPath}[${index}]`;
+    return [
+      ...validateItem(item, itemPath),
+      ...backendIdentityIssues({ item, key: input.value.key, path: itemPath }),
+    ];
+  });
+  return [...itemIssues, ...itemOrderingIssues(input.value.items, itemsPath)];
+}
+
 /** Validate recovered queue state before any transition trusts it. A corrupt
  *  or noncanonical state file fails loudly; recovery never guesses by dropping
  *  pending work or dead letters. */
@@ -305,15 +372,6 @@ export function validateMirrorQueueStateV1(value: unknown, path = 'state'): Mirr
   const allowed = ['stateVersion', 'key', 'cursor', 'items'];
   const shape = exactShapeIssues({ value, keys: allowed, path });
   if (!isRecord(value)) return shape;
-  const itemValues = Array.isArray(value.items) ? value.items : [];
-  const itemIssues = Array.isArray(value.items)
-    ? itemValues.flatMap((item, index) =>
-        validateItem(item, `${childPath(path, 'items')}[${index}]`)
-      )
-    : [issue(childPath(path, 'items'), 'must be an array')];
-  const orderingIssues = Array.isArray(value.items)
-    ? itemOrderingIssues(value.items, childPath(path, 'items'))
-    : [];
   return [
     ...shape,
     ...requiredIssues({ value, keys: ['stateVersion', 'key', 'items'], path }),
@@ -324,8 +382,7 @@ export function validateMirrorQueueStateV1(value: unknown, path = 'state'): Mirr
     ...(value.cursor === undefined || isUnsignedDecimal(value.cursor)
       ? []
       : [issue(childPath(path, 'cursor'), 'must be an unsigned decimal integer string')]),
-    ...itemIssues,
-    ...orderingIssues,
+    ...validateItemsField({ value, path }),
   ];
 }
 
@@ -343,7 +400,7 @@ export function mirrorQueueStatePath(stateDir: string, key: MirrorStateKeyV1): s
   return join(stateDir, 'mirror', `${digest}.json`);
 }
 
-const UTF8_STATE = new TextDecoder('utf-8', { ignoreBOM: true });
+const UTF8_STATE = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 interface StateBytesInput {
   bytes: Buffer;
@@ -410,15 +467,21 @@ export class FileMirrorEventQueue {
   constructor(options: FileMirrorEventQueueOptions) {
     const issues = validateMirrorStateKeyV1(options.key);
     if (issues.length > 0) throw new MirrorQueueStateError('invalid mirror state key', issues);
+    if (!isAbsolute(options.path)) {
+      throw new MirrorQueueStateError('mirror queue state path must be absolute');
+    }
     this.path = options.path;
     this.key = structuredClone(options.key);
-    this.selection = { ...(options.selection ?? {}) };
+    this.selection = { ...options.selection };
     this.lockWaitMs = options.lockWaitMs ?? MIRROR_QUEUE_LOCK_WAIT_MS;
     this.now = options.now ?? Date.now;
   }
 
-  private readUnlocked(): MirrorQueueStateV1 {
-    if (ioPathKind(this.path) === null) return createMirrorQueueState(structuredClone(this.key));
+  private emptyState(): MirrorQueueStateV1 {
+    return createMirrorQueueState(structuredClone(this.key));
+  }
+
+  private readOpenedState(): MirrorQueueStateV1 {
     const opened = ioReadRegularFileTail(this.path, MIRROR_QUEUE_STATE_MAX_BYTES + 1);
     if (opened.size > MIRROR_QUEUE_STATE_MAX_BYTES) {
       throw new MirrorQueueStateError(
@@ -430,6 +493,16 @@ export class FileMirrorEventQueue {
       throw new MirrorQueueStateError('mirror queue state key does not match its addressed key');
     }
     return state;
+  }
+
+  private readUnlocked(): MirrorQueueStateV1 {
+    try {
+      return this.readOpenedState();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return this.emptyState();
+      throw error;
+    }
   }
 
   readState(): MirrorQueueStateV1 {

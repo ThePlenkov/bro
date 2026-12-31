@@ -39,6 +39,10 @@ export interface MirrorQueuedEventV1 {
   consecutiveFailures: number;
   /** Epoch milliseconds before which this item must not be drained. */
   nextAttemptAt?: number;
+  /** True when opt-in was removed before projection. The newest observation is
+   *  retained dormant so an already-successful in-flight create can reactivate it
+   *  under sticky tracking instead of losing the user's newer intent. */
+  canceled?: boolean;
 }
 
 export interface MirrorDeadLetterV1 {
@@ -57,6 +61,9 @@ export interface MirrorQueueItemV1 {
   /** A projected item's backend-delete memory; reappearing ids are projection dead letters. */
   deleted: boolean;
   appliedSequence?: string;
+  /** Greatest backend sequence observed for this item, including unselected
+   *  observations; this is the per-item coalescing watermark. */
+  observedSequence?: string;
   pending?: MirrorQueuedEventV1;
   deadLetters: MirrorDeadLetterV1[];
 }
@@ -70,12 +77,25 @@ export interface MirrorQueueStateV1 {
 }
 
 export type MirrorEnqueueDisposition =
-  'enqueued' | 'replaced' | 'coalesced-stale' | 'dropped-stale' | 'dropped-unselected';
+  | 'enqueued'
+  | 'replaced'
+  | 'coalesced-stale'
+  | 'dropped-stale'
+  | 'dropped-unselected'
+  | 'dead-letter';
 
 export interface MirrorEnqueueResult {
   state: MirrorQueueStateV1;
   disposition: MirrorEnqueueDisposition;
   selected: boolean;
+  deadLetter?: MirrorDeadLetterV1;
+}
+
+export class MirrorQueueEventError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MirrorQueueEventError';
+  }
 }
 
 export type MirrorApplyDisposition = 'applied' | 'superseded' | 'missing';
@@ -184,6 +204,7 @@ function itemHasState(item: MirrorQueueItemV1): boolean {
     item.tracked ||
     item.deleted ||
     item.appliedSequence !== undefined ||
+    item.observedSequence !== undefined ||
     item.pending !== undefined ||
     item.deadLetters.length > 0
   );
@@ -233,17 +254,14 @@ function replacePending(
   event: MirrorEventV1,
   selected: boolean
 ): MirrorEnqueueDisposition {
-  if (!selected) {
-    delete item.pending;
-    return 'dropped-unselected';
-  }
   const previous = item.pending;
   item.pending = {
     event,
     consecutiveFailures: previous?.consecutiveFailures ?? 0,
     ...(previous?.nextAttemptAt === undefined ? {} : { nextAttemptAt: previous.nextAttemptAt }),
+    ...(selected ? {} : { canceled: true }),
   };
-  return 'replaced';
+  return selected ? 'replaced' : 'dropped-unselected';
 }
 
 function enqueueNewest(
@@ -257,12 +275,18 @@ function enqueueNewest(
   return 'enqueued';
 }
 
+type PendingMirrorQueueItemV1 = MirrorQueueItemV1 & { pending: MirrorQueuedEventV1 };
+
+function hasPending(item: MirrorQueueItemV1 | undefined): item is PendingMirrorQueueItemV1 {
+  return item?.pending !== undefined;
+}
+
 function enqueueWithPending(
-  item: MirrorQueueItemV1,
+  item: PendingMirrorQueueItemV1,
   event: MirrorEventV1,
   selected: boolean
 ): MirrorEnqueueDisposition {
-  const comparison = compareUnsignedDecimal(event.sequence, item.pending?.event.sequence ?? '0');
+  const comparison = compareUnsignedDecimal(event.sequence, item.pending.event.sequence);
   if (comparison <= 0) return 'coalesced-stale';
   return replacePending(item, event, selected);
 }
@@ -276,11 +300,71 @@ interface EnqueueDispositionInput {
 }
 
 function enqueueDisposition(input: EnqueueDispositionInput): MirrorEnqueueDisposition {
-  if (input.existing?.pending !== undefined) {
+  if (hasPending(input.existing)) {
     return enqueueWithPending(input.existing, input.event, input.selected);
   }
   if (input.staleApplied) return 'dropped-stale';
   return enqueueNewest(input.state, input.event, input.selected);
+}
+
+function requireEventForStateKey(state: MirrorQueueStateV1, event: MirrorEventV1): void {
+  if (event.backend !== state.key.backend || event.backendInstance !== state.key.backendInstance) {
+    throw new MirrorQueueEventError('mirror event backend identity does not match the queue key');
+  }
+}
+
+function deletedReuseLetter(event: MirrorEventV1): MirrorDeadLetterV1 {
+  return {
+    backendId: eventItemId(event),
+    operation: event.op,
+    sequence: event.sequence,
+    sanitizedHttpStatus: null,
+    code: 'mirror.deleted_id_reuse',
+    remediation:
+      'do not reopen or reuse the GitHub tombstone; run full reconciliation and repair the backend identity conflict',
+  };
+}
+
+function updateObservedSequence(item: MirrorQueueItemV1, sequence: string): void {
+  item.observedSequence =
+    item.observedSequence === undefined
+      ? sequence
+      : maxUnsignedDecimal(item.observedSequence, sequence);
+}
+
+function enqueueDeletedReuse(
+  state: MirrorQueueStateV1,
+  item: MirrorQueueItemV1,
+  event: MirrorEventV1
+): MirrorEnqueueResult {
+  advanceCursor({ state, sequence: event.sequence });
+  updateObservedSequence(item, event.sequence);
+  const deadLetter = deletedReuseLetter(event);
+  item.deadLetters.push(deadLetter);
+  sortItems(state);
+  return { state, disposition: 'dead-letter', selected: false, deadLetter };
+}
+
+function isStaleObservation(item: MirrorQueueItemV1 | undefined, event: MirrorEventV1): boolean {
+  return (
+    item?.observedSequence !== undefined &&
+    compareUnsignedDecimal(event.sequence, item.observedSequence) <= 0
+  );
+}
+
+function isDeletedReuse(
+  item: MirrorQueueItemV1 | undefined,
+  event: MirrorEventV1
+): item is MirrorQueueItemV1 {
+  return event.op !== 'delete' && item?.deleted === true;
+}
+
+function isStaleApplied(item: MirrorQueueItemV1, event: MirrorEventV1): boolean {
+  return (
+    item.pending === undefined &&
+    item.appliedSequence !== undefined &&
+    compareUnsignedDecimal(event.sequence, item.appliedSequence) <= 0
+  );
 }
 
 /** Durably represent one validated observation in pure state. The cursor moves
@@ -295,16 +379,30 @@ export function enqueueMirrorEvent(
 ): MirrorEnqueueResult {
   const event = requireMirrorEventV1(eventValue);
   const state = cloneState(input);
+  requireEventForStateKey(state, event);
   const id = eventItemId(event);
-  const existing = itemAt(state, id);
-  const selected = effectiveSelected(event, existing?.tracked === true, options);
+  const prior = itemAt(state, id);
+  if (isStaleObservation(prior, event)) {
+    return {
+      state,
+      disposition: hasPending(prior) ? 'coalesced-stale' : 'dropped-stale',
+      selected: false,
+    };
+  }
+  if (isDeletedReuse(prior, event)) {
+    return enqueueDeletedReuse(state, prior, event);
+  }
+  const item = upsertItem(state, id);
+  updateObservedSequence(item, event.sequence);
+  const selected = effectiveSelected(event, item.tracked, options);
   advanceCursor({ state, sequence: event.sequence });
-  const applied = existing?.appliedSequence;
-  const staleApplied =
-    existing?.pending === undefined &&
-    applied !== undefined &&
-    compareUnsignedDecimal(event.sequence, applied) <= 0;
-  const disposition = enqueueDisposition({ state, event, selected, existing, staleApplied });
+  const disposition = enqueueDisposition({
+    state,
+    event,
+    selected,
+    existing: item,
+    staleApplied: isStaleApplied(item, event),
+  });
   pruneEmptyItem(state, id);
   sortItems(state);
   return { state, disposition, selected };
@@ -326,22 +424,54 @@ function applyTracking(item: MirrorQueueItemV1, event: MirrorEventV1): void {
   item.tracked = true;
 }
 
+function deadLetterPendingAfterDelete(item: MirrorQueueItemV1, event: MirrorEventV1): void {
+  if (event.op !== 'delete') return;
+  if (item.pending === undefined) return;
+  if (item.pending.event.op === 'delete') return;
+  item.deadLetters.push(deletedReuseLetter(item.pending.event));
+  delete item.pending;
+}
+
+function reactivateCanceledPending(item: MirrorQueueItemV1, event: MirrorEventV1): void {
+  if (event.op === 'delete' || item.pending?.canceled !== true) return;
+  delete item.pending.canceled;
+}
+
+function resetRetryAfterSuccess(item: MirrorQueueItemV1, matching: boolean): void {
+  if (matching || item.pending === undefined) return;
+  item.pending.consecutiveFailures = 0;
+  delete item.pending.nextAttemptAt;
+}
+
 /** Record a successful projection of one drained event. Matching is by
  *  `eventId`, so a newer coalesced pending event is never removed by an older
- *  drain that raced it; the older success is then `superseded`, not lost. */
+ *  drain that raced it. Success is projection evidence even when opt-in
+ *  cancellation already removed the pending row, so it is recorded instead of
+ *  losing the remote issue; any newer pending row's consecutive-failure epoch
+ *  resets without losing its newer payload. */
 export function markMirrorEventApplied(
   input: MirrorQueueStateV1,
   eventValue: unknown
 ): MirrorApplyResult {
   const event = requireMirrorEventV1(eventValue);
   const state = cloneState(input);
+  requireEventForStateKey(state, event);
   const id = eventItemId(event);
-  const item = itemAt(state, id);
-  if (item === undefined) return { state, disposition: 'missing' };
-  updateAppliedSequence(item, event.sequence);
-  applyTracking(item, event);
+  const item = upsertItem(state, id);
+  updateObservedSequence(item, event.sequence);
+  advanceCursor({ state, sequence: event.sequence });
+  const currentProjection =
+    item.appliedSequence === undefined ||
+    compareUnsignedDecimal(event.sequence, item.appliedSequence) >= 0;
+  if (currentProjection) {
+    updateAppliedSequence(item, event.sequence);
+    applyTracking(item, event);
+    deadLetterPendingAfterDelete(item, event);
+    reactivateCanceledPending(item, event);
+  }
   const matching = item.pending?.event.eventId === event.eventId;
   if (matching) delete item.pending;
+  resetRetryAfterSuccess(item, matching === true);
   pruneEmptyItem(state, id);
   sortItems(state);
   return { state, disposition: matching ? 'applied' : 'superseded' };
@@ -407,21 +537,20 @@ export function recordMirrorEventFailure(
   requireHttpStatus(failure.sanitizedHttpStatus);
   const event = requireMirrorEventV1(eventValue);
   const state = cloneState(input);
+  requireEventForStateKey(state, event);
   const id = eventItemId(event);
   const item = itemAt(state, id);
-  if (item === undefined) return { state, disposition: 'missing' };
-  if (item.pending?.event.eventId !== event.eventId) {
-    return { state, disposition: item.pending === undefined ? 'missing' : 'stale' };
-  }
-  const failures = item.pending.consecutiveFailures + 1;
+  if (item?.pending === undefined) return { state, disposition: 'missing' };
+  const pending = item.pending;
+  const failures = pending.consecutiveFailures + 1;
   const dead =
     failures >= MIRROR_MAX_CONSECUTIVE_FAILURES || DEAD_FAILURE_CLASSES.has(failure.class);
   if (!dead) {
-    item.pending.consecutiveFailures = failures;
-    item.pending.nextAttemptAt = nowMs + retryDelayMs(failures, failure.retryAfterMs);
+    pending.consecutiveFailures = failures;
+    pending.nextAttemptAt = nowMs + retryDelayMs(failures, failure.retryAfterMs);
     return { state, disposition: 'pending' };
   }
-  const letter = deadLetterFor(event, failure, failures);
+  const letter = deadLetterFor(pending.event, failure, failures);
   item.deadLetters.push(letter);
   delete item.pending;
   sortItems(state);
@@ -439,7 +568,9 @@ function basePendingOrder(left: PendingRow, right: PendingRow): number {
 
 function pendingRows(state: MirrorQueueStateV1): PendingRow[] {
   return state.items.flatMap(item =>
-    item.pending === undefined ? [] : [{ itemId: item.id, queued: item.pending }]
+    item.pending === undefined || item.pending.canceled === true
+      ? []
+      : [{ itemId: item.id, queued: item.pending }]
   );
 }
 

@@ -10729,8 +10729,39 @@ const MIRROR_EVENT_OPS = Object.freeze([
 	"dep_remove"
 ]);
 new Set(MIRROR_EVENT_OPS);
+const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
+const isString = (value) => typeof value === "string";
+const isBoolean = (value) => typeof value === "boolean";
+function field(input) {
+	return input;
+}
+const LINEAGE_IDENTITY_FIELDS = [
+	field({
+		key: "id",
+		required: true,
+		valid: isNonEmptyString,
+		message: "must be a non-empty string"
+	}),
+	field({
+		key: "issueType",
+		required: true,
+		valid: isString,
+		message: "must be a string"
+	}),
+	field({
+		key: "structural",
+		required: true,
+		valid: isBoolean,
+		message: "must be a boolean"
+	})
+];
+[...LINEAGE_IDENTITY_FIELDS];
+[...LINEAGE_IDENTITY_FIELDS];
 new Set(MIRROR_EVENT_OPS);
-new TextDecoder("utf-8", { ignoreBOM: true });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 [...Object.freeze([
 	"info",
 	"warn",

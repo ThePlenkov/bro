@@ -21,6 +21,8 @@ export function mirrorWorkItem(patch: Partial<MirrorWorkItemV1> = {}): MirrorWor
 
 export interface MirrorEventFixture {
   eventId?: string;
+  backend?: string;
+  backendInstance?: string;
   sequence?: string;
   op?: MirrorEventOp;
   item?: Partial<MirrorWorkItemV1>;
@@ -33,8 +35,8 @@ export function mirrorEvent(fixture: MirrorEventFixture = {}): MirrorEventV1 {
   return {
     eventVersion: 1,
     eventId: fixture.eventId ?? `event-${fixture.sequence ?? '1'}`,
-    backend: 'bd',
-    backendInstance: 'bd:0123456789abcdef',
+    backend: fixture.backend ?? 'bd',
+    backendInstance: fixture.backendInstance ?? 'bd:0123456789abcdef',
     sequence: fixture.sequence ?? '1',
     occurredAt: fixture.occurredAt ?? '2026-01-02T03:04:05.000Z',
     op: fixture.op ?? 'update',
