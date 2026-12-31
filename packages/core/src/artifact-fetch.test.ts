@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type RequestListener, type Server } from 'node:http';
@@ -371,9 +372,17 @@ test('git archive ignores host core.autocrlf configuration while preserving pinn
   assert.equal(readFileSync(join(fetched.artifactPath, 'a.txt'), 'utf8'), 'alpha\n');
 });
 
+function highEntropyPayload(): string {
+  let payload = '';
+  for (let index = 0; index < 64; index += 1) {
+    payload += createHash('sha256').update(`artifact-payload-${index}`, 'utf8').digest('hex');
+  }
+  return payload;
+}
+
 test('an oversized pinned git object cache is rejected before archive access', async () => {
   const artifact = makeGitArtifactRepo({
-    'index.js': `export const payload = '${'x'.repeat(4096)}'\n`,
+    'index.js': `export const payload = '${highEntropyPayload()}'\n`,
   });
   const plugin = pluginFor(artifact.treeHash, {
     type: 'git',
@@ -383,7 +392,14 @@ test('an oversized pinned git object cache is rejected before archive access', a
   const err = await asyncError(() =>
     materializeRegistryArtifact(plugin, { ...fetchOptions(), maxArtifactBytes: 1024 })
   );
-  assert.equal(firstDiagnostic(err).code, 'fetch.artifact_too_large');
+  const diagnostic = firstDiagnostic(err);
+  assert.equal(diagnostic.code, 'fetch.artifact_too_large');
+  const cause = diagnostic.details?.cause;
+  assert.ok(typeof cause === 'object' && cause !== null, 'expected structured git cache cause');
+  assert.equal(
+    (cause as { message?: unknown }).message,
+    'artifact git object cache exceeds its byte bound'
+  );
 });
 
 test('git artifact transport failure aborts with artifact and revision provenance', async () => {
