@@ -10861,7 +10861,7 @@ function immutableMap(entries) {
 		forEach: (callbackfn, thisArg) => {
 			backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
 		},
-		[Symbol.iterator]: () => backing[Symbol.iterator]()
+		[Symbol.iterator]: () => backing.entries()
 	});
 	return view;
 }

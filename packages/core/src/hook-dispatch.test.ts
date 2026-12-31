@@ -7,149 +7,25 @@ import {
   HookDispatcher,
   InMemoryHookJournal,
   type HookCatalogEntry,
-  type HookEventOccurrence,
   type HookPluginHandlers,
 } from './hook-dispatch.ts';
 import { canonicalPayloadHash, HOOK_PAYLOAD_MAX_BYTES, type JsonValue } from './hook-event.ts';
 import type { EventSlotContract } from './slot-contract.ts';
-
-const EVENT_ID = '@broject/event.command.pre';
-const SIGNAL_ID = '@broject/event.test.signal';
-
-const EVENT: EventSlotContract = {
-  shape: 'event',
-  id: EVENT_ID,
-  semver: '1.0.0',
-  supportedModes: ['multi'],
-  phases: ['validate', 'transform', 'observe'],
-  maxReentrancyDepth: 0,
-  timeoutMs: 100,
-};
-
-const SIGNAL: EventSlotContract = {
-  ...EVENT,
-  id: SIGNAL_ID,
-  maxReentrancyDepth: 1,
-};
-
-interface OrderingInput {
-  validate?: string[];
-  transform?: string[];
-  observe?: string[];
-}
-
-function ordering(input: OrderingInput = {}) {
-  return {
-    validate: input.validate ?? [],
-    transform: input.transform ?? [],
-    observe: input.observe ?? [],
-  };
-}
-
-function lockWith(tables: Record<string, ReturnType<typeof ordering>>): BroLock {
-  const lock = createEmptyLock('test', '2026-01-01T00:00:00.000Z');
-  lock.hooks = Object.fromEntries(Object.entries(tables));
-  return lock;
-}
-
-interface DispatcherInput {
-  ordering?: ReturnType<typeof ordering>;
-  handlers?: Map<string, HookPluginHandlers>;
-  catalog?: Map<string, HookCatalogEntry>;
-  contract?: EventSlotContract;
-  lock?: BroLock;
-  journal?: InMemoryHookJournal;
-}
-
-function dispatcher(input: DispatcherInput = {}): HookDispatcher {
-  const contract = input.contract ?? EVENT;
-  return new HookDispatcher({
-    lock: input.lock ?? lockWith(Object.fromEntries([[EVENT_ID, input.ordering ?? ordering()]])),
-    contracts: new Map([
-      [EVENT_ID, contract],
-      [SIGNAL_ID, SIGNAL],
-    ]),
-    handlers: input.handlers ?? new Map(),
-    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
-    repoStateHash: 'repo-state',
-    ...(input.journal === undefined ? {} : { journal: input.journal }),
-    now: () => 1_767_000_000_000,
-  });
-}
-
-function requiredValue<T>(value: T | undefined): T {
-  assert.ok(value !== undefined, 'required test value');
-  return value;
-}
-
-function commandPayload(argv: string[] = []): JsonValue {
-  return {
-    command: { id: 'command-1', name: 'review', argv, cwd: '/repo' },
-    sessionId: 'session-1',
-  };
-}
-
-function commandPayloadObject(argv: string[] = []): {
-  [key: string]: JsonValue;
-} {
-  return commandPayload(argv) as { [key: string]: JsonValue };
-}
-
-async function dispatchForTest(
-  hookOrdering: ReturnType<typeof ordering>,
-  handlers: Map<string, HookPluginHandlers>
-) {
-  return dispatcher({ ordering: hookOrdering, handlers }).dispatch({
-    slotId: EVENT_ID,
-    payload: commandPayload(),
-  });
-}
-
-function transformWithMarker(marker: string) {
-  return (context: { payload: JsonValue }) => {
-    const payload = context.payload as {
-      command: { argv: string[]; [key: string]: JsonValue };
-      [key: string]: JsonValue;
-    };
-    return {
-      payload: {
-        ...payload,
-        command: { ...payload.command, argv: [...payload.command.argv, marker] },
-      },
-    };
-  };
-}
-
-function recordingOrderingHandlers(
-  calls: string[],
-  observedSteps: string[][]
-): Map<string, HookPluginHandlers> {
-  const handlers = new Map<string, HookPluginHandlers>();
-  for (const plugin of ['validate-a', 'validate-b']) {
-    handlers.set(plugin, {
-      validate: () => {
-        calls.push(plugin);
-      },
-    });
-  }
-  for (const plugin of ['transform-a', 'transform-b']) {
-    handlers.set(plugin, {
-      transform: context => {
-        calls.push(plugin);
-        return transformWithMarker(plugin)(context);
-      },
-    });
-  }
-  for (const plugin of ['observe-a', 'observe-b']) {
-    handlers.set(plugin, {
-      observe: context => {
-        calls.push(plugin);
-        observedSteps.push((context.payload as { command: { argv: string[] } }).command.argv);
-      },
-    });
-  }
-  return handlers;
-}
+import {
+  EVENT,
+  EVENT_ID,
+  SIGNAL,
+  SIGNAL_ID,
+  commandPayload,
+  commandPayloadObject,
+  dispatchForTest,
+  dispatcher,
+  lockWith,
+  ordering,
+  recordingOrderingHandlers,
+  requiredValue,
+  transformWithMarker,
+} from './hook-dispatch.test-utils.ts';
 
 test('zero-plugin empty phases complete successfully with the original payload', async () => {
   const journal = new InMemoryHookJournal();
@@ -417,18 +293,6 @@ test('transform cannot change immutable entity identity fields but can change op
 });
 
 test('catalog payload contract violations are transform failures', async () => {
-  const catalog = new Map<string, HookCatalogEntry>([
-    [
-      EVENT_ID,
-      {
-        attention: 'blocking',
-        validatePayload: payload => {
-          const command = (payload as { command?: { id?: unknown } }).command;
-          return typeof command?.id === 'string' ? [] : ['command.id is required'];
-        },
-      },
-    ],
-  ]);
   const handlers = new Map<string, HookPluginHandlers>([
     [
       'drop-id',
@@ -445,10 +309,33 @@ test('catalog payload contract violations are transform failures', async () => {
   const result = await dispatcher({
     ordering: ordering({ transform: ['drop-id'] }),
     handlers,
-    catalog,
   }).dispatch({ slotId: EVENT_ID, payload: commandPayload() });
   assert.equal(result.status, 'failed');
   assert.match(result.failure?.message ?? '', /command\.id/);
+});
+
+test('extension catalog validators reject non-core event payloads with their own error', async () => {
+  const catalog = new Map<string, HookCatalogEntry>([
+    [
+      SIGNAL_ID,
+      {
+        attention: 'advisory',
+        validatePayload: () => ['extension signal payload failed'],
+      },
+    ],
+  ]);
+  const lock = lockWith(Object.fromEntries([[SIGNAL_ID, ordering()]]));
+  await assert.rejects(
+    () =>
+      dispatcher({ catalog, lock }).dispatch({
+        slotId: SIGNAL_ID,
+        payload: { mark: 'invalid' },
+      }),
+    (err: unknown) =>
+      err instanceof HookDispatchError &&
+      err.code === 'hook.payload_invalid' &&
+      err.message === 'extension signal payload failed'
+  );
 });
 
 function commandPostPayload(): JsonValue {
@@ -883,212 +770,4 @@ test('initial payload admission fails loudly before dispatch', async () => {
     }),
     (err: unknown) => err instanceof HookDispatchError && err.code === 'hook.event_depth_rejected'
   );
-});
-
-function fifoHandlers(
-  calls: string[],
-  callsInsideEmit: string[][]
-): Map<string, HookPluginHandlers> {
-  return new Map<string, HookPluginHandlers>([
-    [
-      'parent',
-      {
-        transform: context => {
-          context.emit?.({ slotId: SIGNAL_ID, payload: { mark: 'first' } });
-          callsInsideEmit.push([...calls]);
-          context.emit?.({ slotId: SIGNAL_ID, payload: { mark: 'second' } });
-          callsInsideEmit.push([...calls]);
-        },
-        observe: () => {
-          calls.push('parent-observe');
-        },
-      },
-    ],
-    [
-      'child',
-      {
-        transform: context => {
-          calls.push(`child:${(context.payload as { mark: string }).mark}`);
-          return {
-            payload: context.payload,
-            attention: [
-              { messageId: 'child-attention', severity: 'warn', text: 'child attention' },
-            ],
-          };
-        },
-      },
-    ],
-  ]);
-}
-
-function fifoLock(): BroLock {
-  return lockWith(
-    Object.fromEntries([
-      [EVENT_ID, ordering({ transform: ['parent'], observe: ['parent'] })],
-      [SIGNAL_ID, ordering({ transform: ['child'] })],
-    ])
-  );
-}
-
-class FailFirstChildJournal extends InMemoryHookJournal {
-  private failedFirstChild = false;
-
-  override recordEvent(event: HookEventOccurrence): void {
-    if (event.depth === 1 && !this.failedFirstChild) {
-      this.failedFirstChild = true;
-      throw new Error('journal unavailable');
-    }
-    super.recordEvent(event);
-  }
-}
-
-test('accepted emissions drain in FIFO order only after the parent dispatch completes', async () => {
-  const calls: string[] = [];
-  const callsInsideEmit: string[][] = [];
-  const journal = new InMemoryHookJournal();
-  const result = await dispatcher({
-    handlers: fifoHandlers(calls, callsInsideEmit),
-    lock: fifoLock(),
-    journal,
-  }).dispatch({
-    slotId: EVENT_ID,
-    payload: commandPayload(),
-  });
-  assert.deepEqual(callsInsideEmit, [[], []]);
-  assert.deepEqual(calls, ['parent-observe', 'child:first', 'child:second']);
-  assert.equal(result.status, 'completed');
-  assert.deepEqual(
-    journal.events.map(event => [event.slotId, event.depth]),
-    [
-      [EVENT_ID, 0],
-      [SIGNAL_ID, 1],
-      [SIGNAL_ID, 1],
-    ]
-  );
-  assert.deepEqual(requiredValue(journal.events[1]).emittedBy, {
-    pluginId: 'parent',
-    eventId: result.eventId,
-  });
-  const firstChild = requiredValue(requiredValue(result.children)[0]);
-  assert.equal(firstChild.status, 'completed');
-  const childAttention = requiredValue(firstChild.attention[0]);
-  assert.equal(childAttention.text, 'child attention');
-  assert.equal(childAttention.classification, 'advisory');
-});
-
-test('child drain infrastructure failures stay outside the parent outcome and do not stop siblings', async () => {
-  const calls: string[] = [];
-  const callsInsideEmit: string[][] = [];
-  const journal = new FailFirstChildJournal();
-  const result = await dispatcher({
-    handlers: fifoHandlers(calls, callsInsideEmit),
-    lock: fifoLock(),
-    journal,
-  }).dispatch({
-    slotId: EVENT_ID,
-    payload: commandPayload(),
-  });
-  assert.equal(result.status, 'completed');
-  assert.deepEqual(calls, ['parent-observe', 'child:first', 'child:second']);
-  assert.equal(requiredValue(result.children).length, 1);
-  const failure = requiredValue(requiredValue(result.childFailures)[0]);
-  assert.equal(failure.slotId, SIGNAL_ID);
-  assert.match(failure.message, /journal unavailable/);
-  assert.deepEqual(failure.emittedBy, { pluginId: 'parent', eventId: result.eventId });
-  assert.deepEqual(
-    journal.events.map(event => [event.slotId, event.depth]),
-    [
-      [EVENT_ID, 0],
-      [SIGNAL_ID, 1],
-    ]
-  );
-});
-
-test('a depth-1 emission is rejected with causal provenance and no depth-2 event exists', async () => {
-  const handlers = new Map<string, HookPluginHandlers>([
-    [
-      'parent',
-      {
-        transform: context => {
-          context.emit?.({ slotId: SIGNAL_ID, payload: { generation: 'child' } });
-        },
-      },
-    ],
-    [
-      'child',
-      {
-        transform: context => {
-          context.emit?.({ slotId: SIGNAL_ID, payload: { generation: 'grandchild' } });
-        },
-      },
-    ],
-  ]);
-  const lock = lockWith(
-    Object.fromEntries([
-      [EVENT_ID, ordering({ transform: ['parent'] })],
-      [SIGNAL_ID, ordering({ transform: ['child'] })],
-    ])
-  );
-  const journal = new InMemoryHookJournal();
-  await dispatcher({ handlers, lock, journal }).dispatch({
-    slotId: EVENT_ID,
-    payload: commandPayload(),
-  });
-  assert.equal(journal.events.length, 2);
-  const child = requiredValue(journal.events[1]);
-  const rejection = requiredValue(child.emissionRejections[0]);
-  assert.equal(child.status, 'completed');
-  assert.deepEqual(
-    child.emissionRejections.map(row => row.code),
-    ['hook.reentrancy_depth_exceeded']
-  );
-  assert.equal(rejection.pluginId, 'child');
-  assert.equal(rejection.parentEventId, child.eventId);
-  assert.equal(rejection.targetSlotId, SIGNAL_ID);
-  assert.deepEqual(
-    journal.events.map(event => event.depth),
-    [0, 1]
-  );
-});
-
-test('child outcomes are independent and a vetoed child does not stop FIFO draining', async () => {
-  const handlers = new Map<string, HookPluginHandlers>([
-    [
-      'parent',
-      {
-        transform: context => {
-          context.emit?.({ slotId: SIGNAL_ID, payload: { mark: 'veto' } });
-          context.emit?.({ slotId: SIGNAL_ID, payload: { mark: 'allow' } });
-        },
-      },
-    ],
-    [
-      'child',
-      {
-        validate: context => {
-          if ((context.payload as { mark: string }).mark === 'veto') {
-            return { decision: 'veto', code: 'test.child_veto', message: 'child vetoed' };
-          }
-          return undefined;
-        },
-      },
-    ],
-  ]);
-  const lock = lockWith(
-    Object.fromEntries([
-      [EVENT_ID, ordering({ transform: ['parent'] })],
-      [SIGNAL_ID, ordering({ validate: ['child'] })],
-    ])
-  );
-  const journal = new InMemoryHookJournal();
-  const result = await dispatcher({ handlers, lock, journal }).dispatch({
-    slotId: EVENT_ID,
-    payload: commandPayload(),
-  });
-  assert.equal(result.status, 'completed');
-  assert.deepEqual(
-    journal.events.map(event => event.status),
-    ['completed', 'vetoed', 'completed']
-  );
-  assert.equal(journal.events[1]?.handlers[0]?.code, 'test.child_veto');
 });

@@ -665,6 +665,7 @@ export type {
   AttentionClass,
   ClassifiedAttentionCandidate,
   HookCatalogEntry,
+  HookChildDrainFailure,
   HookDispatchRequest,
   HookDispatchResult,
   HookDispatcherOptions,
