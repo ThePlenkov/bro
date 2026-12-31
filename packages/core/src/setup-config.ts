@@ -10,6 +10,7 @@
  * pre-facade CLI surface until its migration lands.
  */
 import type { BroConfig } from './config.ts';
+import { DECISION_META_BUDGET_DEFAULT_RATIO } from './decision-meta-meter.ts';
 import type { StaticPriorityRow } from './priority-table.ts';
 import type { RegistrySourceConfig } from './registry-sources.ts';
 import { gitRegistryUrlHasPassword, remoteGitRegistryUrlSpelling } from './registry-source-url.ts';
@@ -28,11 +29,15 @@ export interface BroSetupConfig {
   sources?: RegistrySourceConfig[];
   /** BRO-69 operator law; plugins can never mark themselves required. */
   skills?: { required?: string[] };
-  /** BRO-68 decision-model legislation. `priorityTable` is replaced as one
-   *  whole table by the highest-precedence layer that legislates `decide`;
+  /** BRO-68 decision-model legislation. Each `decide` key is replaced as
+   *  one coarse unit, so `priorityTable` is always a whole-table replacement;
    *  rows are canonicalized and conflict-checked during lock resolution. */
   decide?: {
     priorityTable?: StaticPriorityRow[];
+    /** BRO-68 operator legislation; defaults to 0.05 when absent. */
+    metaBudgetRatio?: number;
+    /** BRO-68 local JSONL rotation bound; defaults to 10 MiB when absent. */
+    shadowLogMaxBytes?: number;
   };
 }
 
@@ -73,7 +78,7 @@ function overlayConfig(base: BroSetupConfig, replacement: BroSetupConfig): BroSe
   const aliases = mergedObjectSection(base.aliases, replacement.aliases);
   const sources = replacedSection(base.sources, replacement.sources);
   const skills = mergedObjectSection(base.skills, replacement.skills);
-  const decide = replacedSection(base.decide, replacement.decide);
+  const decide = mergedObjectSection(base.decide, replacement.decide);
   return {
     ...(slots === undefined ? {} : { slots }),
     ...(aliases === undefined ? {} : { aliases }),
@@ -84,22 +89,46 @@ function overlayConfig(base: BroSetupConfig, replacement: BroSetupConfig): BroSe
 }
 
 /** Compose configs inside one file. Later arguments replace earlier ones
- *  per `slots[<id>]` key and per alias name; BRO-65's source list and
- *  BRO-68's priority table are whole-key replacement units. There is never
- *  nested field merging or array concatenation. Preset functions are
- *  evaluated exactly once, when materialized here. */
-export function composeConfig(...configs: SetupConfigPreset[]): BroSetupConfig {
-  let composed: BroSetupConfig = {};
-  for (const preset of configs) {
-    composed = overlayConfig(composed, materialize(preset));
+ *  per `slots[<id>]` key, alias name, skill key, and `decide` key. BRO-65's
+ *  source list and BRO-68's priority table are therefore whole-key
+ *  replacement units; no scalar or array value is ever merged or
+ *  concatenated. Inputs before the final override are the preset-provenance
+ *  boundary for the meta-budget cap: they may lower the default but never
+ *  raise it. Preset functions are evaluated exactly once, when materialized
+ *  here. */
+function validatePresetMetaBudget(config: BroSetupConfig): void {
+  const ratio = config.decide?.metaBudgetRatio;
+  if (ratio !== undefined && ratio > DECISION_META_BUDGET_DEFAULT_RATIO) {
+    invalidShape({
+      path: 'decide.metaBudgetRatio',
+      issue: 'a preset can lower but never raise the decision meta-budget cap',
+    });
   }
+}
+
+function composeSetupConfigs(
+  configs: readonly SetupConfigPreset[],
+  presetInputs: boolean
+): BroSetupConfig {
+  let composed: BroSetupConfig = {};
+  configs.forEach((preset, index) => {
+    const materialized = materialize(preset);
+    if (presetInputs && index < configs.length - 1) validatePresetMetaBudget(materialized);
+    composed = overlayConfig(composed, materialized);
+  });
   return composed;
 }
 
+export function composeConfig(...configs: SetupConfigPreset[]): BroSetupConfig {
+  return composeSetupConfigs(configs, true);
+}
+
 /** Apply the same replacement rule across already-evaluated layers. The
- *  input order is lowest precedence first (`local` last in BRO-64). */
+ *  input order is lowest precedence first (`local` last in BRO-64). Layers
+ *  are operator legislation, not presets, so the preset cap-raise ban does
+ *  not apply here. */
 export function layerSetupConfigs(configs: readonly BroSetupConfig[]): BroSetupConfig {
-  return composeConfig(...configs);
+  return composeSetupConfigs(configs, false);
 }
 
 interface ShapeFailure {
@@ -445,17 +474,58 @@ function validateSkills(input: { value: unknown; path: string }): void {
   }
 }
 
+function finiteRatio(value: unknown): boolean {
+  if (typeof value !== 'number') return false;
+  if (!Number.isFinite(value)) return false;
+  if (value <= 0) return false;
+  return value <= 1;
+}
+
+function positiveIntegerValue(value: unknown): boolean {
+  if (typeof value !== 'number') return false;
+  if (!Number.isSafeInteger(value)) return false;
+  return value > 0;
+}
+
+interface DecideScalarRule {
+  key: 'priorityTable' | 'metaBudgetRatio' | 'shadowLogMaxBytes';
+  valid: (value: unknown) => boolean;
+  issue: string;
+}
+
+const DECIDE_SCALAR_RULES: readonly DecideScalarRule[] = [
+  { key: 'priorityTable', valid: Array.isArray, issue: 'decide.priorityTable must be an array' },
+  {
+    key: 'metaBudgetRatio',
+    valid: finiteRatio,
+    issue: 'decide.metaBudgetRatio must be a finite ratio in (0, 1]',
+  },
+  {
+    key: 'shadowLogMaxBytes',
+    valid: positiveIntegerValue,
+    issue: 'decide.shadowLogMaxBytes must be a positive safe integer',
+  },
+];
+
+function invalidDecideScalar(row: Record<string, unknown>): DecideScalarRule | undefined {
+  for (const rule of DECIDE_SCALAR_RULES) {
+    const field = Object.getOwnPropertyDescriptor(row, rule.key)?.value;
+    if (field === undefined) continue;
+    if (!rule.valid(field)) return rule;
+  }
+  return undefined;
+}
+
 function validateDecide(input: { value: unknown; path: string }): void {
   if (!isObject(input.value)) invalidShape({ path: input.path, issue: 'decide must be an object' });
   requireKnownKeys({
     value: input.value,
-    allowed: ['priorityTable'],
+    allowed: ['priorityTable', 'metaBudgetRatio', 'shadowLogMaxBytes'],
     path: input.path,
     where: 'decide',
   });
-  if (input.value.priorityTable !== undefined && !Array.isArray(input.value.priorityTable)) {
-    invalidShape({ path: input.path, issue: 'decide.priorityTable must be an array' });
-  }
+  const invalid = invalidDecideScalar(input.value);
+  if (invalid !== undefined) invalidShape({ path: input.path, issue: invalid.issue });
 }
 
 /** Validate that an evaluated default export is exactly BRO-64 v1 data.

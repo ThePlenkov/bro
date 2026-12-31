@@ -6273,6 +6273,25 @@ function fleetRouter(raw) {
 		mode
 	};
 }
+BigInt(Number.MAX_SAFE_INTEGER);
+Object.freeze({
+	arbiter: Object.freeze({
+		fallback: "static-priority-table",
+		fix: "use the locked static priority table for this attention decision"
+	}),
+	advisor: Object.freeze({
+		fallback: "unavailable",
+		fix: "start a fresh session or explicitly legislate a higher decide.metaBudgetRatio before invoking the advisor again"
+	}),
+	scorer: Object.freeze({
+		fallback: "deterministic-scoring",
+		fix: "scorer spend is arena cost and is exempt from the session meta-meter"
+	}),
+	router: Object.freeze({
+		fallback: "mechanical-router-default",
+		fix: "use bootstrap-core’s hardcoded mechanical router default"
+	})
+});
 // packages/core/src/tree-manifest.ts
 /** Byte order of the UTF-8 encoding — NOT UTF-16 code units. For ASCII
 *  the two agree; for non-ASCII paths they do not, and the spec sorts by
@@ -10623,6 +10642,10 @@ const DECISION_ROLES = Object.freeze([
 ]);
 const DECISION_ROLE_SLOT_CONTRACTS = Object.freeze(DECISION_ROLES.map((row) => row.contract));
 immutableMap(DECISION_ROLES.map((row) => [row.slotId, row]));
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 [...Object.freeze([
 	"info",
 	"warn",

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   canonicalTrustRepoRoot,
   CommandError,
+  DECISION_POLICY_PROJECTION_KEY,
   hashPluginTree,
   STATIC_PRIORITY_PROJECTION_KEY,
   verifyStaticPriorityProjection,
@@ -153,6 +154,8 @@ test('bare --facade-lock resolves decide.priorityTable from local setup config i
       main,
       `export default ${JSON.stringify({
         decide: {
+          metaBudgetRatio: 0.04,
+          shadowLogMaxBytes: 1024 * 1024,
           priorityTable: [
             {
               eventType: '@broject/event.command.post',
@@ -176,6 +179,11 @@ test('bare --facade-lock resolves decide.priorityTable from local setup config i
       rows.map(row => [row.eventType, row.maxAdvisory]),
       [['@broject/event.command.post', 2]]
     );
+    assert.deepEqual(lock.projections[DECISION_POLICY_PROJECTION_KEY], {
+      schema: 'bro-68.decisionPolicy.v1',
+      metaBudgetRatio: 0.04,
+      shadowLogMaxBytes: 1024 * 1024,
+    });
   });
 });
 

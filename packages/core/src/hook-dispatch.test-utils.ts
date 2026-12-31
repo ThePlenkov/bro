@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createEmptyLock, type BroLock } from './bro-lock.ts';
+import { InMemoryDecisionShadowLog, type DecisionShadowLog } from './decision-shadow-log.ts';
 import {
   HookDispatcher,
   type HookCatalogEntry,
@@ -7,6 +8,11 @@ import {
   type HookPluginHandlers,
 } from './hook-dispatch.ts';
 import type { JsonValue } from './hook-event.ts';
+import {
+  createStaticPriorityProjection,
+  STATIC_PRIORITY_PROJECTION_KEY,
+  type StaticPriorityRow,
+} from './priority-table.ts';
 import type { EventSlotContract } from './slot-contract.ts';
 
 export const EVENT_ID = '@broject/event.command.pre';
@@ -55,6 +61,7 @@ export interface DispatcherInput {
   contract?: EventSlotContract;
   lock?: BroLock;
   journal?: HookEventJournal;
+  shadowLog?: DecisionShadowLog;
 }
 
 export function dispatcher(input: DispatcherInput = {}): HookDispatcher {
@@ -67,7 +74,8 @@ export function dispatcher(input: DispatcherInput = {}): HookDispatcher {
     ]),
     handlers: input.handlers ?? new Map(),
     ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
-    repoStateHash: 'repo-state',
+    repoStateHash: '0'.repeat(64),
+    shadowLog: input.shadowLog ?? new InMemoryDecisionShadowLog(),
     ...(input.journal === undefined ? {} : { journal: input.journal }),
     now: () => 1_767_000_000_000,
   });
@@ -145,4 +153,61 @@ export function recordingOrderingHandlers(
     });
   }
   return handlers;
+}
+
+export function commandPostPayload(): JsonValue {
+  return {
+    command: { id: 'command-1', name: 'review', argv: [], cwd: '/repo' },
+    sessionId: 'session-1',
+    result: { exitCode: 0, durationMs: 3 },
+  };
+}
+
+function attentionFor(messageId: string) {
+  return { messageId, severity: 'warn' as const, text: messageId };
+}
+
+export function transformAttention(messageId: string, text = messageId): HookPluginHandlers {
+  return {
+    transform: context => ({
+      payload: context.payload,
+      attention: [{ ...attentionFor(messageId), text }],
+    }),
+  };
+}
+
+export function lockWithPriority(
+  tables: Record<string, ReturnType<typeof ordering>>,
+  rows: StaticPriorityRow[],
+  projectionOverride?: unknown
+): BroLock {
+  const lock = lockWith(tables);
+  lock.projections = {
+    ...lock.projections,
+    [STATIC_PRIORITY_PROJECTION_KEY]: projectionOverride ?? createStaticPriorityProjection(rows),
+  };
+  return lock;
+}
+
+export function advisoryPriorityLock(): BroLock {
+  return lockWithPriority(
+    Object.fromEntries([
+      ['@broject/event.command.post', ordering({ transform: ['plugin.a', 'plugin.b'] })],
+    ]),
+    [
+      {
+        eventType: '@broject/event.command.post',
+        pluginId: 'plugin.a',
+        severity: '*',
+        rank: 20,
+      },
+      {
+        eventType: '@broject/event.command.post',
+        pluginId: 'plugin.b',
+        severity: '*',
+        rank: 5,
+      },
+      { eventType: '*', pluginId: '*', severity: '*', rank: 100, maxAdvisory: 1 },
+    ]
+  );
 }

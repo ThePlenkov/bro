@@ -8,7 +8,9 @@
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
+  createDecisionPolicyProjection,
   createStaticPriorityProjection,
+  DECISION_POLICY_PROJECTION_KEY,
   loadSetupConfig,
   type ProjectConfigTrustResolution,
   type ResolutionInputFile,
@@ -95,8 +97,20 @@ function setupResolutionSections(
   };
 }
 
-function staticPriorityProjections(rows: Parameters<typeof createStaticPriorityProjection>[0]) {
-  return { [STATIC_PRIORITY_PROJECTION_KEY]: createStaticPriorityProjection(rows) };
+function decisionProjections(config: ReturnType<typeof loadSetupConfig>['config']) {
+  return {
+    [STATIC_PRIORITY_PROJECTION_KEY]: createStaticPriorityProjection(
+      config.decide?.priorityTable ?? []
+    ),
+    [DECISION_POLICY_PROJECTION_KEY]: createDecisionPolicyProjection({
+      ...(config.decide?.metaBudgetRatio === undefined
+        ? {}
+        : { metaBudgetRatio: config.decide.metaBudgetRatio }),
+      ...(config.decide?.shadowLogMaxBytes === undefined
+        ? {}
+        : { shadowLogMaxBytes: config.decide.shadowLogMaxBytes }),
+    }),
+  };
 }
 
 function facadeInputFromSetupConfig(
@@ -110,7 +124,7 @@ function facadeInputFromSetupConfig(
       projectConfigTrusted: setupConfig.projectConfigTrusted,
       projections: {
         [REGISTRY_SOURCES_PROJECTION_KEY]: registries.projection,
-        ...staticPriorityProjections(setupConfig.config.decide?.priorityTable ?? []),
+        ...decisionProjections(setupConfig.config),
       },
     },
     diagnostics: registries.diagnostics,
