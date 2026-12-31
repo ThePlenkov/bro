@@ -16,6 +16,10 @@ export interface GitTryBoundedOptions {
    *  terminated. Callers that consume repository-controlled content must
    *  pass an explicit domain bound. */
   maxOutputBytes?: number;
+  /** Additional child-environment overrides for one security-sensitive
+   *  invocation. Repo-variable deletion below still applies when `-C` selects
+   *  a repository. */
+  env?: Record<string, string>;
 }
 
 export interface GitTryBoundedResult {
@@ -39,9 +43,12 @@ function decodeGitOutput(bytes: Buffer): string {
 /** The same `git -C` environment boundary as git.ts: inherited GIT_DIR and
  *  worktree variables must never retarget a repository-selected subprocess.
  *  The fixed deletions mirror GIT_REPO_ENV without computed object access. */
-function boundedRepoEnv(args: string[]): NodeJS.ProcessEnv | undefined {
-  if (!args.includes('-C')) return undefined;
-  const env = { ...process.env };
+function boundedRepoEnv(
+  args: string[],
+  overrides: Record<string, string> | undefined
+): NodeJS.ProcessEnv | undefined {
+  if (!args.includes('-C') && overrides === undefined) return undefined;
+  const env = { ...process.env, ...overrides };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
   delete env.GIT_COMMON_DIR;
@@ -76,7 +83,7 @@ export function gitTryBounded(
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     encoding: 'buffer',
-    env: boundedRepoEnv(args),
+    env: boundedRepoEnv(args, options.env),
     timeout: options.timeoutMs,
     maxBuffer: options.maxOutputBytes ?? DEFAULT_GIT_OUTPUT_MAX_BYTES,
   });

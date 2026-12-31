@@ -5,9 +5,9 @@
  * `marketplace.json`, schema version 1. This module owns that manifest's
  * closed shape and the setup-time git cache mechanics. Namespace ownership
  * and multi-source config live in `registry-sources`; alias expansion lives
- * in setup resolution. Plugin artifact download is a later BRO-65 slice;
- * resolution still receives already-materialized artifact trees through
- * BRO-63's input pipeline.
+ * in setup resolution. Pinned artifact-commit retrieval reuses the same
+ * bare-cache transport here; archive extraction, tree verification, and
+ * content-addressed promotion live in `artifact-fetch`.
  */
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -19,7 +19,7 @@ import {
   type GitTryBoundedResult,
   gitTryBounded,
 } from './git-bounded.ts';
-import { ioPathKind } from './io.ts';
+import { ioLstatKind, ioPathKind, ioReadDirRaw } from './io.ts';
 import { isRegistryNamespace, isRegistryPluginName } from './registry-names.ts';
 import { isSlotId } from './slot-contract.ts';
 import { SetupResolutionError, type SetupDiagnostic } from './setup-error.ts';
@@ -411,6 +411,10 @@ export interface RegistryFetchOptions {
   cacheRoot?: string;
   timeoutMs?: number;
   maxIndexBytes?: number;
+  /** Artifact-only cache admission bound. Unlike `maxIndexBytes` (the
+   *  marketplace.json text bound), this bounds the pinned artifact object
+   *  cache before archive bytes are produced. */
+  maxArtifactBytes?: number;
   /** Test seam for deterministic transport-failure injection. Production
    *  callers use the bounded git runner. */
   git?: RegistryGitRunner;
@@ -450,6 +454,7 @@ interface FetchContext {
   cachePath: string;
   timeoutMs: number;
   maxIndexBytes: number;
+  maxArtifactBytes?: number;
   git: RegistryGitRunner;
   missingPinPolicy: 'fetch' | 'cache-only';
 }
@@ -472,6 +477,8 @@ function displayUrl(url: string): string {
   if (parsed === null) return httpSpelled(url) ? 'invalid-http-url' : url;
   parsed.username = '';
   parsed.password = '';
+  parsed.search = '';
+  parsed.hash = '';
   return parsed.toString();
 }
 
@@ -1010,13 +1017,34 @@ function offlineCacheResult(ctx: FetchContext, cause: string): FetchedRegistry |
   };
 }
 
+function positiveIntegerBound(value: number): boolean {
+  if (!Number.isInteger(value)) return false;
+  return value > 0;
+}
+
+function optionalPositiveIntegerBound(value: number | undefined): boolean {
+  if (value === undefined) return true;
+  return positiveIntegerBound(value);
+}
+
+function fetchBoundsValid(
+  timeoutMs: number,
+  maxIndexBytes: number,
+  maxArtifactBytes?: number
+): boolean {
+  return [
+    positiveIntegerBound(timeoutMs),
+    positiveIntegerBound(maxIndexBytes),
+    optionalPositiveIntegerBound(maxArtifactBytes),
+  ].every(Boolean);
+}
+
 function fetchContext(source: GitRegistrySource, options: RegistryFetchOptions): FetchContext {
   const cacheRoot = options.cacheRoot ?? registryCacheRoot();
   const timeoutMs = options.timeoutMs ?? DEFAULT_REGISTRY_FETCH_TIMEOUT_MS;
   const maxIndexBytes = options.maxIndexBytes ?? REGISTRY_INDEX_MAX_BYTES;
-  const timeoutValid = Number.isInteger(timeoutMs) && timeoutMs > 0;
-  const maxIndexValid = Number.isInteger(maxIndexBytes) && maxIndexBytes > 0;
-  if (!timeoutValid || !maxIndexValid) {
+  const maxArtifactBytes = options.maxArtifactBytes;
+  if (!fetchBoundsValid(timeoutMs, maxIndexBytes, maxArtifactBytes)) {
     registryFailure({
       code: 'registry.fetch_options_invalid',
       message: 'registry fetch bounds must be positive integers',
@@ -1035,6 +1063,7 @@ function fetchContext(source: GitRegistrySource, options: RegistryFetchOptions):
     cachePath: registryCachePath({ url: source.url, cacheRoot }),
     timeoutMs,
     maxIndexBytes,
+    ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }),
     git: options.git ?? gitTryBounded,
     missingPinPolicy: 'fetch',
   };
@@ -1061,6 +1090,176 @@ function refreshCustomRefOrOffline(ctx: FetchContext): FetchedRegistry | null {
   const cached = offlineCacheResult(ctx, cause);
   if (cached !== null) return cached;
   fetchFailure(ctx, { operation: 'fetch', result: customRefresh });
+}
+
+export interface FetchedGitArtifactCommit {
+  source: GitRegistrySource;
+  cachePath: string;
+  /** The exact pinned commit requested by the artifact record. */
+  revision: string;
+  offlineCache: boolean;
+  diagnostics: SetupDiagnostic[];
+}
+
+const UTF8_CACHE_NAME = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function cacheEntryName(ctx: FetchContext, bytes: Buffer): string {
+  try {
+    return UTF8_CACHE_NAME.decode(bytes);
+  } catch {
+    registryFailure({
+      code: 'registry.cache_invalid',
+      message: 'artifact git object cache contains a non-UTF-8 entry name',
+      provenance: { ...sourceDetails(ctx.source), cachePath: ctx.cachePath },
+      extra: { entryNameHex: bytes.toString('hex') },
+    });
+  }
+}
+
+function cachePathBytes(ctx: FetchContext, path: string, maxBytes: number): number {
+  const stat = ioLstatKind(path);
+  if (stat.symbolicLink) {
+    registryFailure({
+      code: 'registry.cache_invalid',
+      message: 'artifact git object cache contains a symbolic link',
+      provenance: { ...sourceDetails(ctx.source), cachePath: ctx.cachePath },
+      extra: { objectPath: path },
+    });
+  }
+  if (!stat.directory) return stat.size;
+  let bytes = 0;
+  for (const entry of ioReadDirRaw(path)) {
+    bytes += cachePathBytes(ctx, join(path, cacheEntryName(ctx, entry.name)), maxBytes);
+    if (bytes > maxBytes) return bytes;
+  }
+  return bytes;
+}
+
+function artifactObjectRoot(ctx: FetchContext): string {
+  const objectRoot = join(ctx.cachePath, 'objects');
+  if (ioPathKind(objectRoot) === 'directory') return objectRoot;
+  registryFailure({
+    code: 'registry.cache_invalid',
+    message: 'artifact git object cache is missing its objects directory',
+    provenance: { ...sourceDetails(ctx.source), cachePath: ctx.cachePath },
+  });
+}
+
+/** Logical cache admission check. The walk never follows links and stops as
+ *  soon as the bound is exceeded, so an overlarge object store cannot first
+ *  force unbounded scanning work. */
+function artifactCacheExceeds(ctx: FetchContext, maxBytes: number): boolean {
+  return cachePathBytes(ctx, artifactObjectRoot(ctx), maxBytes) > maxBytes;
+}
+
+function enforceArtifactCacheBound(ctx: FetchContext): void {
+  const maxBytes = ctx.maxArtifactBytes;
+  if (maxBytes === undefined) return;
+  if (!artifactCacheExceeds(ctx, maxBytes)) return;
+  registryFailure({
+    code: 'registry.artifact_cache_too_large',
+    message: 'artifact git object cache exceeds its byte bound',
+    provenance: { ...sourceDetails(ctx.source), cachePath: ctx.cachePath },
+    extra: { maxBytes },
+  });
+}
+
+function initializeArtifactBareCache(ctx: FetchContext): void {
+  const initialized = invokeGit(ctx, ['init', '--bare', '--quiet', '--', ctx.cachePath], 1024);
+  if (!transportFailed(initialized)) return;
+  registryFailure({
+    code: 'registry.cache_invalid',
+    message: 'artifact git object cache could not be initialized',
+    provenance: { ...sourceDetails(ctx.source), cachePath: ctx.cachePath },
+    extra: { cause: resultCause(initialized, ctx.source) },
+  });
+}
+
+function fetchPinnedArtifactCommit(
+  ctx: FetchContext,
+  object: RegistryObjectName
+): GitTryBoundedResult {
+  return invokeGit(ctx, [
+    '-C',
+    ctx.cachePath,
+    'fetch',
+    '--force',
+    '--quiet',
+    '--depth=1',
+    '--',
+    ctx.source.url,
+    object.objectName,
+  ]);
+}
+
+function artifactOfflineCacheResult(
+  ctx: FetchContext,
+  cause: string
+): FetchedGitArtifactCommit | null {
+  const pinned = ctx.source.ref;
+  if (!isNetworkFailure(cause)) return null;
+  if (pinned === undefined) return null;
+  if (!isFullCommitSha(pinned)) return null;
+  if (!cachedCommitExists(ctx, { objectName: pinned })) return null;
+  const revision = peelCommit(ctx, pinned);
+  const warning: SetupDiagnostic = {
+    code: 'fetch.artifact_offline_cache',
+    severity: 'warning',
+    message: `artifact git source ${ctx.source.name} is using its cached pinned commit because the network is unreachable`,
+    details: {
+      ...provenanceDetails({
+        ...sourceDetails(ctx.source),
+        revision,
+        cachePath: ctx.cachePath,
+      }),
+      cause,
+    },
+  };
+  return {
+    source: ctx.source,
+    cachePath: ctx.cachePath,
+    revision,
+    offlineCache: true,
+    diagnostics: [warning],
+  };
+}
+
+/** Fetch one pinned artifact commit through BRO-65.1's bare-cache
+ *  machinery. The returned repository is never checked out: artifact
+ *  materialization reads `git archive` bytes from the bare cache, so no
+ *  repository hook, smudge filter, or working-tree mutation participates in
+ *  setup. Unlike floating registry refs, artifact records are commit-pinned;
+ *  cache fallback is therefore exact and content-equivalent. */
+export function fetchGitArtifactCommit(
+  sourceInput: GitRegistrySource,
+  options: RegistryFetchOptions = {}
+): FetchedGitArtifactCommit {
+  validateSource(sourceInput);
+  const source = { ...sourceInput };
+  const ctx = fetchContext(source, options);
+  const pinned = ctx.source.ref;
+  if (pinned === undefined || !isFullCommitSha(pinned)) {
+    revisionFailure(ctx, 'registry.ref_invalid', 'artifact git ref is not a full pinned commit', {
+      ...(pinned === undefined ? {} : { ref: pinned }),
+    });
+  }
+  if (inspectCache(ctx) === 'absent') initializeArtifactBareCache(ctx);
+  enforceArtifactCacheBound(ctx);
+  const refresh = fetchPinnedArtifactCommit(ctx, { objectName: pinned });
+  if (transportFailed(refresh)) {
+    enforceArtifactCacheBound(ctx);
+    const cached = artifactOfflineCacheResult(ctx, resultCause(refresh, ctx.source));
+    if (cached !== null) return cached;
+    fetchFailure(ctx, { operation: 'fetch', result: refresh });
+  }
+  enforceArtifactCacheBound(ctx);
+  return {
+    source,
+    cachePath: ctx.cachePath,
+    revision: peelCommit(ctx, pinned),
+    offlineCache: false,
+    diagnostics: [],
+  };
 }
 
 /** Fetch and parse one git-backed registry. The repository cache is bare:

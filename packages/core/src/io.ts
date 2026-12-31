@@ -24,6 +24,10 @@
  *  5. Git-reported worktree entries below a caller-resolved repository
  *     root — repository-state hashing inspects entry type and reads a
  *     symlink's own target bytes without following the link.
+ *  6. Operator-owned artifact cache and staging trees — archive entry
+ *     paths are canonicalized and collision-checked before joining below
+ *     a cache-local root, and the content-addressed canonical tree is
+ *     replaced only after its extracted bytes verify against the pin.
  *
  *  The legacy fs calls elsewhere in core predate this seam and migrate
  *  into it as their slices are touched — do not replicate the old
@@ -44,6 +48,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -61,6 +66,32 @@ export function ioEnsureParent(path: string): void {
 export function ioWriteText(path: string, content: string): void {
   // NOSONAR tssecurity:S8707 — same path class as ioEnsureParent
   writeFileSync(path, content, 'utf8');
+}
+
+/** Ensure one operator-owned cache or staging directory exists. Artifact
+ *  extraction path elements are validated by the caller before they are
+ *  joined below this root. */
+export function ioEnsureDirectory(path: string): void {
+  // NOSONAR tssecurity:S8707 — operator-owned cache/staging boundary; see module header
+  mkdirSync(path, { recursive: true });
+}
+
+/** Write one artifact payload file inside the operator-owned extraction
+ *  staging tree. The mode is normalized by the tar reader to the tree
+ *  manifest's 644/755 alphabet before it reaches this seam. */
+export function ioWriteArtifactBytes(path: string, content: Buffer, mode: 0o644 | 0o755): void {
+  ioEnsureParent(path);
+  // NOSONAR tssecurity:S8707 — extraction paths are root-contained and validated before writing
+  writeFileSync(path, content, { mode });
+}
+
+/** Remove one operator-owned artifact staging tree or one canonical cache
+ *  tree already proven not to match its content address. A verified staging
+ *  tree is renamed into place only after this removal, so deletion is never
+ *  used as an unauthenticated cache mutation path. */
+export function ioRemoveArtifactTree(path: string): void {
+  // NOSONAR tssecurity:S8707 — operator-owned artifact staging boundary; see module header
+  rmSync(path, { recursive: true, force: true });
 }
 
 /** Atomic same-directory rename — both ends are the operator-owned
@@ -194,6 +225,8 @@ export function ioReadRegularFileBytes(path: string): { bytes: Buffer; mode: num
 
 export interface IoLstatKind {
   mode: number;
+  /** Logical byte size in the non-following directory entry view. */
+  size: number;
   regularFile: boolean;
   directory: boolean;
   symbolicLink: boolean;
@@ -215,6 +248,7 @@ export function ioLstatKind(path: string, options: IoLstatOptions = {}): IoLstat
   const stat = lstatSync(path);
   const kind: IoLstatKind = {
     mode: stat.mode,
+    size: stat.size,
     regularFile: stat.isFile(),
     directory: stat.isDirectory(),
     symbolicLink: stat.isSymbolicLink(),

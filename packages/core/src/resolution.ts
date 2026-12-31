@@ -59,6 +59,12 @@ export interface PluginImplementationFact {
   phases?: EventPhase[];
 }
 
+/** Network/materialization facts copied from the registry artifact record.
+ *  The pin itself remains `treeHash` on the origin; this object only says
+ *  which immutable transport object must produce that tree. */
+export type RegistryArtifactLocator =
+  { type: 'tarball'; url: string } | { type: 'git'; url: string; ref: string };
+
 export type PluginArtifactOrigin =
   // `core` artifacts ship inside bro itself: there is no external pin to
   // compare against and no operator-supplied hash field at all — setup
@@ -70,7 +76,11 @@ export type PluginArtifactOrigin =
       registry: 'official' | 'private' | 'wild';
       source: string;
       treeHash: string;
-      /** Already-fetched tree. Absent means BRO-65 network fetch is required. */
+      /** Registry artifact transport facts. BRO-66 materializes these into
+       *  `artifactPath` before the synchronous verification pipeline runs. */
+      artifact?: RegistryArtifactLocator;
+      /** Already-fetched tree. Absent means BRO-66 artifact materialization
+       *  must run before verification. */
       artifactPath?: string;
       signature?: string;
       untrusted?: boolean;
@@ -380,8 +390,8 @@ function verifyOneArtifact(
   if (path === null) {
     fatal(
       diagnostic(
-        'fetch.registry_unsupported',
-        `${plugin.ref} requires registry fetch, which is BRO-65 scope in v1`,
+        'fetch.artifact_unfetched',
+        `${plugin.ref} registry artifact has not been materialized by BRO-66 fetch`,
         {
           plugin: plugin.ref,
           details: { source: plugin.origin.type === 'registry' ? plugin.origin.source : '' },

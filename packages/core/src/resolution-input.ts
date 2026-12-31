@@ -147,12 +147,22 @@ const fileOrigin = objectOf({
   treeHash: nonEmptyStringSpec,
   untrusted: optional(booleanSpec),
 });
+const tarballArtifactLocator = objectOf({
+  type: literal('tarball'),
+  url: nonEmptyStringSpec,
+});
+const gitArtifactLocator = objectOf({
+  type: literal('git'),
+  url: nonEmptyStringSpec,
+  ref: nonEmptyStringSpec,
+});
 const registryOrigin = objectOf({
   type: literal('registry'),
   registry: oneOf(['official', 'private', 'wild']),
   source: nonEmptyStringSpec,
   treeHash: nonEmptyStringSpec,
-  artifactPath: optional(stringSpec),
+  artifact: optional({ kind: 'anyOf', of: [tarballArtifactLocator, gitArtifactLocator] }),
+  artifactPath: optional(nonEmptyStringSpec),
   signature: optional(stringSpec),
   untrusted: optional(booleanSpec),
 });

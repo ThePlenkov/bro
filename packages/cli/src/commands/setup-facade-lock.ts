@@ -23,6 +23,7 @@ import {
   STATIC_PRIORITY_PROJECTION_KEY,
   TRUST_PROJECT_CONFIG_ENV,
 } from '@broject/core';
+import { materializeResolutionArtifacts } from '@broject/core/artifact-fetch';
 import {
   REGISTRY_SOURCES_PROJECTION_KEY,
   resolveRegistrySources,
@@ -177,6 +178,7 @@ export async function runFacadeLockResolution(
   dryRun = false
 ): Promise<void> {
   let inputDiagnostics: SetupDiagnostic[] = [];
+  let materializedDiagnostics: SetupDiagnostic[] = [];
   try {
     const loaded = await facadeResolutionInput(inputPath);
     inputDiagnostics = loaded.diagnostics;
@@ -184,14 +186,20 @@ export async function runFacadeLockResolution(
       ...loaded.input,
       coreVersion: loaded.input.coreVersion ?? cliVersion(),
     };
-    const emitted = runBroLockSetup(input, { check: checkOnly, dryRun, cwd: process.cwd() });
+    const materialized = await materializeResolutionArtifacts(input);
+    materializedDiagnostics = materialized.diagnostics;
+    const emitted = runBroLockSetup(materialized.input, {
+      check: checkOnly,
+      dryRun,
+      cwd: process.cwd(),
+    });
     console.error(
       JSON.stringify({
         event: 'bro.setup.resolution',
         outcome: emitted.outcome,
         lockPath: emitted.lockPath,
         summary: emitted.summary,
-        diagnostics: [...loaded.diagnostics, ...emitted.diagnostics],
+        diagnostics: [...loaded.diagnostics, ...materialized.diagnostics, ...emitted.diagnostics],
         ...ciTrustLog(loaded.trust),
       })
     );
@@ -200,7 +208,7 @@ export async function runFacadeLockResolution(
       console.error(
         JSON.stringify({
           event: 'bro.setup.resolution',
-          diagnostics: [...err.diagnostics, ...inputDiagnostics],
+          diagnostics: [...inputDiagnostics, ...materializedDiagnostics, ...err.diagnostics],
         })
       );
       runtimeFailure();
