@@ -166,9 +166,11 @@ function tokenDigest(token: string): Buffer {
 }
 
 function bearerMatches(header: string | string[] | undefined, token: string): boolean {
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
-  const presented = header.slice('Bearer '.length);
-  if (presented.length === 0) return false;
+  if (typeof header !== 'string') return false;
+  // RFC 7235: the auth scheme is case-insensitive; the token itself is not.
+  const match = /^bearer (\S+)$/i.exec(header);
+  if (match === null) return false;
+  const presented = match[1] as string;
   return timingSafeEqual(tokenDigest(presented), tokenDigest(token));
 }
 

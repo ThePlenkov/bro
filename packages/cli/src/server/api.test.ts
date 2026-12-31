@@ -102,6 +102,19 @@ test('a missing lockfile boots as the zero-plugin surface with explicit lifecycl
   await server.stop();
 });
 
+test('the bearer auth scheme is case-insensitive per RFC 7235', async () => {
+  const server = await startServer(lockPath());
+  const address = server.address;
+  assert.ok(address !== null);
+  for (const scheme of ['bearer', 'BEARER', 'Bearer']) {
+    const response: Response = await fetch(`${address.url}/api/v1/health`, {
+      headers: { authorization: `${scheme} ${TOKEN}` },
+    });
+    assert.equal(response.status, 200, scheme);
+  }
+  await server.stop();
+});
+
 test('projected command and query routes mount with lockfile provenance and loud 501 execution', async () => {
   const path = lockPath();
   writeProjectedLock(path);
