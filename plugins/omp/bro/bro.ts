@@ -10694,6 +10694,39 @@ const TASK_QUERY_SLOT_CONTRACT = Object.freeze({
 });
 /** The complete task-facade slot declaration, in spec-table order. */
 const TASK_SLOT_CONTRACTS = Object.freeze([TASK_COMMAND_SLOT_CONTRACT, TASK_QUERY_SLOT_CONTRACT]);
+const PROJECT_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "project.query",
+	semver: "1.0.0",
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: 5e3,
+	onError: "fail-open-with-provenance"
+});
+/** The complete project-facade slot declaration, in spec-table order. */
+const PROJECT_SLOT_CONTRACTS = Object.freeze([PROJECT_QUERY_SLOT_CONTRACT]);
+// packages/core/src/coordinate-facade.ts
+const COORDINATE_FACADE_SEMVER = "1.0.0";
+const COORDINATE_COMMAND_TIMEOUT_MS = 1e4;
+const COORDINATE_EVENTS_TIMEOUT_MS = 2e3;
+const COORDINATE_COMMAND_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "coordinate.command",
+	semver: COORDINATE_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: COORDINATE_COMMAND_TIMEOUT_MS
+});
+const COORDINATE_EVENTS_SLOT_CONTRACT = Object.freeze({
+	shape: "event",
+	id: "coordinate.events",
+	semver: COORDINATE_FACADE_SEMVER,
+	supportedModes: Object.freeze(["multi"]),
+	phases: Object.freeze(["observe"]),
+	maxReentrancyDepth: 0,
+	timeoutMs: COORDINATE_EVENTS_TIMEOUT_MS
+});
+/** The complete coordinate-facade slot declaration, in spec-table order. */
+const COORDINATE_SLOT_CONTRACTS = Object.freeze([COORDINATE_COMMAND_SLOT_CONTRACT, COORDINATE_EVENTS_SLOT_CONTRACT]);
 [...Object.freeze([
 	"info",
 	"warn",
@@ -11017,7 +11050,9 @@ immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
 new Map([
 	...CORE_HOOK_EVENT_CONTRACTS.entries(),
 	...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
+	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...PROJECT_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...COORDINATE_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
 ]);
 new TextDecoder("utf-8", { ignoreBOM: true });
 new TextDecoder("utf-8", {
