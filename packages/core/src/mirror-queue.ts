@@ -1,0 +1,535 @@
+/**
+ * mirror-queue — BRO-72's pure per-item pending-work mechanics. The queue
+ * coalesces observations by backend item id at the greatest arbitrary-precision
+ * sequence, keeps selection sticky only after projection, and produces a
+ * deterministic drain order without performing network I/O.
+ */
+import { evaluateMirrorSelection, type MirrorSelectionOptions } from './mirror-selection.ts';
+import {
+  isUnsignedDecimal,
+  requireMirrorEventV1,
+  type MirrorEventOp,
+  type MirrorEventV1,
+} from './mirror-event.ts';
+import { comparePathBytes } from './tree-manifest.ts';
+
+export const MIRROR_QUEUE_STATE_VERSION = 1;
+export const MIRROR_RETRY_BASE_MS = 1_000;
+export const MIRROR_RETRY_CAP_MS = 3_600_000;
+export const MIRROR_MAX_CONSECUTIVE_FAILURES = 8;
+
+export interface MirrorProjectKeyV1 {
+  ownerType: 'org' | 'user';
+  owner: string;
+  number: number;
+}
+
+/** The durable-state identity fixed by BRO-72. Any target or project identity
+ *  change is setup-time law and therefore selects a different state key. */
+export interface MirrorStateKeyV1 {
+  backend: string;
+  backendInstance: string;
+  apiUrl: string;
+  repository: string;
+  project: MirrorProjectKeyV1 | null;
+}
+
+export interface MirrorQueuedEventV1 {
+  event: MirrorEventV1;
+  consecutiveFailures: number;
+  /** Epoch milliseconds before which this item must not be drained. */
+  nextAttemptAt?: number;
+}
+
+export interface MirrorDeadLetterV1 {
+  backendId: string;
+  operation: MirrorEventOp;
+  sequence: string;
+  sanitizedHttpStatus: number | null;
+  code: string;
+  remediation: string;
+}
+
+export interface MirrorQueueItemV1 {
+  id: string;
+  /** True only after a non-delete projection success and until delete success. */
+  tracked: boolean;
+  /** A projected item's backend-delete memory; reappearing ids are projection dead letters. */
+  deleted: boolean;
+  appliedSequence?: string;
+  pending?: MirrorQueuedEventV1;
+  deadLetters: MirrorDeadLetterV1[];
+}
+
+export interface MirrorQueueStateV1 {
+  stateVersion: 1;
+  key: MirrorStateKeyV1;
+  cursor?: string;
+  /** Kept in UTF-8 byte order by every transition. */
+  items: MirrorQueueItemV1[];
+}
+
+export type MirrorEnqueueDisposition =
+  'enqueued' | 'replaced' | 'coalesced-stale' | 'dropped-stale' | 'dropped-unselected';
+
+export interface MirrorEnqueueResult {
+  state: MirrorQueueStateV1;
+  disposition: MirrorEnqueueDisposition;
+  selected: boolean;
+}
+
+export type MirrorApplyDisposition = 'applied' | 'superseded' | 'missing';
+
+export interface MirrorApplyResult {
+  state: MirrorQueueStateV1;
+  disposition: MirrorApplyDisposition;
+}
+
+export type MirrorFailureClass =
+  | 'network'
+  | 'rate-limit'
+  | 'server'
+  | 'authentication'
+  | 'invalid-configuration'
+  | 'duplicate-marker'
+  | 'other';
+
+export interface MirrorFailureInput {
+  class: MirrorFailureClass;
+  /** Numeric status only — never a response body, header map, token, or URL. */
+  sanitizedHttpStatus?: number;
+  /** Honor a parsed Retry-After exactly when the projection layer has one. */
+  retryAfterMs?: number;
+  remediation?: string;
+}
+
+export type MirrorFailureDisposition = 'pending' | 'dead-letter' | 'stale' | 'missing';
+
+export interface MirrorFailureResult {
+  state: MirrorQueueStateV1;
+  disposition: MirrorFailureDisposition;
+  deadLetter?: MirrorDeadLetterV1;
+}
+
+interface PendingRow {
+  itemId: string;
+  queued: MirrorQueuedEventV1;
+}
+
+const DEAD_FAILURE_CLASSES: ReadonlySet<MirrorFailureClass> = new Set([
+  'authentication',
+  'invalid-configuration',
+  'duplicate-marker',
+]);
+
+const FAILURE_REMEDIATION: ReadonlyMap<MirrorFailureClass, string> = new Map([
+  ['authentication', 'refresh the configured token environment and run bro setup again'],
+  ['invalid-configuration', 'correct the locked mirror configuration and run full reconciliation'],
+  ['duplicate-marker', 'choose one canonical GitHub issue manually, then run full reconciliation'],
+  ['network', 'retry after connectivity returns'],
+  ['rate-limit', 'retry after the tracker rate limit resets'],
+  ['server', 'retry after the tracker service recovers'],
+  ['other', 'inspect the mirror diagnostic and run bro mirror sync after repair'],
+]);
+
+function normalizeUnsignedDecimal(value: string): string {
+  let firstSignificant = 0;
+  while (firstSignificant < value.length && value.charAt(firstSignificant) === '0') {
+    firstSignificant += 1;
+  }
+  return firstSignificant === value.length ? '0' : value.slice(firstSignificant);
+}
+
+/** Numeric ordering for arbitrary-precision unsigned decimal text. Digit
+ *  ASCII ordering is byte ordering; magnitude is decided by significant-digit
+ *  length before any digit comparison. */
+export function compareUnsignedDecimal(left: string, right: string): number {
+  if (!isUnsignedDecimal(left) || !isUnsignedDecimal(right)) {
+    throw new RangeError('unsigned decimal ordering requires unsigned decimal integer strings');
+  }
+  const a = normalizeUnsignedDecimal(left);
+  const b = normalizeUnsignedDecimal(right);
+  if (a.length !== b.length) return a.length - b.length;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function maxUnsignedDecimal(left: string, right: string): string {
+  return compareUnsignedDecimal(left, right) >= 0 ? left : right;
+}
+
+export function createMirrorQueueState(key: MirrorStateKeyV1): MirrorQueueStateV1 {
+  return { stateVersion: 1, key, items: [] };
+}
+
+function cloneState(state: MirrorQueueStateV1): MirrorQueueStateV1 {
+  return structuredClone(state);
+}
+
+function sortItems(state: MirrorQueueStateV1): void {
+  state.items.sort((left, right) => comparePathBytes(left.id, right.id));
+}
+
+function itemIndex(state: MirrorQueueStateV1, id: string): number {
+  return state.items.findIndex(item => item.id === id);
+}
+
+function itemAt(state: MirrorQueueStateV1, id: string): MirrorQueueItemV1 | undefined {
+  const index = itemIndex(state, id);
+  return index < 0 ? undefined : state.items.at(index);
+}
+
+function itemHasState(item: MirrorQueueItemV1): boolean {
+  return (
+    item.tracked ||
+    item.deleted ||
+    item.appliedSequence !== undefined ||
+    item.pending !== undefined ||
+    item.deadLetters.length > 0
+  );
+}
+
+function upsertItem(state: MirrorQueueStateV1, id: string): MirrorQueueItemV1 {
+  const existing = itemAt(state, id);
+  if (existing !== undefined) return existing;
+  const item: MirrorQueueItemV1 = { id, tracked: false, deleted: false, deadLetters: [] };
+  state.items.push(item);
+  return item;
+}
+
+function pruneEmptyItem(state: MirrorQueueStateV1, id: string): void {
+  const index = itemIndex(state, id);
+  const item = itemAt(state, id);
+  if (item !== undefined && !itemHasState(item)) state.items.splice(index, 1);
+}
+
+function eventItemId(event: MirrorEventV1): string {
+  return event.subject.id;
+}
+
+function effectiveSelected(
+  event: MirrorEventV1,
+  tracked: boolean,
+  options: MirrorSelectionOptions
+): boolean {
+  if (event.op === 'delete' || !('ancestors' in event.subject)) return tracked;
+  return evaluateMirrorSelection(event.subject, { ...options, tracked }).selected;
+}
+
+interface CursorAdvance {
+  state: MirrorQueueStateV1;
+  sequence: string;
+}
+
+function advanceCursor(advance: CursorAdvance): void {
+  advance.state.cursor =
+    advance.state.cursor === undefined
+      ? advance.sequence
+      : maxUnsignedDecimal(advance.state.cursor, advance.sequence);
+}
+
+function replacePending(
+  item: MirrorQueueItemV1,
+  event: MirrorEventV1,
+  selected: boolean
+): MirrorEnqueueDisposition {
+  if (!selected) {
+    delete item.pending;
+    return 'dropped-unselected';
+  }
+  const previous = item.pending;
+  item.pending = {
+    event,
+    consecutiveFailures: previous?.consecutiveFailures ?? 0,
+    ...(previous?.nextAttemptAt === undefined ? {} : { nextAttemptAt: previous.nextAttemptAt }),
+  };
+  return 'replaced';
+}
+
+function enqueueNewest(
+  state: MirrorQueueStateV1,
+  event: MirrorEventV1,
+  selected: boolean
+): MirrorEnqueueDisposition {
+  const id = eventItemId(event);
+  if (!selected) return 'dropped-unselected';
+  upsertItem(state, id).pending = { event, consecutiveFailures: 0 };
+  return 'enqueued';
+}
+
+function enqueueWithPending(
+  item: MirrorQueueItemV1,
+  event: MirrorEventV1,
+  selected: boolean
+): MirrorEnqueueDisposition {
+  const comparison = compareUnsignedDecimal(event.sequence, item.pending?.event.sequence ?? '0');
+  if (comparison <= 0) return 'coalesced-stale';
+  return replacePending(item, event, selected);
+}
+
+interface EnqueueDispositionInput {
+  state: MirrorQueueStateV1;
+  event: MirrorEventV1;
+  selected: boolean;
+  existing: MirrorQueueItemV1 | undefined;
+  staleApplied: boolean;
+}
+
+function enqueueDisposition(input: EnqueueDispositionInput): MirrorEnqueueDisposition {
+  if (input.existing?.pending !== undefined) {
+    return enqueueWithPending(input.existing, input.event, input.selected);
+  }
+  if (input.staleApplied) return 'dropped-stale';
+  return enqueueNewest(input.state, input.event, input.selected);
+}
+
+/** Durably represent one validated observation in pure state. The cursor moves
+ *  with the same state transition as the per-item outcome, so an acknowledged
+ *  event is always either pending work, already-covered stale work, or an
+ *  intentionally unselected no-op. Removing an opt-in cancels unprojected
+ *  pending work; it never untracks work whose projection already succeeded. */
+export function enqueueMirrorEvent(
+  input: MirrorQueueStateV1,
+  eventValue: unknown,
+  options: MirrorSelectionOptions = {}
+): MirrorEnqueueResult {
+  const event = requireMirrorEventV1(eventValue);
+  const state = cloneState(input);
+  const id = eventItemId(event);
+  const existing = itemAt(state, id);
+  const selected = effectiveSelected(event, existing?.tracked === true, options);
+  advanceCursor({ state, sequence: event.sequence });
+  const applied = existing?.appliedSequence;
+  const staleApplied =
+    existing?.pending === undefined &&
+    applied !== undefined &&
+    compareUnsignedDecimal(event.sequence, applied) <= 0;
+  const disposition = enqueueDisposition({ state, event, selected, existing, staleApplied });
+  pruneEmptyItem(state, id);
+  sortItems(state);
+  return { state, disposition, selected };
+}
+
+function updateAppliedSequence(item: MirrorQueueItemV1, sequence: string): void {
+  item.appliedSequence =
+    item.appliedSequence === undefined
+      ? sequence
+      : maxUnsignedDecimal(item.appliedSequence, sequence);
+}
+
+function applyTracking(item: MirrorQueueItemV1, event: MirrorEventV1): void {
+  if (event.op === 'delete') {
+    item.tracked = false;
+    item.deleted = true;
+    return;
+  }
+  item.tracked = true;
+}
+
+/** Record a successful projection of one drained event. Matching is by
+ *  `eventId`, so a newer coalesced pending event is never removed by an older
+ *  drain that raced it; the older success is then `superseded`, not lost. */
+export function markMirrorEventApplied(
+  input: MirrorQueueStateV1,
+  eventValue: unknown
+): MirrorApplyResult {
+  const event = requireMirrorEventV1(eventValue);
+  const state = cloneState(input);
+  const id = eventItemId(event);
+  const item = itemAt(state, id);
+  if (item === undefined) return { state, disposition: 'missing' };
+  updateAppliedSequence(item, event.sequence);
+  applyTracking(item, event);
+  const matching = item.pending?.event.eventId === event.eventId;
+  if (matching) delete item.pending;
+  pruneEmptyItem(state, id);
+  sortItems(state);
+  return { state, disposition: matching ? 'applied' : 'superseded' };
+}
+
+function finiteNonNegative(value: number): boolean {
+  return [Number.isFinite(value), value >= 0].every(Boolean);
+}
+
+function requireNonNegativeMs(value: number | undefined, name: string): void {
+  if (value === undefined) return;
+  if (finiteNonNegative(value)) return;
+  throw new RangeError(`${name} must be a finite non-negative millisecond count`);
+}
+
+function httpStatus(value: number): boolean {
+  return [Number.isInteger(value), value >= 100, value <= 599].every(Boolean);
+}
+
+function requireHttpStatus(value: number | undefined): void {
+  if (value === undefined) return;
+  if (httpStatus(value)) return;
+  throw new RangeError('sanitizedHttpStatus must be an integer HTTP status in [100, 599]');
+}
+
+function retryDelayMs(failures: number, retryAfterMs: number | undefined): number {
+  if (retryAfterMs !== undefined) return retryAfterMs;
+  return Math.min(MIRROR_RETRY_BASE_MS * 2 ** (failures - 1), MIRROR_RETRY_CAP_MS);
+}
+
+function deadLetterFor(
+  event: MirrorEventV1,
+  input: MirrorFailureInput,
+  failures: number
+): MirrorDeadLetterV1 {
+  const exhaustion = failures >= MIRROR_MAX_CONSECUTIVE_FAILURES;
+  const code = exhaustion ? 'mirror.item_failures' : `mirror.${input.class}`;
+  return {
+    backendId: eventItemId(event),
+    operation: event.op,
+    sequence: event.sequence,
+    sanitizedHttpStatus: input.sanitizedHttpStatus ?? null,
+    code,
+    remediation:
+      input.remediation ??
+      FAILURE_REMEDIATION.get(input.class) ??
+      'run bro mirror sync after repair',
+  };
+}
+
+/** Record one projection-attempt failure without dropping retryable work.
+ *  Network, rate-limit, server, and ordinary failures stay pending with a
+ *  durable backoff. Authentication, invalid configuration, duplicate markers,
+ *  and the eighth consecutive failure become explicit dead letters. */
+export function recordMirrorEventFailure(
+  input: MirrorQueueStateV1,
+  eventValue: unknown,
+  failure: MirrorFailureInput,
+  nowMs: number
+): MirrorFailureResult {
+  requireNonNegativeMs(nowMs, 'nowMs');
+  requireNonNegativeMs(failure.retryAfterMs, 'retryAfterMs');
+  requireHttpStatus(failure.sanitizedHttpStatus);
+  const event = requireMirrorEventV1(eventValue);
+  const state = cloneState(input);
+  const id = eventItemId(event);
+  const item = itemAt(state, id);
+  if (item === undefined) return { state, disposition: 'missing' };
+  if (item.pending?.event.eventId !== event.eventId) {
+    return { state, disposition: item.pending === undefined ? 'missing' : 'stale' };
+  }
+  const failures = item.pending.consecutiveFailures + 1;
+  const dead =
+    failures >= MIRROR_MAX_CONSECUTIVE_FAILURES || DEAD_FAILURE_CLASSES.has(failure.class);
+  if (!dead) {
+    item.pending.consecutiveFailures = failures;
+    item.pending.nextAttemptAt = nowMs + retryDelayMs(failures, failure.retryAfterMs);
+    return { state, disposition: 'pending' };
+  }
+  const letter = deadLetterFor(event, failure, failures);
+  item.deadLetters.push(letter);
+  delete item.pending;
+  sortItems(state);
+  return { state, disposition: 'dead-letter', deadLetter: letter };
+}
+
+function basePendingOrder(left: PendingRow, right: PendingRow): number {
+  const sequence = compareUnsignedDecimal(left.queued.event.sequence, right.queued.event.sequence);
+  if (sequence !== 0) return sequence;
+  const item = comparePathBytes(left.itemId, right.itemId);
+  return item !== 0
+    ? item
+    : comparePathBytes(left.queued.event.eventId, right.queued.event.eventId);
+}
+
+function pendingRows(state: MirrorQueueStateV1): PendingRow[] {
+  return state.items.flatMap(item =>
+    item.pending === undefined ? [] : [{ itemId: item.id, queued: item.pending }]
+  );
+}
+
+function ancestorIds(row: PendingRow): string[] {
+  const subject = row.queued.event.subject;
+  return 'ancestors' in subject ? subject.ancestors.map(ancestor => ancestor.id) : [];
+}
+
+function insertSorted(rows: PendingRow[], row: PendingRow): void {
+  const at = rows.findIndex(existing => basePendingOrder(row, existing) < 0);
+  if (at < 0) rows.push(row);
+  else rows.splice(at, 0, row);
+}
+
+interface Topology {
+  indegree: Map<string, number>;
+  dependents: Map<string, PendingRow[]>;
+  byId: Map<string, PendingRow>;
+}
+
+function buildTopology(rows: PendingRow[]): Topology {
+  const byId = new Map(rows.map(row => [row.itemId, row]));
+  const indegree = new Map(rows.map(row => [row.itemId, 0]));
+  const dependents = new Map<string, PendingRow[]>(rows.map(row => [row.itemId, []]));
+  for (const row of rows) {
+    for (const ancestorId of ancestorIds(row)) {
+      const ancestor = byId.get(ancestorId);
+      if (ancestor === undefined || ancestorId === row.itemId) continue;
+      indegree.set(row.itemId, (indegree.get(row.itemId) ?? 0) + 1);
+      dependents.get(ancestorId)?.push(row);
+    }
+  }
+  return { indegree, dependents, byId };
+}
+
+function initiallyReadyRows(topology: Topology): PendingRow[] {
+  const ready: PendingRow[] = [];
+  for (const row of topology.byId.values()) {
+    if ((topology.indegree.get(row.itemId) ?? 0) === 0) insertSorted(ready, row);
+  }
+  return ready;
+}
+
+function releaseDependents(row: PendingRow, topology: Topology, ready: PendingRow[]): void {
+  for (const dependent of topology.dependents.get(row.itemId) ?? []) {
+    const degree = (topology.indegree.get(dependent.itemId) ?? 0) - 1;
+    topology.indegree.set(dependent.itemId, degree);
+    if (degree === 0) insertSorted(ready, dependent);
+  }
+}
+
+function drainReadyRows(ready: PendingRow[], topology: Topology): PendingRow[] {
+  const ordered: PendingRow[] = [];
+  while (ready.length > 0) {
+    const row = ready.shift();
+    if (row === undefined) break;
+    ordered.push(row);
+    releaseDependents(row, topology, ready);
+  }
+  return ordered;
+}
+
+function drainAcyclicRows(topology: Topology): { ordered: PendingRow[]; cyclic: PendingRow[] } {
+  const ordered = drainReadyRows(initiallyReadyRows(topology), topology);
+  const orderedIds = new Set(ordered.map(row => row.itemId));
+  const cyclic = [...topology.byId.values()]
+    .filter(row => !orderedIds.has(row.itemId))
+    .sort(basePendingOrder);
+  return { ordered, cyclic };
+}
+
+/** Deterministic pending order: a pending ancestor precedes its pending
+ *  descendant wherever both are present; otherwise backend sequence order is
+ *  preserved, with UTF-8 byte-order item and event ids as total tie-breakers.
+ *  Cyclic lineage is impossible for a healthy backend; corrupt cycles are
+ *  still total and deterministic rather than wedging the drain. */
+export function orderedMirrorPendingEvents(state: MirrorQueueStateV1): MirrorQueuedEventV1[] {
+  const rows = pendingRows(state);
+  const drained = drainAcyclicRows(buildTopology(rows));
+  return [...drained.ordered, ...drained.cyclic].map(row => row.queued);
+}
+
+/** The currently drainable subset in the same deterministic order. Backoff is
+ *  a per-item eligibility filter, never a reordering rule. */
+export function dueMirrorPendingEvents(
+  state: MirrorQueueStateV1,
+  nowMs: number
+): MirrorQueuedEventV1[] {
+  requireNonNegativeMs(nowMs, 'nowMs');
+  return orderedMirrorPendingEvents(state).filter(
+    queued => queued.nextAttemptAt === undefined || queued.nextAttemptAt <= nowMs
+  );
+}

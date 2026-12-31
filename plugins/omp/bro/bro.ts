@@ -439,7 +439,7 @@ async function callHookDetailed(command, call) {
 * stdout must not swallow the answer.
 */
 /** Non-null plain object — the control-line shape. */
-function isRecord$3(v) {
+function isRecord$4(v) {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 function parseControl(out) {
@@ -448,7 +448,7 @@ function parseControl(out) {
 		if (text === "") continue;
 		try {
 			const parsed = JSON.parse(text);
-			if (isRecord$3(parsed)) return parsed;
+			if (isRecord$4(parsed)) return parsed;
 		} catch {}
 	}
 	return null;
@@ -1445,7 +1445,7 @@ const INPUT_ACTIONS = /* @__PURE__ */ new Map([
 function boardInputAction(data) {
 	return INPUT_ACTIONS.get(data) ?? "none";
 }
-function isRecord$2(value) {
+function isRecord$3(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function controlish(code) {
@@ -1480,7 +1480,7 @@ function stringText(label, value) {
 	return valueText === void 0 ? void 0 : `${label} ${valueText}`;
 }
 function recordRows(value) {
-	return Array.isArray(value) ? value.filter((item) => isRecord$2(item)) : [];
+	return Array.isArray(value) ? value.filter((item) => isRecord$3(item)) : [];
 }
 function inProgressBeads(status) {
 	return recordRows(status?.beads?.inProgress);
@@ -1620,7 +1620,7 @@ function laneBeads(status) {
 	return [...inProgress, ...ready];
 }
 function directRecords(value) {
-	return Array.isArray(value) ? value.filter((item) => isRecord$2(item)) : [];
+	return Array.isArray(value) ? value.filter((item) => isRecord$3(item)) : [];
 }
 function orFallback(detail, fallback) {
 	return detail.length > 0 ? detail : [fallback];
@@ -1898,7 +1898,7 @@ function createBoardOverlay(options) {
 function parseBoardStatus(stdout) {
 	try {
 		const parsed = JSON.parse(stdout);
-		return isRecord$2(parsed) ? parsed : null;
+		return isRecord$3(parsed) ? parsed : null;
 	} catch {
 		return null;
 	}
@@ -4222,7 +4222,7 @@ const DEFAULT_MATRIX_MODES = [
 const str$2 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
 /** Plain-object guard — the section/row shape check every config bag
 *  shares (arrays and null are not bags). */
-function isRecord$1(v) {
+function isRecord$2(v) {
 	if (typeof v !== "object") return false;
 	if (v === null) return false;
 	return !Array.isArray(v);
@@ -4366,7 +4366,7 @@ function scalarField(key, field, raw) {
 *  the row itself is unusable. */
 function matrixModel(name, v, modes, complexity) {
 	const key = `fleet.matrix.models.${name}`;
-	if (!isRecord$1(v)) {
+	if (!isRecord$2(v)) {
 		console.error(`bro.config: ${key} must be an object — row dropped`);
 		return null;
 	}
@@ -4386,7 +4386,7 @@ function matrixModel(name, v, modes, complexity) {
 function matrixModelRows(raw, modes, complexity) {
 	const models = {};
 	if (raw === void 0) return models;
-	if (!isRecord$1(raw)) {
+	if (!isRecord$2(raw)) {
 		console.error("bro.config: fleet.matrix.models must be an object — rows dropped");
 		return models;
 	}
@@ -4408,7 +4408,7 @@ function matrixModelRows(raw, modes, complexity) {
 *  section → undefined (the matrix is off, never defaulted on). */
 function fleetMatrix(raw) {
 	if (raw === void 0) return;
-	if (!isRecord$1(raw)) {
+	if (!isRecord$2(raw)) {
 		console.error("bro.config: fleet.matrix must be an object — section dropped");
 		return;
 	}
@@ -10694,39 +10694,43 @@ const TASK_QUERY_SLOT_CONTRACT = Object.freeze({
 });
 /** The complete task-facade slot declaration, in spec-table order. */
 const TASK_SLOT_CONTRACTS = Object.freeze([TASK_COMMAND_SLOT_CONTRACT, TASK_QUERY_SLOT_CONTRACT]);
-const PROJECT_QUERY_SLOT_CONTRACT = Object.freeze({
-	shape: "query",
-	id: "project.query",
-	semver: "1.0.0",
-	supportedModes: Object.freeze(["single", "multi"]),
-	merge: "tagged-union",
-	timeoutMs: 5e3,
-	onError: "fail-open-with-provenance"
+new TextDecoder("utf-8", { ignoreBOM: true });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
 });
-/** The complete project-facade slot declaration, in spec-table order. */
-const PROJECT_SLOT_CONTRACTS = Object.freeze([PROJECT_QUERY_SLOT_CONTRACT]);
-// packages/core/src/coordinate-facade.ts
-const COORDINATE_FACADE_SEMVER = "1.0.0";
-const COORDINATE_COMMAND_TIMEOUT_MS = 1e4;
-const COORDINATE_EVENTS_TIMEOUT_MS = 2e3;
-const COORDINATE_COMMAND_SLOT_CONTRACT = Object.freeze({
-	shape: "command",
-	id: "coordinate.command",
-	semver: COORDINATE_FACADE_SEMVER,
-	supportedModes: Object.freeze(["single"]),
-	timeoutMs: COORDINATE_COMMAND_TIMEOUT_MS
-});
-const COORDINATE_EVENTS_SLOT_CONTRACT = Object.freeze({
+// packages/core/src/mirror-event.ts
+const MIRROR_CONTRACT_SEMVER = "1.0.0";
+const MIRROR_CONTROL_TIMEOUT_MS = 9e5;
+const MIRROR_SINK_SLOT_CONTRACT = Object.freeze({
 	shape: "event",
-	id: "coordinate.events",
-	semver: COORDINATE_FACADE_SEMVER,
+	id: "mirror.sink",
+	semver: MIRROR_CONTRACT_SEMVER,
 	supportedModes: Object.freeze(["multi"]),
 	phases: Object.freeze(["observe"]),
 	maxReentrancyDepth: 0,
-	timeoutMs: COORDINATE_EVENTS_TIMEOUT_MS
+	timeoutMs: 100
 });
-/** The complete coordinate-facade slot declaration, in spec-table order. */
-const COORDINATE_SLOT_CONTRACTS = Object.freeze([COORDINATE_COMMAND_SLOT_CONTRACT, COORDINATE_EVENTS_SLOT_CONTRACT]);
+const MIRROR_CONTROL_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "mirror.control",
+	semver: MIRROR_CONTRACT_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: MIRROR_CONTROL_TIMEOUT_MS
+});
+Object.freeze([MIRROR_SINK_SLOT_CONTRACT, MIRROR_CONTROL_SLOT_CONTRACT]);
+const MIRROR_EVENT_OPS = Object.freeze([
+	"snapshot",
+	"create",
+	"update",
+	"close",
+	"delete",
+	"dep_add",
+	"dep_remove"
+]);
+new Set(MIRROR_EVENT_OPS);
+new Set(MIRROR_EVENT_OPS);
+new TextDecoder("utf-8", { ignoreBOM: true });
 [...Object.freeze([
 	"info",
 	"warn",
@@ -11050,15 +11054,8 @@ immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
 new Map([
 	...CORE_HOOK_EVENT_CONTRACTS.entries(),
 	...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...PROJECT_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...COORDINATE_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
+	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
 ]);
-new TextDecoder("utf-8", { ignoreBOM: true });
-new TextDecoder("utf-8", {
-	fatal: true,
-	ignoreBOM: true
-});
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause
