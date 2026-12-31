@@ -464,6 +464,7 @@ interface FetchContext {
   timeoutMs: number;
   maxIndexBytes: number;
   git: RegistryGitRunner;
+  missingPinPolicy: 'fetch' | 'cache-only';
 }
 
 function parseUrl(url: string): URL | null {
@@ -806,45 +807,80 @@ function resolvePinnedCommit(ctx: FetchContext, object: RegistryObjectName): str
   return peelCommit(ctx, object.objectName);
 }
 
-function resolveExplicitRef(ctx: FetchContext): string {
+interface RegistrySourceRef {
+  ref: string;
+}
+
+function requiredSourceRef(ctx: FetchContext): RegistrySourceRef {
   const ref = ctx.source.ref;
   if (ref === undefined) {
     revisionFailure(ctx, 'registry.ref_invalid', 'registry source has no explicit ref');
   }
-  if (isFullCommitSha(ref)) return resolvePinnedCommit(ctx, { objectName: ref });
-  if (!validSourceRefName(ctx)) {
-    revisionFailure(ctx, 'registry.ref_invalid', 'registry ref is not a valid git ref name', {
-      ref,
-    });
-  }
-  const found = refCandidates(ctx.source)
+  return { ref };
+}
+
+function resolveShaRef(ctx: FetchContext, object: RegistryObjectName): string {
+  if (ctx.missingPinPolicy === 'cache-only') return peelCommit(ctx, object.objectName);
+  return resolvePinnedCommit(ctx, object);
+}
+
+type ResolvedRefCandidate = RefCandidate & { objectName: string | null };
+
+function findRefCandidates(ctx: FetchContext): ResolvedRefCandidate[] {
+  return refCandidates(ctx.source)
     .map(candidate => ({ ...candidate, objectName: exactRefObject(ctx, candidate) }))
     .filter(candidate => candidate.objectName !== null);
+}
+
+function peelFoundCandidate(
+  ctx: FetchContext,
+  found: ResolvedRefCandidate[],
+  sourceRef: RegistrySourceRef
+): string {
   if (found.length === 0) {
     revisionFailure(
       ctx,
       'registry.revision_not_found',
       'registry ref is absent from the fetched repository',
-      {
-        ref,
-      }
+      { ref: sourceRef.ref }
     );
   }
   if (found.length > 1) {
     revisionFailure(ctx, 'registry.ambiguous_ref', 'registry ref names both a branch and a tag', {
-      ref,
+      ref: sourceRef.ref,
       matches: found.map(candidate => candidate.kind),
     });
   }
-  for (const candidate of found) {
-    if (candidate.objectName !== null) return peelCommit(ctx, candidate.objectName);
+  const [candidate] = found;
+  if (candidate === undefined) {
+    revisionFailure(ctx, 'registry.cache_invalid', 'registry ref resolution lost its candidate', {
+      ref: sourceRef.ref,
+    });
   }
-  revisionFailure(
-    ctx,
-    'registry.cache_invalid',
-    'registry ref resolution lost its cached object id',
-    { ref }
-  );
+  if (candidate.objectName === null) {
+    revisionFailure(
+      ctx,
+      'registry.cache_invalid',
+      'registry ref resolution lost its cached object id',
+      { ref: sourceRef.ref }
+    );
+  }
+  return peelCommit(ctx, candidate.objectName);
+}
+
+function resolveNamedRef(ctx: FetchContext, sourceRef: RegistrySourceRef): string {
+  if (!validSourceRefName(ctx)) {
+    revisionFailure(ctx, 'registry.ref_invalid', 'registry ref is not a valid git ref name', {
+      ref: sourceRef.ref,
+    });
+  }
+  return peelFoundCandidate(ctx, findRefCandidates(ctx), sourceRef);
+}
+
+function resolveExplicitRef(ctx: FetchContext): string {
+  const sourceRef = requiredSourceRef(ctx);
+  if (isFullCommitSha(sourceRef.ref)) return resolveShaRef(ctx, { objectName: sourceRef.ref });
+  return resolveNamedRef(ctx, sourceRef);
 }
 
 const REMOTE_HEAD_SYMREF_PREFIX = 'ref: refs/heads/';
@@ -961,7 +997,7 @@ function isNetworkFailure(cause: string): boolean {
 function tryResolveCachedRef(ctx: FetchContext): string | null {
   if (ctx.source.ref === undefined) return null;
   try {
-    return resolveExplicitRef(ctx);
+    return resolveExplicitRef({ ...ctx, missingPinPolicy: 'cache-only' });
   } catch (err) {
     if (err instanceof SetupResolutionError) return null;
     throw err;
@@ -1022,6 +1058,7 @@ function fetchContext(source: GitRegistrySource, options: RegistryFetchOptions):
     timeoutMs,
     maxIndexBytes,
     git: options.git ?? gitTryBounded,
+    missingPinPolicy: 'fetch',
   };
 }
 

@@ -592,6 +592,26 @@ test('git registry fetch does not turn non-network transport failure into cached
   assert.equal(diagnostic.code, 'registry.fetch_failed');
 });
 
+test('git registry offline fallback does not start another fetch for an uncached pinned commit', () => {
+  const fixture = initRegistryRepo({ name: 'offline-pin-miss' });
+  const fakeUrl = 'https://registry.example.invalid/bro/registry.git';
+  const cacheRoot = tmpDir('bro-registry-cache-');
+  seedCacheForFakeRemote({ cacheRoot, fakeUrl, localRepo: fixture.repo });
+  let fetchAttempts = 0;
+  const countingNetworkFailure = (args: string[], options: Parameters<typeof gitTryBounded>[1]) => {
+    if (args.includes('fetch')) fetchAttempts += 1;
+    return networkFailingGit(args, options);
+  };
+  const diagnostic = errorDiagnostic(() =>
+    fetchGitRegistry(
+      { name: 'test', url: fakeUrl, ref: 'c'.repeat(40) },
+      { cacheRoot, timeoutMs: 10_000, git: countingNetworkFailure }
+    )
+  );
+  assert.equal(diagnostic.code, 'registry.fetch_failed');
+  assert.equal(fetchAttempts, 1);
+});
+
 test('git registry offline fallback requires the explicit pinned source ref', () => {
   const fixture = initRegistryRepo({ name: 'offline-unpinned' });
   const fakeUrl = 'https://registry.example.invalid/bro/registry.git';
