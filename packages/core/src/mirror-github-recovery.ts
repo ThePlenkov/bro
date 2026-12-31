@@ -135,6 +135,17 @@ export class MirrorRecoveryScanner {
     return rows.at(0);
   }
 
+  private externalRefNumber(event: MirrorEventV1): number | undefined {
+    if (!('externalRef' in event.subject) || event.subject.externalRef === undefined) {
+      return undefined;
+    }
+    return parseMirrorExternalIssueRef({
+      externalRef: event.subject.externalRef,
+      repository: this.runtime.config.repository,
+      apiUrl: this.runtime.config.apiUrl,
+    });
+  }
+
   private missingExternal(event: MirrorEventV1): MirrorProjectionFailure {
     return new MirrorProjectionFailure({
       event,
@@ -148,14 +159,7 @@ export class MirrorRecoveryScanner {
   }
 
   private externalRefMatch(event: MirrorEventV1, scan: RecoveryScan): RemoteIssue | undefined {
-    if (!('externalRef' in event.subject) || event.subject.externalRef === undefined) {
-      return undefined;
-    }
-    const number = parseMirrorExternalIssueRef({
-      externalRef: event.subject.externalRef,
-      repository: this.runtime.config.repository,
-      apiUrl: this.runtime.config.apiUrl,
-    });
+    const number = this.externalRefNumber(event);
     if (number === undefined) return undefined;
     const external = scan.byNumber.get(number);
     if (external === undefined) throw this.missingExternal(event);
@@ -174,6 +178,14 @@ export class MirrorRecoveryScanner {
     if (mapped?.issueNumber !== undefined) return undefined;
     if (!this.recoverByMarker) return undefined;
     const scan = await this.scan(input.event);
-    return this.markerMatch(input.event, scan) ?? this.externalRefMatch(input.event, scan);
+    const marker = this.markerMatch(input.event, scan);
+    const externalNumber = this.externalRefNumber(input.event);
+    if (marker !== undefined) {
+      if (externalNumber !== undefined && externalNumber !== marker.number) {
+        throw this.markerConflict(input.event, 'verify-external-ref-agreement');
+      }
+      return marker;
+    }
+    return this.externalRefMatch(input.event, scan);
   }
 }

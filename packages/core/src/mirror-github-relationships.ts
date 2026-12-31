@@ -3,6 +3,7 @@
  * hierarchy and blocked-by dependencies. Relationship endpoints that have no
  * remote issue yet stay pending without consuming dead-letter budget.
  */
+import { extractMirrorBodyMarkers } from './mirror-github-format.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 import type { MirrorEventV1, MirrorWorkItemV1 } from './mirror-event.ts';
 import type { MirrorQueueStateV1 } from './mirror-queue.ts';
@@ -93,14 +94,26 @@ export class MirrorRelationshipProjector {
     );
   }
 
+  private deferRecoveredMirrorChild(input: {
+    event: MirrorEventV1;
+    child: RemoteIssue;
+    state: MirrorGitHubProjectionStateV1;
+  }): boolean {
+    const markers = extractMirrorBodyMarkers({ value: input.child.body });
+    if (markers.length !== 1 || markers[0]?.backend !== input.event.backend) return false;
+    const fact = mirrorProjectionItem(input.state, markers[0].id);
+    return fact?.desiredParentId === undefined;
+  }
+
   private async convergeOwnedChildren(input: {
     event: MirrorEventV1;
     parentBackendId: string;
     parentNumber: number;
   }): Promise<void> {
+    const state = this.projectionStore.readState();
     const desired = this.desiredChildIssueIds({
       parentBackendId: input.parentBackendId,
-      state: this.projectionStore.readState(),
+      state,
     });
     const rows = await this.runtime.readPaginatedIssues({
       event: input.event,
@@ -108,7 +121,11 @@ export class MirrorRelationshipProjector {
       stage: 'list-sub-issues',
       path: `${this.runtime.repoPath()}/issues/${input.parentNumber}/sub_issues`,
     });
-    const stale = rows.filter(child => !desired.has(child.id));
+    const stale = rows.filter(
+      child =>
+        !desired.has(child.id) &&
+        !this.deferRecoveredMirrorChild({ event: input.event, child, state })
+    );
     for (const child of stale) {
       await this.removeSubIssue({
         event: input.event,

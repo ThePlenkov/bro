@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   GitHubMirrorProjector,
+  MirrorDrainLockError,
+  parseMirrorExternalIssueRef,
   type GitHubMirrorConfigV1,
   type MirrorGitHubTransport,
 } from './mirror-github.ts';
@@ -527,6 +529,8 @@ function makeProjector(input: {
   queue: MemoryQueue;
   store: MemoryMirrorGitHubProjectionStore;
   project?: GitHubMirrorConfigV1['project'];
+  mutationSpacingMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 }): GitHubMirrorProjector {
   const project = input.project ?? null;
   return new GitHubMirrorProjector({
@@ -534,7 +538,8 @@ function makeProjector(input: {
     transport: input.transport,
     queue: input.queue,
     projectionStore: input.store,
-    mutationSpacingMs: 0,
+    mutationSpacingMs: input.mutationSpacingMs ?? 0,
+    ...(input.sleep === undefined ? {} : { sleep: input.sleep }),
     ...(project === null ? {} : { resolvedProject: resolvedProjectFixture() }),
   });
 }
@@ -1032,6 +1037,104 @@ test('project delete is idempotent when the project item was already removed', a
     graphqlVariables({ calls: transport.calls, prefix: 'mutation RemoveMirrorProjectItem(' }),
     undefined
   );
+});
+
+test('marker and externalRef disagreement is a recovery dead letter, not an adoption', async () => {
+  const transport = new FakeGitHubTransport();
+  transport.addIssue({
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
+  });
+  transport.addIssue({ title: 'external candidate', body: 'human body' });
+  const event = selectedEvent({
+    sequence: '1',
+    item: { externalRef: 'https://github.com/owner/repo/issues/2' },
+  });
+  const queue = MemoryQueue.withEvents([event]);
+  const store = storeFor();
+  const summary = await makeProjector({ transport, queue, store }).drain();
+  assert.equal(summary.failed, 1);
+  const failure = outcomeFailure({ summary, index: 0 });
+  assert.equal(failure.class, 'duplicate-marker');
+  assert.equal(mirrorProjectionItem(store.readState(), 'bd-1')?.issueNumber, undefined);
+  assert.equal(transport.restCalls({ method: 'PATCH', includes: '/issues/1' }).length, 0);
+});
+
+test('enterprise recovery accepts only the configured server issue host', () => {
+  const input = {
+    repository: 'owner/repo',
+    apiUrl: 'https://ghe.example.com/api/v3',
+  };
+  assert.equal(
+    parseMirrorExternalIssueRef({
+      ...input,
+      externalRef: 'https://github.com/owner/repo/issues/42',
+    }),
+    undefined
+  );
+  assert.equal(
+    parseMirrorExternalIssueRef({
+      ...input,
+      externalRef: 'https://ghe.example.com/owner/repo/issues/42',
+    }),
+    42
+  );
+});
+
+test('recovery keeps a mirror-marked child link while desired hierarchy facts are unknown', async () => {
+  const transport = new FakeGitHubTransport();
+  const parentEvent = selectedEvent({
+    sequence: '1',
+    id: 'bd-parent',
+    item: { issueType: 'epic', structural: true, labels: [] },
+  });
+  const parentIssue = transport.addIssue({
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-parent', backendBody: 'parent body' }),
+  });
+  const childIssue = transport.addIssue({
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-child', backendBody: 'child body' }),
+  });
+  transport.parentByChild.set(childIssue.number, parentIssue.number);
+  const queue = MemoryQueue.withEvents([parentEvent]);
+  const summary = await makeProjector({ transport, queue, store: storeFor() }).drain();
+  assert.equal(summary.failed, 0);
+  assert.equal(
+    transport.restCalls({ method: 'DELETE', includes: `/issues/${parentIssue.number}/sub_issue` })
+      .length,
+    0
+  );
+  assert.equal(transport.parentByChild.get(childIssue.number), parentIssue.number);
+});
+
+test('overlapping drains for one memory projection store are rejected as mirror.locked', async () => {
+  const transport = new FakeGitHubTransport();
+  const event = selectedEvent({ sequence: '1' });
+  const queue = MemoryQueue.withEvents([event]);
+  const store = storeFor();
+  let openGate!: () => void;
+  const gate = new Promise<void>(resolve => {
+    openGate = resolve;
+  });
+  let entered = false;
+  const sleep = async (ms: number): Promise<void> => {
+    if (ms === 1 && !entered) {
+      entered = true;
+      await gate;
+    }
+  };
+  const first = makeProjector({ transport, queue, store, mutationSpacingMs: 1, sleep });
+  const second = makeProjector({ transport, queue, store });
+  const firstDrain = first.drain();
+  let lockError: unknown;
+  try {
+    await second.drain();
+  } catch (error) {
+    lockError = error;
+  }
+  assert.ok(lockError instanceof MirrorDrainLockError);
+  assert.equal(lockError.code, 'mirror.locked');
+  openGate();
+  const summary = await firstDrain;
+  assert.equal(summary.applied, 1);
 });
 
 test('server failure keeps work pending with sanitized status, stage provenance, and backoff', async () => {

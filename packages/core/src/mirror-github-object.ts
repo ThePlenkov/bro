@@ -163,20 +163,24 @@ export class MirrorObjectProjector {
     });
   }
 
-  private async verifyObject(input: {
+  private async verifyWrite(input: {
     event: MirrorEventV1;
     issueNumber: number;
     desired: DesiredMirrorObject;
+    tombstone: boolean;
   }): Promise<RemoteIssue> {
+    const stage = input.tombstone ? 'verify-tombstone-write' : 'verify-object-write';
     const verified = await this.readIssue({
       event: input.event,
       issueNumber: input.issueNumber,
-      stage: 'verify-object-write',
+      stage,
     });
     this.recovery.validateIssueMarker(input.event, verified);
-    const patch = this.objectPatch({ remote: verified, desired: input.desired });
+    const patch = input.tombstone
+      ? this.tombstonePatch({ remote: verified, desired: input.desired })
+      : this.objectPatch({ remote: verified, desired: input.desired });
     if (Object.keys(patch).length > 0) {
-      throw this.writeNotRetained({ event: input.event, stage: 'verify-object-write' });
+      throw this.writeNotRetained({ event: input.event, stage });
     }
     return verified;
   }
@@ -229,10 +233,11 @@ export class MirrorObjectProjector {
     if (created === undefined) throw this.invalidCreateResponse(input.event);
     this.recovery.adoptRemoteIssue(input.event, created);
     await this.closeCreatedIssue({ ...input, created });
-    return this.verifyObject({
+    return this.verifyWrite({
       event: input.event,
       issueNumber: created.number,
       desired: input.desired,
+      tombstone: false,
     });
   }
 
@@ -288,7 +293,12 @@ export class MirrorObjectProjector {
     const patch = this.objectPatch({ remote, desired });
     if (Object.keys(patch).length === 0) return remote;
     await this.patchIssue({ event: input.event, remote, patch, stage: 'patch-issue' });
-    return this.verifyObject({ event: input.event, issueNumber: remote.number, desired });
+    return this.verifyWrite({
+      event: input.event,
+      issueNumber: remote.number,
+      desired,
+      tombstone: false,
+    });
   }
 
   private tombstonePatch(input: {
@@ -317,23 +327,6 @@ export class MirrorObjectProjector {
     return this.readIssue({ event: input.event, issueNumber: recovered.number });
   }
 
-  private async verifyTombstone(input: {
-    event: MirrorEventV1;
-    issueNumber: number;
-    desired: DesiredMirrorObject;
-  }): Promise<RemoteIssue> {
-    const verified = await this.readIssue({
-      event: input.event,
-      issueNumber: input.issueNumber,
-      stage: 'verify-tombstone-write',
-    });
-    const patch = this.tombstonePatch({ remote: verified, desired: input.desired });
-    if (Object.keys(patch).length > 0) {
-      throw this.writeNotRetained({ event: input.event, stage: 'verify-tombstone-write' });
-    }
-    return verified;
-  }
-
   private async convergeDeleteObject(input: {
     event: MirrorEventV1;
     projectionState: MirrorGitHubProjectionStateV1;
@@ -353,6 +346,11 @@ export class MirrorObjectProjector {
       patch: this.tombstonePatch({ remote, desired }),
       stage: 'tombstone-issue',
     });
-    return this.verifyTombstone({ event: input.event, issueNumber: remote.number, desired });
+    return this.verifyWrite({
+      event: input.event,
+      issueNumber: remote.number,
+      desired,
+      tombstone: true,
+    });
   }
 }

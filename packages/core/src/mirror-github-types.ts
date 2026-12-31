@@ -286,7 +286,7 @@ function externalRefParts(value: string): string[] | undefined {
 function externalRefHostMatches(input: ExternalIssueRefInput, url: URL): boolean {
   const apiHost = new URL(input.apiUrl ?? GITHUB_API_URL).hostname.toLowerCase();
   const canonicalHost = apiHost === 'api.github.com' ? 'github.com' : apiHost;
-  return [canonicalHost, 'github.com'].includes(url.hostname.toLowerCase());
+  return url.hostname.toLowerCase() === canonicalHost;
 }
 
 /** Parse the canonical tracker issue URL form accepted for adoption. Host,

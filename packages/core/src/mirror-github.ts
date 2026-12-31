@@ -4,6 +4,8 @@
  * this class only orders them, records deterministic facts/outcomes, and
  * serializes queue drains.
  */
+import { holdFileLock, lockHolderPid, LockTimeout, staleLock } from './filelock.ts';
+import { ioAppendPrivateText } from './io.ts';
 import { MirrorObjectProjector } from './mirror-github-object.ts';
 import { MirrorProjectProjector, type MirrorProjectOutcome } from './mirror-github-projections.ts';
 import {
@@ -20,6 +22,7 @@ import {
 } from './mirror-github-relationships.ts';
 import { MirrorGitHubRuntime, type NormalizedGitHubMirrorConfig } from './mirror-github-runtime.ts';
 import {
+  FileMirrorGitHubProjectionStore,
   mirrorProjectionItem,
   replaceMirrorProjectionOmissions,
   upsertMirrorProjectionItem,
@@ -117,6 +120,24 @@ export interface MirrorProjectionDrainSummary {
   outcomes: MirrorProjectionOutcome[];
 }
 
+/** A competing live drain owns this state key. This is a drain-level refusal,
+ *  not event provenance: no queue row consumed it and no item retry budget is
+ *  spent. */
+export class MirrorDrainLockError extends Error {
+  readonly code = 'mirror.locked';
+  readonly ownerPid: number | null;
+
+  constructor(input: { ownerPid: number | null }) {
+    super(
+      input.ownerPid === null
+        ? 'mirror.locked: another mirror projection drain owns this state key'
+        : `mirror.locked: mirror projection drain already owned by pid ${input.ownerPid}`
+    );
+    this.name = 'MirrorDrainLockError';
+    this.ownerPid = input.ownerPid;
+  }
+}
+
 interface ProjectionFacts {
   isDelete: boolean;
   desiredParentId: string | null;
@@ -163,6 +184,9 @@ function eventIdentity(
 /** Queue drain orchestration. Observe remains durable-enqueue-only; this
  *  class is the explicit later drain that consumes BRO-72 queue rows. */
 export class GitHubMirrorProjector {
+  private static readonly activeMemoryStores = new Set<MirrorGitHubProjectionStore>();
+  private static readonly activeFileLeasePaths = new Set<string>();
+
   private readonly runtime: MirrorGitHubRuntime;
   private readonly config: NormalizedGitHubMirrorConfig;
   private readonly queue: MirrorProjectionQueue;
@@ -516,21 +540,86 @@ export class GitHubMirrorProjector {
     }
   }
 
+  private lockError(path?: string): MirrorDrainLockError {
+    return new MirrorDrainLockError({
+      ownerPid: path === undefined ? null : lockHolderPid(path),
+    });
+  }
+
+  private memoryDrainLease(): () => void {
+    if (GitHubMirrorProjector.activeMemoryStores.has(this.projectionStore)) {
+      throw this.lockError();
+    }
+    GitHubMirrorProjector.activeMemoryStores.add(this.projectionStore);
+    return () => {
+      GitHubMirrorProjector.activeMemoryStores.delete(this.projectionStore);
+    };
+  }
+
+  private recordExpiredLeaseBreak(path: string): void {
+    const ownerPid = lockHolderPid(path);
+    if (ownerPid === null || !staleLock(path)) return;
+    const key = this.projectionStore.readState().key;
+    ioAppendPrivateText({
+      path: `${path}.breaks.jsonl`,
+      content: `${JSON.stringify({
+        code: 'mirror.lease_broken',
+        ownerPid,
+        expiredBeforeMs: this.now(),
+        backend: key.backend,
+        backendInstance: key.backendInstance,
+        repository: key.repository,
+      })}\n`,
+    });
+  }
+
+  private fileDrainLease(path: string): () => void {
+    if (GitHubMirrorProjector.activeFileLeasePaths.has(path)) throw this.lockError(path);
+    GitHubMirrorProjector.activeFileLeasePaths.add(path);
+    try {
+      this.recordExpiredLeaseBreak(path);
+      const releaseFile = holdFileLock(path, {
+        waitMs: 0,
+        label: 'mirror projection drain lease',
+      });
+      return () => {
+        releaseFile();
+        GitHubMirrorProjector.activeFileLeasePaths.delete(path);
+      };
+    } catch (error) {
+      GitHubMirrorProjector.activeFileLeasePaths.delete(path);
+      if (error instanceof LockTimeout) throw this.lockError(path);
+      throw error;
+    }
+  }
+
+  private acquireDrainLease(): () => void {
+    if (this.projectionStore instanceof FileMirrorGitHubProjectionStore) {
+      return this.fileDrainLease(`${this.projectionStore.path}.drain.lock`);
+    }
+    return this.memoryDrainLease();
+  }
+
   /** Drain due queue rows in deterministic ancestor-first order. Rows waiting
    *  on unmirrored relationship endpoints remain pending without consuming
    *  the eight-failure dead-letter budget. */
   async drain(nowMs = this.now()): Promise<MirrorProjectionDrainSummary> {
-    this.recovery.reset();
-    const outcomes: MirrorProjectionOutcome[] = [];
-    for (const queued of this.queue.dueEvents(nowMs)) {
-      outcomes.push(await this.projectEvent({ queued, queueState: this.queue.readState() }));
+    const releaseLease = this.acquireDrainLease();
+    try {
+      this.recovery.reset();
+      const outcomes: MirrorProjectionOutcome[] = [];
+      for (const queued of this.queue.dueEvents(nowMs)) {
+        outcomes.push(await this.projectEvent({ queued, queueState: this.queue.readState() }));
+      }
+      return {
+        attempted: outcomes.length,
+        applied: outcomes.filter(outcome => outcome.kind === 'applied').length,
+        waiting: outcomes.filter(outcome => outcome.kind === 'waiting-for-endpoint').length,
+        failed: outcomes.filter(outcome => outcome.kind === 'failed').length,
+        outcomes,
+      };
+    } finally {
+      releaseLease();
     }
-    return {
-      attempted: outcomes.length,
-      applied: outcomes.filter(outcome => outcome.kind === 'applied').length,
-      waiting: outcomes.filter(outcome => outcome.kind === 'waiting-for-endpoint').length,
-      failed: outcomes.filter(outcome => outcome.kind === 'failed').length,
-      outcomes,
-    };
   }
 }

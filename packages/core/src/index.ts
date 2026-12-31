@@ -1593,6 +1593,7 @@ export {
   GITHUB_GRAPHQL_URL,
   GitHubMirrorProjector,
   MIRROR_MUTATION_SPACING_MS,
+  MirrorDrainLockError,
   MirrorGitHubTransportError,
   MirrorProjectionFailure,
   parseMirrorExternalIssueRef,
