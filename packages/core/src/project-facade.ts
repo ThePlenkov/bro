@@ -6,7 +6,7 @@
  * Setup fills `project.query`; implementations consume this typed contract.
  */
 import type { QuerySlotContract } from './slot-contract.ts';
-import type { ID, ImplResult } from './work-envelope.ts';
+import type { ID, ImplResult, UnionToIntersection } from './work-envelope.ts';
 import type { TaskLink } from './task-facade.ts';
 
 export const PROJECT_FACADE_SEMVER = '1.0.0';
@@ -81,10 +81,18 @@ export type ProjectQueryImplResult<Op extends ProjectQueryOp = ProjectQueryOp> =
   nextCursor?: string;
 }>;
 
-/** Generic input keeps the operation-specific item tied to the requested operation. */
-export type ProjectQueryImplementation = <Input extends ProjectQueryInput>(
-  input: Input
-) => ProjectQueryImplResult<Input['op']> | Promise<ProjectQueryImplResult<Input['op']>>;
+type ProjectQueryImplementationSignatures = {
+  [Op in ProjectQueryOp]: <Input extends Extract<ProjectQueryInput, { op: Op }>>(
+    input: Input
+  ) => ProjectQueryImplResult<Op> | Promise<ProjectQueryImplResult<Op>>;
+};
+
+/** One operation-specific call signature per query operation. The
+ *  intersection keeps broad union-return overloads from severing the tie
+ *  between an input operation and its successful item type. */
+export type ProjectQueryImplementation = UnionToIntersection<
+  ProjectQueryImplementationSignatures[ProjectQueryOp]
+>;
 
 export const PROJECT_QUERY_SLOT_CONTRACT: QuerySlotContract = Object.freeze({
   shape: 'query',

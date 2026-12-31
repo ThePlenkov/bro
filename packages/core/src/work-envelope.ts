@@ -56,6 +56,18 @@ export type QueryCursors = Record<string, string>;
 
 export type ImplResult<T> = { status: 'ok'; value: T } | { status: 'error'; error: Failure };
 
+/** Type-level union-to-intersection conversion used to compose one
+ *  operation-specific call signature per facade operation. Keeping this
+ *  helper type-only costs nothing at runtime and prevents a broad union
+ *  result overload from weakening the per-operation result contract. */
+export type UnionToIntersection<Union> = (
+  Union extends unknown
+    ? (value: Union) => void
+    : never
+) extends (value: infer Intersection) => void
+  ? Intersection
+  : never;
+
 export interface WorkEnvelopeIssue {
   path: string;
   message: string;

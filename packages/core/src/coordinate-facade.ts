@@ -7,7 +7,7 @@
  * implementation-boundary command envelopes.
  */
 import type { CommandSlotContract, EventSlotContract } from './slot-contract.ts';
-import type { Actor, ID, ImplResult } from './work-envelope.ts';
+import type { Actor, ID, ImplResult, UnionToIntersection } from './work-envelope.ts';
 
 export const COORDINATE_FACADE_SEMVER = '1.0.0';
 export const COORDINATE_COMMAND_TIMEOUT_MS = 10_000;
@@ -127,10 +127,18 @@ export type CoordinateCommandOutput<Op extends CoordinateCommandOp = CoordinateC
 export type CoordinateCommandImplResult<Op extends CoordinateCommandOp = CoordinateCommandOp> =
   ImplResult<CoordinateCommandOutput<Op>>;
 
-/** Generic input keeps the operation-specific output tied to the requested operation. */
-export type CoordinateCommandImplementation = <Input extends CoordinateCommandInput>(
-  input: Input
-) => CoordinateCommandImplResult<Input['op']> | Promise<CoordinateCommandImplResult<Input['op']>>;
+type CoordinateCommandImplementationSignatures = {
+  [Op in CoordinateCommandOp]: <Input extends Extract<CoordinateCommandInput, { op: Op }>>(
+    input: Input
+  ) => CoordinateCommandImplResult<Op> | Promise<CoordinateCommandImplResult<Op>>;
+};
+
+/** One operation-specific call signature per command operation. The
+ *  intersection keeps broad union-return overloads from severing the tie
+ *  between an input operation and its successful payload type. */
+export type CoordinateCommandImplementation = UnionToIntersection<
+  CoordinateCommandImplementationSignatures[CoordinateCommandOp]
+>;
 
 export const COORDINATE_COMMAND_SLOT_CONTRACT: CommandSlotContract = Object.freeze({
   shape: 'command',

@@ -131,6 +131,13 @@ test('query implementation signatures tie successful items to requested operatio
   type RollupInput = Extract<ProjectQueryInput, { op: 'rollup' }>;
   type GraphInput = Extract<ProjectQueryInput, { op: 'graph' }>;
   type BlockedInput = Extract<ProjectQueryInput, { op: 'blocked' }>;
+  type NonTreeInput = Exclude<ProjectQueryInput, { op: 'tree' }>;
+  type NonTreeOp = Exclude<ProjectQueryInput['op'], 'tree'>;
+  type BroadFallbackQuery = {
+    (input: TreeInput): ProjectQueryImplResult<'tree'>;
+    (input: NonTreeInput): ProjectQueryImplResult<NonTreeOp>;
+  };
+  const broadFallbackRejected: Assignable<BroadFallbackQuery, ProjectQueryImplementation> = false;
   function queryImpl(input: TreeInput): ProjectQueryImplResult<'tree'>;
   function queryImpl(input: RollupInput): ProjectQueryImplResult<'rollup'>;
   function queryImpl(input: GraphInput): ProjectQueryImplResult<'graph'>;
@@ -145,6 +152,7 @@ test('query implementation signatures tie successful items to requested operatio
   const goodQueryAccepted: Assignable<typeof queryImpl, ProjectQueryImplementation> = true;
 
   assert.equal(badQueryRejected, false);
+  assert.equal(broadFallbackRejected, false);
   assert.equal(emptyRollupRejected, false);
   assert.equal(oneRollupAccepted, true);
   assert.equal(goodQueryAccepted, true);
