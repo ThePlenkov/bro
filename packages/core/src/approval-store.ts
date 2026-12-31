@@ -14,16 +14,25 @@
  * and treat any violation of the owned shape as tamper evidence: a
  * malformed store approves nothing, never silently. The write side
  * (`grantApproval`) is the lifecycle half the tier gate does not perform —
- * it validates inputs, refuses to merge into a malformed store (overwriting
- * tamper evidence is not a recovery path), preserves unknown keys already
- * present, and re-serializes deterministically with byte-ordered keys.
+ * it validates inputs, holds a cross-process lock over the read-merge-write
+ * so overlapping grants cannot drop each other, refuses to merge into a
+ * malformed or unreadable store (overwriting tamper evidence is not a
+ * recovery path), preserves unknown keys already present — including
+ * unknown fields inside an re-approved record — and re-serializes
+ * deterministically with byte-ordered keys.
+ *
+ * Every zod schema is constructed inside the function that uses it: the
+ * module must stay side-effect-free so bundlers can tree-shake it — and
+ * the zod dependency with it — out of plugin artifacts whose surface never
+ * calls the approval lifecycle.
  */
 import { join } from 'node:path';
 import { z } from 'zod';
+import { canonicalJson } from './bro-lock.ts';
+import { withFileLock } from './filelock.ts';
 import { ioReadText, ioWritePrivateTextAtomic } from './io.ts';
 import { broStateDir } from './modes.ts';
 import { SetupResolutionError } from './setup-error.ts';
-import { comparePathBytes } from './tree-manifest.ts';
 
 export const APPROVAL_STORE_SCHEMA = 'bro.approved-distilled.v1';
 
@@ -36,8 +45,9 @@ export interface ApprovalRecord {
 export interface ApprovedDistilledStore {
   /** exact artifact tree hash → approval record. */
   approved: ReadonlyMap<string, ApprovalRecord>;
-  /** true when the store file exists but violates the owned shape —
-   *  tamper evidence; every distilled artifact is treated as unapproved. */
+  /** true when the store file exists but violates the owned shape or cannot
+   *  be read — tamper evidence; every distilled artifact is treated as
+   *  unapproved. */
   malformed: boolean;
 }
 
@@ -49,10 +59,8 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
  *  zod's datetime is exact about impossible dates (Feb 30, hour 25) —
  *  the approval timestamp is provenance evidence, so a date that cannot
  *  exist is malformation, not formatting noise. */
-const isoDateTime = z.iso.datetime({ offset: true });
-
 export function validRfc3339(value: string): boolean {
-  return isoDateTime.safeParse(value.toUpperCase()).success;
+  return z.iso.datetime({ offset: true }).safeParse(value.toUpperCase()).success;
 }
 
 export function isSha256Hex(value: unknown): value is string {
@@ -63,23 +71,40 @@ export function isSha256Hex(value: unknown): value is string {
   );
 }
 
-const nonEmptyString = z.string().min(1);
+function nonEmpty(value: unknown): boolean {
+  return typeof value === 'string' && value !== '';
+}
 
 /** Loose objects are the forward-compatibility contract: readers tolerate
  *  unknown keys at every level, and only the owned fields are validated. */
-const approvalRecordSchema = z.looseObject({
-  approvedAt: z.string().refine(validRfc3339, 'must be a valid RFC 3339 timestamp'),
-  approvedBy: nonEmptyString,
-  source: nonEmptyString,
-});
-
-const approvalStoreSchema = z.looseObject({
-  schema: z.literal(APPROVAL_STORE_SCHEMA),
-  approvals: z.record(z.string(), approvalRecordSchema),
-});
-
 function validApprovalStore(value: unknown): boolean {
-  return approvalStoreSchema.safeParse(value).success;
+  const record = z.looseObject({
+    approvedAt: z.string().refine(validRfc3339, 'must be a valid RFC 3339 timestamp'),
+    approvedBy: z.string().min(1),
+    source: z.string().min(1),
+  });
+  const store = z.looseObject({
+    schema: z.literal(APPROVAL_STORE_SCHEMA),
+    approvals: z.record(z.string(), record),
+  });
+  return store.safeParse(value).success;
+}
+
+type StoreTextRead =
+  { kind: 'missing' } | { kind: 'ok'; text: string } | { kind: 'error'; message: string };
+
+/** Only a genuinely absent store (ENOENT/ENOTDIR) is `missing`. Every other
+ *  read failure — permissions, a directory squatting on the path, IO noise —
+ *  is evidence: consume treats it as malformation, grant refuses to
+ *  overwrite bytes it cannot account for. */
+function readStoreText(path: string): StoreTextRead {
+  try {
+    return { kind: 'ok', text: ioReadText(path) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'missing' };
+    return { kind: 'error', message: (err as Error).message };
+  }
 }
 
 /** Consume half of the lifecycle. A missing store is an empty store — the
@@ -87,10 +112,11 @@ function validApprovalStore(value: unknown): boolean {
  *  An unreadable or malformed store approves nothing and reports the
  *  malformation so the tier gate can emit its loud warning. */
 export function readApprovalStore(path: string): ApprovedDistilledStore {
-  const text = readApprovalStoreText(path);
-  if (text === null) return { approved: new Map(), malformed: false };
+  const read = readStoreText(path);
+  if (read.kind === 'missing') return { approved: new Map(), malformed: false };
+  if (read.kind === 'error') return { approved: new Map(), malformed: true };
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = JSON.parse(read.text);
     if (!validApprovalStore(parsed)) return { approved: new Map(), malformed: true };
     const approvals = (parsed as { approvals: Record<string, ApprovalRecord> }).approvals;
     return { approved: new Map(Object.entries(approvals)), malformed: false };
@@ -109,24 +135,13 @@ export function defaultApprovalStorePath(): string {
   );
 }
 
-/** Recursively re-key plain objects into UTF-8 byte order so emission is
- *  deterministic. Array order is semantics and is never touched. Sha256
- *  keys are 64 characters — far outside the integer-like range JavaScript
- *  reorders — so insertion order survives `JSON.stringify` for every key
- *  this store can legitimately carry. */
-function sortedForCanon(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortedForCanon);
-  if (!isObject(value)) return value;
-  const entries = Object.entries(value).sort(([a], [b]) => comparePathBytes(a, b));
-  return Object.fromEntries(entries.map(([key, field]) => [key, sortedForCanon(field)]));
-}
-
-/** Canonical serialization — byte-sorted keys at every depth, two-space
- *  indent, trailing newline. Deterministic output keeps the store diff-able
- *  in tamper forensics: byte noise outside the owned ordering is itself
- *  evidence. */
+/** Canonical serialization — the same byte-ordered emission the lockfile
+ *  uses, sorted keys at every depth including integer-like keys, which
+ *  `JSON.stringify` object order would silently reorder. Deterministic
+ *  output keeps the store diff-able in tamper forensics: byte noise outside
+ *  the owned ordering is itself evidence. */
 export function serializeApprovalStore(store: Record<string, unknown>): string {
-  return `${JSON.stringify(sortedForCanon(store), null, 2)}\n`;
+  return `${canonicalJson(store)}\n`;
 }
 
 interface ApprovalFault {
@@ -147,8 +162,8 @@ function refuse(fault: ApprovalFault): never {
 function validateGrantInput(input: GrantApprovalInput): void {
   const checks: [field: string, ok: boolean][] = [
     ['sha256', isSha256Hex(input.sha256)],
-    ['approvedBy', nonEmptyString.safeParse(input.approvedBy).success],
-    ['source', nonEmptyString.safeParse(input.source).success],
+    ['approvedBy', nonEmpty(input.approvedBy)],
+    ['source', nonEmpty(input.source)],
     ['approvedAt', input.approvedAt === undefined || validRfc3339(input.approvedAt)],
   ];
   const invalid = checks.flatMap(([field, ok]) => (ok ? [] : [field]));
@@ -196,34 +211,66 @@ function mergeIntoStore(existing: { text: string; path: string }): Record<string
   return parsed as Record<string, unknown>;
 }
 
-/** Grant half of the lifecycle: record an exact-hash approval after human
- *  review. Re-approval of the same hash upserts the record. Unknown keys
- *  already present in the store survive the rewrite (forward compatibility
- *  is a round-trip obligation, not only a read posture). A malformed
- *  existing store is tamper evidence and is never overwritten — the
- *  operator must inspect and remove it by hand, so this fails loudly. */
-export function grantApproval(input: GrantApprovalInput): GrantApprovalResult {
-  validateGrantInput(input);
-  const path = input.path ?? defaultApprovalStorePath();
+function existingStore(read: StoreTextRead, path: string): Record<string, unknown> {
+  if (read.kind === 'missing') return { schema: APPROVAL_STORE_SCHEMA, approvals: {} };
+  if (read.kind === 'error') {
+    refuse({
+      code: 'trust.approval_store_unreadable',
+      message: `${path} cannot be read — refusing to overwrite bytes that cannot be accounted for: ${read.message}`,
+      details: { path },
+    });
+  }
+  return mergeIntoStore({ text: read.text, path });
+}
+
+/** Re-approval upserts the owned fields over the existing record rather
+ *  than replacing it: unknown fields written by a newer version survive,
+ *  the same round-trip obligation the store level carries. */
+function mergeRecord(
+  approvals: Record<string, unknown>,
+  sha256: string,
+  record: ApprovalRecord
+): void {
+  // validated lowercase hex keys cannot be magic proto-mutation names, and
+  // the descriptor/defineProperty pair is the repo's object-injection seam
+  // for dynamic-key stores regardless.
+  const prior = Object.getOwnPropertyDescriptor(approvals, sha256)?.value;
+  const merged = { ...(isObject(prior) ? prior : {}), ...record };
+  Object.defineProperty(approvals, sha256, {
+    value: merged,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function writeGrant(input: GrantApprovalInput, path: string): GrantApprovalResult {
   const record: ApprovalRecord = {
     approvedAt: input.approvedAt ?? new Date().toISOString(),
     approvedBy: input.approvedBy,
     source: input.source,
   };
-  const existing = readApprovalStoreText(path);
-  const store =
-    existing === null
-      ? { schema: APPROVAL_STORE_SCHEMA, approvals: {} }
-      : mergeIntoStore({ text: existing, path });
-  (store.approvals as Record<string, unknown>)[input.sha256] = record;
+  // the store is read inside the lock — a read taken before acquisition
+  // would merge against state a concurrent grant has already replaced.
+  const store = existingStore(readStoreText(path), path);
+  mergeRecord(store.approvals as Record<string, unknown>, input.sha256, record);
   ioWritePrivateTextAtomic({ path, content: serializeApprovalStore(store) });
   return { path, record };
 }
 
-function readApprovalStoreText(path: string): string | null {
-  try {
-    return ioReadText(path);
-  } catch {
-    return null;
-  }
+/** Grant half of the lifecycle: record an exact-hash approval after human
+ *  review. Re-approval of the same hash upserts the record. Unknown keys
+ *  already present in the store survive the rewrite (forward compatibility
+ *  is a round-trip obligation, not only a read posture). A malformed or
+ *  unreadable existing store is tamper evidence and is never overwritten —
+ *  the operator must inspect and remove it by hand, so this fails loudly.
+ *  The read-merge-write runs under a cross-process file lock: overlapping
+ *  grants serialize instead of the last rename silently dropping the
+ *  other's approval. */
+export function grantApproval(input: GrantApprovalInput): GrantApprovalResult {
+  validateGrantInput(input);
+  const path = input.path ?? defaultApprovalStorePath();
+  return withFileLock(`${path}.lock`, () => writeGrant(input, path), {
+    label: 'approved-distilled.json lock',
+  });
 }

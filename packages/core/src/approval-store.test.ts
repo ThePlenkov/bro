@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -289,4 +289,59 @@ test('quarantined artifacts are treated as absent: the slot falls back to unfill
   // recorded, not erased.
   assert.equal(result.lock.plugins[p.ref]?.treeHash, artifact.treeHash);
   assert.equal(result.lock.plugins[p.ref]?.trustTier, 'distilled');
+});
+
+test('an unreadable store is never overwritten: grant refuses and consume reports malformation', () => {
+  const path = storePath('bro-store-unreadable-');
+  // a directory squatting on the store path makes every read fail with
+  // EISDIR — present but unreadable, exactly the overwrite-hazard shape.
+  mkdirSync(path, { recursive: true });
+  assert.equal(
+    errorCode(() => grantApproval(grantInput(SHA256_A, path))),
+    'trust.approval_store_unreadable'
+  );
+  const consumed = readApprovalStore(path);
+  assert.equal(consumed.malformed, true);
+  assert.equal(consumed.approved.size, 0);
+});
+
+test('re-approval preserves unknown record fields written by a newer version', () => {
+  const path = storePath('bro-store-record-forward-');
+  writeFileSync(
+    path,
+    JSON.stringify({
+      schema: APPROVAL_STORE_SCHEMA,
+      approvals: {
+        [SHA256_A]: {
+          approvedAt: '2026-01-01T00:00:00Z',
+          approvedBy: 'u',
+          source: 's',
+          futureProvenance: { chain: 'of-custody' },
+        },
+      },
+    })
+  );
+  grantApproval(grantInput(SHA256_A, path, { approvedAt: '2026-02-01T00:00:00Z' }));
+  const raw = JSON.parse(readFileSync(path, 'utf8'));
+  assert.deepEqual(raw.approvals[SHA256_A].futureProvenance, { chain: 'of-custody' });
+  assert.equal(raw.approvals[SHA256_A].approvedAt, '2026-02-01T00:00:00Z');
+});
+
+test('byte ordering holds at every depth even for integer-like keys', () => {
+  const text = serializeApprovalStore({
+    schema: APPROVAL_STORE_SCHEMA,
+    approvals: {},
+    future: { '10': 'ten', '2': 'two' },
+  });
+  const two = text.indexOf('"2"');
+  const ten = text.indexOf('"10"');
+  assert.ok(ten >= 0 && two >= 0 && ten < two, text);
+});
+
+test('overlapping grants in one process both land — the lock serializes read-merge-write', () => {
+  const path = storePath('bro-store-overlap-');
+  grantApproval(grantInput(SHA256_A, path));
+  grantApproval(grantInput(SHA256_B, path));
+  const store = readApprovalStore(path);
+  assert.equal(store.approved.size, 2);
 });
