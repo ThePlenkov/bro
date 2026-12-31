@@ -115,11 +115,15 @@ function waitForShutdown(server: BroApiServer): Promise<void> {
           console.error(JSON.stringify({ event: 'bro.server.stopped' }));
           resolve();
         },
-        (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)))
+        (error: unknown) => {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
       );
     };
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-      const listener = (): void => shutdown();
+      const listener = (): void => {
+        shutdown();
+      };
       listeners.push([signal, listener]);
       process.once(signal, listener);
     }

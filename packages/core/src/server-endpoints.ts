@@ -175,17 +175,17 @@ function endpointIssues(value: unknown, index: number): ServerEndpointIssue[] {
 
 function endpointOrderingIssues(endpoints: unknown[]): ServerEndpointIssue[] {
   const issues: ServerEndpointIssue[] = [];
-  const slots = endpoints.map(endpoint =>
-    isObject(endpoint) && typeof endpoint.slot === 'string' ? endpoint.slot : undefined
-  );
-  for (const [index, slot] of slots.entries()) {
-    const previous = slots[index - 1];
-    if (slot === undefined || previous === undefined) continue;
-    if (comparePathBytes(previous, slot) >= 0) {
+  let previousValidSlot: string | undefined;
+  for (const [index, endpoint] of endpoints.entries()) {
+    const slot =
+      isObject(endpoint) && typeof endpoint.slot === 'string' ? endpoint.slot : undefined;
+    if (slot === undefined) continue;
+    if (previousValidSlot !== undefined && comparePathBytes(previousValidSlot, slot) >= 0) {
       issues.push(
         issue(`endpoints[${index}].slot`, 'endpoints must be unique and sorted by slot bytes')
       );
     }
+    previousValidSlot = slot;
   }
   return issues;
 }

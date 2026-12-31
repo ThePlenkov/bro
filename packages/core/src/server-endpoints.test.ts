@@ -162,6 +162,27 @@ test('duplicate or unsorted endpoint rows are corrupt lock data', () => {
   );
 });
 
+test('ordering validation compares valid rows across a corrupt row', () => {
+  const row = (slot: string) => ({
+    slot,
+    shape: 'query' as const,
+    method: 'GET' as const,
+    path: serverEndpointPath(slot),
+    timeoutMs: 1,
+  });
+  const projection = {
+    schema: SERVER_ENDPOINTS_SCHEMA,
+    endpoints: [row('@broject/z.query'), { corrupt: true }, row('@broject/aa.query')],
+  };
+  assert.ok(
+    verifyServerEndpointsProjection(projection).some(
+      rowIssue =>
+        rowIssue.path === 'endpoints[2].slot' &&
+        rowIssue.message === 'endpoints must be unique and sorted by slot bytes'
+    )
+  );
+});
+
 test('resolution emits server endpoints only for filled command and query slots', () => {
   const commandPlugin = artifactPlugin({
     ref: '@broject/task-command',

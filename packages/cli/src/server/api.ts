@@ -74,9 +74,10 @@ export class BroServerError extends Error {
   constructor(
     readonly code: BroServerErrorCode,
     message: string,
-    readonly details: Record<string, unknown> = {}
+    readonly details: Record<string, unknown> = {},
+    options?: ErrorOptions
   ) {
-    super(message);
+    super(message, options);
     this.name = 'BroServerError';
   }
 }
@@ -173,11 +174,10 @@ function bearerMatches(header: string | string[] | undefined, token: string): bo
 
 function requestUrl(request: IncomingMessage): URL | null {
   try {
-    return new URL(request.url ?? '/', 'http://bro.invalid');
-  } catch (error) {
+    return new URL(request.url ?? '/', 'https://bro.invalid');
+  } catch {
     // fail-open: a malformed request-target is a client defect (400), never
     // a server crash; the parse error carries no routing authority.
-    void error;
     return null;
   }
 }
@@ -233,7 +233,7 @@ export class BroApiServer {
     try {
       this.surface = loadBroServerSurface(this.options.lockPath);
       const server = createServer((request, response) => {
-        void this.route(request, response);
+        this.route(request, response);
       });
       this.server = server;
       await listen(server, this.options.host ?? BRO_SERVER_DEFAULT_HOST, this.port());
@@ -284,10 +284,17 @@ export class BroApiServer {
     try {
       await this.closeAfterFailedStart();
     } catch (cleanupError) {
+      const code = error instanceof BroServerError ? error.code : 'server.lifecycle';
+      const startupDetails = error instanceof BroServerError ? error.details : {};
       throw new BroServerError(
-        'server.lifecycle',
+        code,
         `server startup failed (${errorText(error)}) and cleanup failed (${errorText(cleanupError)})`,
-        { startupError: errorText(error), cleanupError: errorText(cleanupError) }
+        {
+          ...startupDetails,
+          startupError: errorText(error),
+          cleanupError: errorText(cleanupError),
+        },
+        { cause: error }
       );
     }
     throw error;
@@ -307,7 +314,7 @@ export class BroApiServer {
     return this.surfaceOrThrow().mounted.get(pathname);
   }
 
-  private async route(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  private route(request: IncomingMessage, response: ServerResponse): void {
     try {
       this.routeAuthenticated(request, response);
     } catch (error) {
