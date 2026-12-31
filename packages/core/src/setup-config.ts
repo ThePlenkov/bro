@@ -11,6 +11,8 @@
  */
 import type { BroConfig } from './config.ts';
 import type { StaticPriorityRow } from './priority-table.ts';
+import type { RegistrySourceConfig } from './registry-sources.ts';
+import { gitRegistryUrlHasPassword, remoteGitRegistryUrlSpelling } from './registry-source-url.ts';
 import type { SlotResolutionConfig } from './resolution.ts';
 import { SetupResolutionError } from './setup-error.ts';
 import { comparePathBytes } from './tree-manifest.ts';
@@ -21,6 +23,9 @@ import { comparePathBytes } from './tree-manifest.ts';
 export interface BroSetupConfig {
   slots?: Record<string, SlotResolutionConfig>;
   aliases?: Record<string, string>;
+  /** BRO-65 marketplace registry sources. The whole ordered array is one
+   *  replacement unit across layers; arrays never concatenate. */
+  sources?: RegistrySourceConfig[];
   /** BRO-69 operator law; plugins can never mark themselves required. */
   skills?: { required?: string[] };
   /** BRO-68 decision-model legislation. `priorityTable` is replaced as one
@@ -42,7 +47,7 @@ export type SetupConfigPreset = BroSetupConfig | (() => BroSetupConfig);
  *  the first shape passes setup-config validation. */
 export function defineConfig(config: BroSetupConfig): BroSetupConfig;
 export function defineConfig<T extends Partial<BroConfig> & Record<string, unknown>>(
-  config: T & { slots?: never; aliases?: never; skills?: never; decide?: never }
+  config: T & { slots?: never; aliases?: never; sources?: never; skills?: never; decide?: never }
 ): T;
 export function defineConfig(config: unknown): unknown {
   return config;
@@ -66,21 +71,23 @@ function replacedSection<T>(base: T | undefined, replacement: T | undefined): T 
 function overlayConfig(base: BroSetupConfig, replacement: BroSetupConfig): BroSetupConfig {
   const slots = mergedObjectSection(base.slots, replacement.slots);
   const aliases = mergedObjectSection(base.aliases, replacement.aliases);
+  const sources = replacedSection(base.sources, replacement.sources);
   const skills = mergedObjectSection(base.skills, replacement.skills);
   const decide = replacedSection(base.decide, replacement.decide);
   return {
     ...(slots === undefined ? {} : { slots }),
     ...(aliases === undefined ? {} : { aliases }),
+    ...(sources === undefined ? {} : { sources }),
     ...(skills === undefined ? {} : { skills }),
     ...(decide === undefined ? {} : { decide }),
   };
 }
 
 /** Compose configs inside one file. Later arguments replace earlier ones
- *  per `slots[<id>]` key and per alias name; BRO-68's priority table is one
- *  whole-table replacement unit. There is never nested field merging or
- *  array concatenation. Preset functions are evaluated exactly once, when
- *  materialized here. */
+ *  per `slots[<id>]` key and per alias name; BRO-65's source list and
+ *  BRO-68's priority table are whole-key replacement units. There is never
+ *  nested field merging or array concatenation. Preset functions are
+ *  evaluated exactly once, when materialized here. */
 export function composeConfig(...configs: SetupConfigPreset[]): BroSetupConfig {
   let composed: BroSetupConfig = {};
   for (const preset of configs) {
@@ -314,6 +321,117 @@ function validateAliases(input: { value: unknown; path: string }): void {
   if (bad) invalidShape({ path: input.path, issue: `aliases.${bad[0]} must be a string` });
 }
 
+interface SourceValidationInput {
+  value: unknown;
+  path: string;
+  index: number;
+}
+
+interface SourceEntryContext {
+  source: Record<string, unknown>;
+  path: string;
+  label: string;
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+function validateSourceName(input: SourceEntryContext): void {
+  if (!nonEmptyString(input.source.name)) {
+    invalidShape({ path: input.path, issue: `${input.label}.name must be a non-empty string` });
+  }
+}
+
+function sourceStringEntries(source: Record<string, unknown>): [string, unknown][] {
+  return [
+    ['url', source.url],
+    ['path', source.path],
+    ['ref', source.ref],
+  ];
+}
+
+function validateSourceStringFields(input: SourceEntryContext): void {
+  for (const [key, value] of sourceStringEntries(input.source)) {
+    if (value !== undefined && typeof value !== 'string') {
+      invalidShape({ path: input.path, issue: `${input.label}.${key} must be a string` });
+    }
+  }
+}
+
+function validateSourceRef(input: SourceEntryContext): void {
+  if (typeof input.source.ref === 'string' && input.source.ref.trim() === '') {
+    invalidShape({
+      path: input.path,
+      issue: `${input.label}.ref must be non-empty when present`,
+    });
+  }
+}
+
+function validateSourceUrl(input: SourceEntryContext): void {
+  if (typeof input.source.url !== 'string') return;
+  if (gitRegistryUrlHasPassword(input.source.url)) {
+    invalidShape({ path: input.path, issue: `${input.label}.url must not carry a password` });
+  }
+  if (!remoteGitRegistryUrlSpelling(input.source.url)) {
+    invalidShape({
+      path: input.path,
+      issue: `${input.label}.url must be a remote git transport or scp-like ssh spelling`,
+    });
+  }
+}
+
+function validateSourceLocation(input: SourceEntryContext): void {
+  const locations = [
+    typeof input.source.url === 'string',
+    typeof input.source.path === 'string',
+  ].filter(Boolean).length;
+  if (locations !== 1) {
+    invalidShape({
+      path: input.path,
+      issue: `${input.label} must declare exactly one of url or path`,
+    });
+  }
+}
+
+function validateSourceEntry(input: SourceValidationInput): void {
+  const label = `sources[${input.index}]`;
+  if (!isObject(input.value)) {
+    invalidShape({ path: input.path, issue: `${label} must be an object` });
+  }
+  requireKnownKeys({
+    value: input.value,
+    allowed: ['name', 'url', 'path', 'ref'],
+    path: input.path,
+    where: label,
+  });
+  const context = { source: input.value, path: input.path, label };
+  validateSourceName(context);
+  validateSourceStringFields(context);
+  validateSourceRef(context);
+  validateSourceUrl(context);
+  validateSourceLocation(context);
+}
+
+function validateSources(input: { value: unknown; path: string }): void {
+  if (!Array.isArray(input.value)) {
+    invalidShape({ path: input.path, issue: 'sources must be an array' });
+  }
+  const seen = new Map<string, number>();
+  for (const [index, source] of input.value.entries()) {
+    validateSourceEntry({ value: source, path: input.path, index });
+    const name = (source as { name: string }).name;
+    const first = seen.get(name);
+    if (first !== undefined) {
+      invalidShape({
+        path: input.path,
+        issue: `sources[${index}].name duplicates sources[${first}].name`,
+      });
+    }
+    seen.set(name, index);
+  }
+}
+
 function validateSkills(input: { value: unknown; path: string }): void {
   if (!isObject(input.value)) invalidShape({ path: input.path, issue: 'skills must be an object' });
   requireKnownKeys({
@@ -348,12 +466,13 @@ export function validateSetupConfigShape(value: unknown, path: string): BroSetup
   if (!isObject(value)) invalidShape({ path, issue: 'default export must be an object' });
   requireKnownKeys({
     value,
-    allowed: ['slots', 'aliases', 'skills', 'decide'],
+    allowed: ['slots', 'aliases', 'sources', 'skills', 'decide'],
     path,
     where: 'top-level config',
   });
   if (value.slots !== undefined) validateSlots({ value: value.slots, path });
   if (value.aliases !== undefined) validateAliases({ value: value.aliases, path });
+  if (value.sources !== undefined) validateSources({ value: value.sources, path });
   if (value.skills !== undefined) validateSkills({ value: value.skills, path });
   if (value.decide !== undefined) validateDecide({ value: value.decide, path });
   validateJsonValue({ value, path, seen: new Set() });

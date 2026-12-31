@@ -129,11 +129,23 @@ export default defineConfig({
   `bro plugins list` output); it never affects resolution, because all
   references are namespaced. Any order-dependence would be hidden
   resolution and is forbidden.
-- Each source is exactly one of: `url` (git remote), or `path` (local
-  filesystem registry, the `local` tier origin). `ref` pins the registry
-  revision; absent `ref` means the default branch, which setup resolves
-  to a commit SHA recorded in the lockfile — the lockfile never carries a
-  floating reference.
+- Across BRO-64 config layers, `sources` is one whole ordered replacement
+  unit: the highest-precedence layer that declares the key defines every
+  entry. Layers never concatenate or merge source arrays by name; an empty
+  array is how a higher layer removes lower-precedence sources. Inside one
+  layer, order remains diagnostic only.
+- Each source `name` is a non-empty diagnostic label and must be unique
+  within the configured source list. Each source is exactly one of: `url`
+  (git remote), or `path` (local filesystem registry, the `local` tier
+  origin). A `url` is a remote transport or scp-like SSH spelling; local
+  filesystem spellings (relative, absolute, or `file:`) are invalid there
+  and must be declared as `path` instead. A `path` must be absolute or
+  home-relative (`~` or `~/...`); cwd-relative spellings are invalid in v1
+  because one layered config must not mean different registries by
+  invocation directory. `ref` pins the
+  registry revision; absent `ref` means the default branch, which setup
+  resolves to a commit SHA recorded in the lockfile — the lockfile never
+  carries a floating reference.
 - Trust tier is assigned by origin, per BRO-66: the official registry
   source (exact URL pinned in bootstrap-core) yields `verified`; any other
   operator-added git source yields `org`; `path` sources yield `local`.
@@ -143,10 +155,40 @@ export default defineConfig({
 - The corporate persona requires no special machinery: it is one config
   with two sources. Authentication to private registries is git's own
   (SSH keys, credential helpers); bro never invents registry credentials
-  and never stores tokens in config or lockfile.
+  and never stores tokens in config or lockfile. Password userinfo is
+  invalid in every URL scheme because the immutable origin projection
+  records the source URL; username-only SSH spelling such as
+  `ssh://git@host/repo.git` remains valid transport configuration.
 - Adding or removing a source, or changing any `ref`, is a config change:
   it takes effect only by re-running `bro setup`, which rewrites
   `bro.lock`. Nothing re-resolves at runtime.
+
+### Registry lock projection
+
+Setup records the resolved source table under the BRO-63 projection key
+`bro-65.registries`. The value schema is versioned and closed:
+
+```ts
+interface Bro65RegistriesProjection {
+  version: 1;
+  sources: {
+    name: string;
+    namespace: string;
+    tier: "verified" | "org" | "local";
+    revision: string; // full commit SHA, never the floating ref spelling
+    origin:
+      | { type: "git"; url: string }
+      | { type: "path"; path: string };
+  }[];
+}
+```
+
+`sources` preserves config order because that order is diagnostic. The
+projection must not carry `ref`, cache paths, offline-cache state, or
+credentials: revision is the immutable registry truth, transport state is
+not registry state, and credentials never enter config or lockfile. An
+empty configured source list records `sources: []`, so removing the last
+source cannot leave a stale preserved projection behind.
 
 ### Aliases: resolution into the lockfile
 

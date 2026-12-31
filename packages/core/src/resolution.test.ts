@@ -117,6 +117,31 @@ function errorCode(fn: () => unknown): string {
   assert.fail('expected resolution to fail');
 }
 
+test('an unqualified plugin reference fails setup instead of resolving against a default source', () => {
+  const unqualified = plugin('@corp/search', QUERY.id);
+  unqualified.ref = 'search';
+  assert.equal(
+    errorCode(() => resolveBroLock(input({ plugins: [unqualified] }))),
+    'registry.unqualified_reference'
+  );
+});
+
+test('an unqualified active reference without an alias fails setup explicitly', () => {
+  const qualified = plugin('@corp/search', QUERY.id);
+  assert.equal(
+    errorCode(() =>
+      resolveBroLock(
+        input({
+          contracts: [QUERY],
+          plugins: [qualified],
+          slots: { [QUERY.id]: { mode: 'multi', active: ['search'] } },
+        })
+      )
+    ),
+    'registry.unqualified_reference'
+  );
+});
+
 test('zero-plugin resolution emits a valid empty lock and --check is byte-identical modulo generatedAt', () => {
   const dir = tmpDir('bro-resolution-zero-');
   const lockPath = join(dir, 'bro.lock');
