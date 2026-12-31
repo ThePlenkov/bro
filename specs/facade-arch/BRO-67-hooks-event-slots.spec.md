@@ -82,10 +82,11 @@ results. `emit` is the only event-emission capability and is present only for
 transform and observe handlers. Validate handlers receive no `emit`.
 `repoStateHash` is computed by bootstrap-core as the SHA-256 of the
 canonical concatenation of the HEAD commit id and, for every dirty path in
-UTF-8 byte order, `<path>\0<entry>\0` — content-sensitive, not just
-path-sensitive: editing an already-dirty file changes the hash, so an
-attention cache can never reuse a decision made for different repository
-content. Hashing cost is bounded by the dirty-file set, which is small in
+UTF-8 byte order, `<path>\0<entry>\0` — content-sensitive for the encoded
+parent-worktree object set, not just path-sensitive: editing an already-dirty
+regular file changes the hash, so an attention cache can never reuse a
+decision when encoded repository content differs. Hashing cost is bounded by
+the dirty-file set, which is small in
 agent worktrees; untracked files count as dirty. The path is the exact
 NUL-framed porcelain path payload, including the trailing slash git emits
 for an untracked embedded-repository directory. Entry encoding is
