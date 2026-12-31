@@ -109,9 +109,11 @@ export function canonicalLockJson(lock: BroLock): string {
   return `${JSON.stringify(sortedDeep(stable), null, 2)}\n`;
 }
 
-/** A zero-plugin resolution is a valid lockfile: empty plugins, slots,
- *  hooks, aliases, config hashes, and projections. Bootstrap-core with
- *  zero plugins must boot green off exactly this shape (BRO-62 inv. 5). */
+/** The empty resolution envelope: empty plugins, slots, hooks, aliases,
+ *  config hashes, and projections. BRO-67 resolution populates the core
+ *  catalog's empty hook tables over this envelope; with zero plugins every
+ *  table remains empty and bootstrap-core must boot green from exactly that
+ *  state (BRO-62 inv. 5). */
 export function createEmptyLock(coreVersion: string, generatedAt?: string): BroLock {
   return {
     lockVersion: 1,

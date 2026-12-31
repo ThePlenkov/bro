@@ -4,11 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { canonicalLockJson, readBroLock, serializeBroLock } from './bro-lock.ts';
-import {
-  type EventSlotContract,
-  type QuerySlotContract,
-  type SlotContract,
-} from './slot-contract.ts';
+import type { EventSlotContract, QuerySlotContract, SlotContract } from './slot-contract.ts';
 import {
   defaultBroLockPath,
   emitBroLockResolution,
@@ -40,8 +36,8 @@ const EVENT: EventSlotContract = {
   semver: '1.0.0',
   supportedModes: ['multi'],
   phases: ['validate', 'transform', 'observe'],
-  maxReentrancyDepth: 1,
-  timeoutMs: 1000,
+  maxReentrancyDepth: 0,
+  timeoutMs: 100,
 };
 
 function makeArtifact(
@@ -127,6 +123,36 @@ test('zero-plugin resolution emits a valid empty lock and --check is byte-identi
   );
   const checked = emitBroLockResolution(second, lockPath, { check: true });
   assert.equal(checked.outcome, 'check-ok');
+});
+
+test('core catalog events are registered as empty locked hook tables in zero-plugin resolution', () => {
+  const result = resolveBroLock(input({}));
+  assert.deepEqual(Object.keys(result.lock.hooks).sort(), [
+    '@broject/event.command.post',
+    '@broject/event.command.pre',
+    '@broject/event.gate.post',
+    '@broject/event.gate.pre',
+    '@broject/event.session.end',
+    '@broject/event.session.start',
+  ]);
+  for (const table of Object.values(result.lock.hooks)) {
+    assert.deepEqual(table, { validate: [], transform: [], observe: [] });
+  }
+});
+
+test('an exact core catalog contract declaration dedupes but a redefinition fails setup', () => {
+  const exact = resolveBroLock(input({ contracts: [EVENT] }));
+  assert.ok(exact.lock.hooks[EVENT.id] !== undefined);
+  const redefined = { ...EVENT, timeoutMs: EVENT.timeoutMs + 1 };
+  assert.equal(
+    errorCode(() => resolveBroLock(input({ contracts: [redefined] }))),
+    'contract.duplicate_slot'
+  );
+  const extended = { ...EVENT, extensionPoint: true } as EventSlotContract;
+  assert.equal(
+    errorCode(() => resolveBroLock(input({ contracts: [extended] }))),
+    'contract.duplicate_slot'
+  );
 });
 
 test('identical inputs resolve deterministically — canonical bytes match across runs', () => {
@@ -241,7 +267,7 @@ test('step 2 assigns trust tiers from origin, including explicit untrusted insta
   });
   assert.deepEqual(
     rows.map(
-      ([_registry, tier], index) => result.lock.plugins[`@broject/p${index}`]?.trustTier ?? ''
+      ([_registry, _tier], index) => result.lock.plugins[`@broject/p${index}`]?.trustTier ?? ''
     ),
     rows.map(([_registry, tier]) => tier)
   );

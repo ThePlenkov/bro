@@ -18,6 +18,7 @@ import {
 } from './bro-lock.ts';
 import { broStateDir } from './modes.ts';
 import { gitTry } from './git.ts';
+import { CORE_HOOK_EVENT_CONTRACTS, CORE_HOOK_EVENT_IDS } from './hook-catalog.ts';
 import { ioReadText } from './io.ts';
 import { SetupResolutionError, type SetupDiagnostic } from './setup-error.ts';
 import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
@@ -220,6 +221,76 @@ function validateContracts(contracts: SlotContract[]): SlotContract[] {
     seen.add(contract.id);
   }
   return sorted;
+}
+
+function sameStringList(left: readonly string[] | undefined, right: readonly string[]): boolean {
+  return (
+    left !== undefined &&
+    left.length === right.length &&
+    left.every((item, i) => item === right.at(i))
+  );
+}
+
+const CORE_EVENT_SCALAR_RULES: readonly ((
+  contract: EventSlotContract,
+  core: EventSlotContract
+) => boolean)[] = [
+  (contract, core) => contract.id === core.id,
+  (contract, core) => contract.semver === core.semver,
+  (contract, core) => contract.maxReentrancyDepth === core.maxReentrancyDepth,
+  (contract, core) => contract.timeoutMs === core.timeoutMs,
+];
+
+function sameCoreEventScalars(contract: EventSlotContract, core: EventSlotContract): boolean {
+  return CORE_EVENT_SCALAR_RULES.every(rule => rule(contract, core));
+}
+
+function sameCoreEventKeys(contract: EventSlotContract, core: EventSlotContract): boolean {
+  const contractKeys = Object.keys(contract).sort(comparePathBytes);
+  const coreKeys = Object.keys(core).sort(comparePathBytes);
+  return sameStringList(contractKeys, coreKeys);
+}
+
+function sameCoreEventContract(contract: SlotContract, core: EventSlotContract): boolean {
+  if (contract.shape !== 'event') return false;
+  return (
+    sameCoreEventKeys(contract, core) &&
+    sameCoreEventScalars(contract, core) &&
+    contract.shimMajors === undefined &&
+    sameStringList(contract.supportedModes, core.supportedModes) &&
+    sameStringList(contract.phases, core.phases)
+  );
+}
+
+/** The core catalog is part of bootstrap-core resolution input whether or
+ *  not the host repeated it. An exact duplicate is the legitimate core
+ *  facade declaration and dedupes; any different declaration of a core id is
+ *  an attempted redefinition of catalog law and fails as a duplicate slot. */
+function withCoreEventContracts(contracts: SlotContract[]): SlotContract[] {
+  const merged: SlotContract[] = [...CORE_HOOK_EVENT_CONTRACTS.values()];
+  for (const contract of contracts) {
+    const core = CORE_HOOK_EVENT_CONTRACTS.get(contract.id);
+    if (core === undefined) {
+      merged.push(contract);
+    } else if (!sameCoreEventContract(contract, core)) {
+      fatal(
+        diagnostic(
+          'contract.duplicate_slot',
+          `core catalog event ${contract.id} cannot be redeclared`,
+          { slot: contract.id }
+        )
+      );
+    }
+  }
+  return merged;
+}
+
+function withCoreHookTables(hooks: BroLock['hooks']): BroLock['hooks'] {
+  const tables = new Map(Object.entries(hooks));
+  for (const id of CORE_HOOK_EVENT_IDS) {
+    if (!tables.has(id)) tables.set(id, { validate: [], transform: [], observe: [] });
+  }
+  return Object.fromEntries(tables);
 }
 
 const LEGISLATIVE_KEYS = [
@@ -1119,30 +1190,8 @@ function resolveConfiguredSlots(
   return { slots, hooks, implementationsDisabled };
 }
 
-/** Resolve the complete setup input into a bro.lock value. This is the
- *  deterministic core of BRO-63: no clock except the caller-controllable
- *  generatedAt, no registry order dependence, and byte-order sorting at
- *  every boundary where input iteration order is not semantic. */
-export function resolveBroLock(
-  input: SetupResolutionInput,
-  env: {
-    approvalStorePath?: string;
-    signatureVerifier?: VerifiedSignatureVerifier;
-  } = {}
-): SetupResolutionResult {
-  const contracts = validateContracts(input.contracts ?? []);
-  const plugins = input.plugins ?? [];
-  const contractMap = new Map(contracts.map(c => [c.id, c]));
-  const aliases = validateAliases(input.aliases ?? {});
-  const verified = verifyAndTierPlugins(plugins, env.signatureVerifier);
-  const pluginMap = new Map(verified.map(p => [p.ref, p]));
-  validateAliasTargets(aliases, contractMap, pluginMap);
-  const warnings: SetupDiagnostic[] = [];
-  const quarantined = applyTierGate(verified, contractMap, env.approvalStorePath, warnings);
-  const works = buildSlotWork(input.slots ?? {}, contractMap, aliases);
-  const resolvedSlots = resolveConfiguredSlots(works, pluginMap, quarantined, aliases);
-  const lock = createEmptyLock(input.coreVersion, input.generatedAt);
-  lock.plugins = Object.fromEntries(
+function lockedPluginRows(verified: VerifiedPlugin[]): BroLock['plugins'] {
+  return Object.fromEntries(
     verified.map(p => [
       p.ref,
       {
@@ -1154,8 +1203,49 @@ export function resolveBroLock(
       },
     ])
   );
+}
+
+function resolutionSummary(
+  verified: VerifiedPlugin[],
+  works: SlotWork[],
+  resolvedSlots: ConfiguredSlotResolution
+): SetupResolutionResult['summary'] {
+  return {
+    pluginsResolved: verified.length,
+    slotsFilled: works.filter(w => w.active.length > 0).length,
+    slotsUnfilled: works.filter(w => w.active.length === 0).length,
+    implementationsDisabled: resolvedSlots.implementationsDisabled,
+  };
+}
+
+/** Resolve the complete setup input into a bro.lock value. This is the
+ *  deterministic core of BRO-63: no clock except the caller-controllable
+ *  generatedAt, no registry order dependence, and byte-order sorting at
+ *  every boundary where input iteration order is not semantic. */
+export function resolveBroLock(
+  input: SetupResolutionInput,
+  env: {
+    approvalStorePath?: string;
+    signatureVerifier?: VerifiedSignatureVerifier;
+  } = {}
+): SetupResolutionResult {
+  const contracts = validateContracts(
+    withCoreEventContracts(validateContracts(input.contracts ?? []))
+  );
+  const plugins = input.plugins ?? [];
+  const contractMap = new Map(contracts.map(c => [c.id, c]));
+  const aliases = validateAliases(input.aliases ?? {});
+  const verified = verifyAndTierPlugins(plugins, env.signatureVerifier);
+  const pluginMap = new Map(verified.map(p => [p.ref, p]));
+  validateAliasTargets(aliases, contractMap, pluginMap);
+  const warnings: SetupDiagnostic[] = [];
+  const quarantined = applyTierGate(verified, contractMap, env.approvalStorePath, warnings);
+  const works = buildSlotWork(input.slots ?? {}, contractMap, aliases);
+  const resolvedSlots = resolveConfiguredSlots(works, pluginMap, quarantined, aliases);
+  const lock = createEmptyLock(input.coreVersion, input.generatedAt);
+  lock.plugins = lockedPluginRows(verified);
   lock.slots = resolvedSlots.slots;
-  lock.hooks = resolvedSlots.hooks;
+  lock.hooks = withCoreHookTables(resolvedSlots.hooks);
   lock.aliases = Object.fromEntries(aliases);
   lock.configHashes = input.configHashes ?? {};
   lock.projectConfigTrusted = input.projectConfigTrusted ?? false;
@@ -1163,12 +1253,7 @@ export function resolveBroLock(
   return {
     lock,
     diagnostics: warnings,
-    summary: {
-      pluginsResolved: verified.length,
-      slotsFilled: works.filter(w => w.active.length > 0).length,
-      slotsUnfilled: works.filter(w => w.active.length === 0).length,
-      implementationsDisabled: resolvedSlots.implementationsDisabled,
-    },
+    summary: resolutionSummary(verified, works, resolvedSlots),
   };
 }
 

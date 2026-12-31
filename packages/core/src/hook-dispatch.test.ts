@@ -11,134 +11,21 @@ import {
 } from './hook-dispatch.ts';
 import { canonicalPayloadHash, HOOK_PAYLOAD_MAX_BYTES, type JsonValue } from './hook-event.ts';
 import type { EventSlotContract } from './slot-contract.ts';
-
-const EVENT_ID = '@broject/event.command.pre';
-const SIGNAL_ID = '@broject/event.test.signal';
-
-const EVENT: EventSlotContract = {
-  shape: 'event',
-  id: EVENT_ID,
-  semver: '1.0.0',
-  supportedModes: ['multi'],
-  phases: ['validate', 'transform', 'observe'],
-  maxReentrancyDepth: 0,
-  timeoutMs: 25,
-};
-
-const SIGNAL: EventSlotContract = {
-  ...EVENT,
-  id: SIGNAL_ID,
-  maxReentrancyDepth: 1,
-};
-
-interface OrderingInput {
-  validate?: string[];
-  transform?: string[];
-  observe?: string[];
-}
-
-function ordering(input: OrderingInput = {}) {
-  return {
-    validate: input.validate ?? [],
-    transform: input.transform ?? [],
-    observe: input.observe ?? [],
-  };
-}
-
-function lockWith(tables: Record<string, ReturnType<typeof ordering>>): BroLock {
-  const lock = createEmptyLock('test', '2026-01-01T00:00:00.000Z');
-  lock.hooks = Object.fromEntries(Object.entries(tables));
-  return lock;
-}
-
-interface DispatcherInput {
-  ordering?: ReturnType<typeof ordering>;
-  handlers?: Map<string, HookPluginHandlers>;
-  catalog?: Map<string, HookCatalogEntry>;
-  contract?: EventSlotContract;
-  lock?: BroLock;
-  journal?: InMemoryHookJournal;
-}
-
-function dispatcher(input: DispatcherInput = {}): HookDispatcher {
-  const contract = input.contract ?? EVENT;
-  return new HookDispatcher({
-    lock: input.lock ?? lockWith(Object.fromEntries([[EVENT_ID, input.ordering ?? ordering()]])),
-    contracts: new Map([
-      [EVENT_ID, contract],
-      [SIGNAL_ID, SIGNAL],
-    ]),
-    handlers: input.handlers ?? new Map(),
-    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
-    repoStateHash: 'repo-state',
-    ...(input.journal === undefined ? {} : { journal: input.journal }),
-    now: () => 1_767_000_000_000,
-  });
-}
-
-function commandPayload(argv: string[] = []): JsonValue {
-  return {
-    command: { id: 'command-1', name: 'review', argv, cwd: '/repo' },
-    sessionId: 'session-1',
-  };
-}
-
-function commandPayloadObject(argv: string[] = []): {
-  [key: string]: JsonValue;
-} {
-  return commandPayload(argv) as { [key: string]: JsonValue };
-}
-
-async function dispatchForTest(
-  hookOrdering: ReturnType<typeof ordering>,
-  handlers: Map<string, HookPluginHandlers>
-) {
-  return dispatcher({ ordering: hookOrdering, handlers }).dispatch({
-    slotId: EVENT_ID,
-    payload: commandPayload(),
-  });
-}
-
-function transformWithMarker(marker: string) {
-  return (context: { payload: JsonValue }) => {
-    const payload = context.payload as {
-      steps: string[];
-      [key: string]: JsonValue;
-    };
-    return { payload: { ...payload, steps: [...payload.steps, marker] } };
-  };
-}
-
-function recordingOrderingHandlers(
-  calls: string[],
-  observedSteps: string[][]
-): Map<string, HookPluginHandlers> {
-  const handlers = new Map<string, HookPluginHandlers>();
-  for (const plugin of ['validate-a', 'validate-b']) {
-    handlers.set(plugin, {
-      validate: () => {
-        calls.push(plugin);
-      },
-    });
-  }
-  for (const plugin of ['transform-a', 'transform-b']) {
-    handlers.set(plugin, {
-      transform: context => {
-        calls.push(plugin);
-        return transformWithMarker(plugin)(context);
-      },
-    });
-  }
-  for (const plugin of ['observe-a', 'observe-b']) {
-    handlers.set(plugin, {
-      observe: context => {
-        calls.push(plugin);
-        observedSteps.push((context.payload as { steps: string[] }).steps);
-      },
-    });
-  }
-  return handlers;
-}
+import {
+  EVENT,
+  EVENT_ID,
+  SIGNAL,
+  SIGNAL_ID,
+  commandPayload,
+  commandPayloadObject,
+  dispatchForTest,
+  dispatcher,
+  lockWith,
+  ordering,
+  recordingOrderingHandlers,
+  requiredValue,
+  transformWithMarker,
+} from './hook-dispatch.test-utils.ts';
 
 test('zero-plugin empty phases complete successfully with the original payload', async () => {
   const journal = new InMemoryHookJournal();
@@ -178,7 +65,7 @@ test('phases execute validate, transform, observe in locked order', async () => 
     handlers,
   }).dispatch({
     slotId: EVENT_ID,
-    payload: { ...commandPayloadObject(), steps: [] },
+    payload: commandPayload(),
   });
   assert.equal(result.status, 'completed');
   assert.deepEqual(calls, [
@@ -189,7 +76,10 @@ test('phases execute validate, transform, observe in locked order', async () => 
     'observe-b',
     'observe-a',
   ]);
-  assert.deepEqual((result.payload as { steps: string[] }).steps, ['transform-b', 'transform-a']);
+  assert.deepEqual((result.payload as { command: { argv: string[] } }).command.argv, [
+    'transform-b',
+    'transform-a',
+  ]);
   assert.deepEqual(observedSteps, [
     ['transform-b', 'transform-a'],
     ['transform-b', 'transform-a'],
@@ -305,7 +195,7 @@ test('transform failure aborts without a final payload and observe is skipped', 
     handlers,
   }).dispatch({
     slotId: EVENT_ID,
-    payload: { ...commandPayloadObject(), steps: [] },
+    payload: commandPayload(),
   });
   assert.equal(result.status, 'failed');
   assert.equal(result.failure?.code, 'hook.transform_error');
@@ -354,8 +244,8 @@ test('observe failure is fail-open and remaining observe handlers run', async ()
 });
 
 test('accepted transform journal rows carry canonical input and replacement hashes', async () => {
-  const original = { ...commandPayloadObject(), steps: [] };
-  const replacement = { ...commandPayloadObject(), steps: ['one'] };
+  const original = commandPayload();
+  const replacement = commandPayload(['one']);
   const handlers = new Map<string, HookPluginHandlers>([
     ['transform', { transform: () => ({ payload: replacement }) }],
   ]);
@@ -403,49 +293,93 @@ test('transform cannot change immutable entity identity fields but can change op
 });
 
 test('catalog payload contract violations are transform failures', async () => {
-  const catalog = new Map<string, HookCatalogEntry>([
+  const handlers = new Map<string, HookPluginHandlers>([
     [
-      EVENT_ID,
+      'drop-id',
       {
-        attention: 'blocking',
-        validatePayload: payload => {
-          const command = (payload as { command?: { id?: unknown } }).command;
-          return typeof command?.id === 'string' ? [] : ['command.id is required'];
-        },
+        transform: () => ({
+          payload: {
+            command: { name: 'review', argv: [], cwd: '/repo' },
+            sessionId: 'session-1',
+          },
+        }),
       },
     ],
-  ]);
-  const handlers = new Map<string, HookPluginHandlers>([
-    ['drop-id', { transform: () => ({ payload: { sessionId: 'session-1' } }) }],
   ]);
   const result = await dispatcher({
     ordering: ordering({ transform: ['drop-id'] }),
     handlers,
-    catalog,
   }).dispatch({ slotId: EVENT_ID, payload: commandPayload() });
   assert.equal(result.status, 'failed');
   assert.match(result.failure?.message ?? '', /command\.id/);
 });
 
-async function attentionRowsFor(catalogAttention: 'blocking' | 'advisory') {
+test('extension catalog validators reject non-core event payloads with their own error', async () => {
+  const catalog = new Map<string, HookCatalogEntry>([
+    [
+      SIGNAL_ID,
+      {
+        attention: 'advisory',
+        validatePayload: () => ['extension signal payload failed'],
+      },
+    ],
+  ]);
+  const lock = lockWith(Object.fromEntries([[SIGNAL_ID, ordering()]]));
+  await assert.rejects(
+    () =>
+      dispatcher({ catalog, lock }).dispatch({
+        slotId: SIGNAL_ID,
+        payload: { mark: 'invalid' },
+      }),
+    (err: unknown) =>
+      err instanceof HookDispatchError &&
+      err.code === 'hook.payload_invalid' &&
+      err.message === 'extension signal payload failed'
+  );
+});
+
+function commandPostPayload(): JsonValue {
+  return {
+    command: { id: 'command-1', name: 'review', argv: [], cwd: '/repo' },
+    sessionId: 'session-1',
+    result: { exitCode: 0, durationMs: 3 },
+  };
+}
+
+async function attentionRowsFor(input: {
+  slotId: string;
+  payload: JsonValue;
+  phases: ('validate' | 'transform' | 'observe')[];
+  catalog?: Map<string, HookCatalogEntry>;
+  contracts?: Map<string, EventSlotContract>;
+}) {
   const candidate = {
     messageId: 'urgent-message',
     severity: 'urgent' as const,
     text: 'urgent text',
   };
   const handlers = new Map<string, HookPluginHandlers>([
-    ['validate', { validate: () => ({ decision: 'allow', attention: [candidate] }) }],
-    ['observe', { observe: () => ({ attention: [candidate] }) }],
+    [
+      'candidate',
+      {
+        validate: () => ({ decision: 'allow', attention: [candidate] }),
+        transform: context => ({ payload: context.payload, attention: [candidate] }),
+        observe: () => ({ attention: [candidate] }),
+      },
+    ],
   ]);
-  const result = await dispatcher({
-    ordering: ordering({ validate: ['validate'], observe: ['observe'] }),
+  const table = ordering(Object.fromEntries(input.phases.map(phase => [phase, ['candidate']])));
+  const result = await new HookDispatcher({
+    lock: lockWith(Object.fromEntries([[input.slotId, table]])),
     handlers,
-    catalog: new Map([[EVENT_ID, { attention: catalogAttention }]]),
-  }).dispatch({ slotId: EVENT_ID, payload: commandPayload() });
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
+    ...(input.contracts === undefined ? {} : { contracts: input.contracts }),
+    repoStateHash: 'repo-state',
+  }).dispatch({ slotId: input.slotId, payload: input.payload });
   return result.attention.map(row => [row.severity, row.classification, row.blocking]);
 }
 
-test('attention classification is catalog law in both directions', async () => {
+test('core attention classification is catalog law and cannot be overridden', async () => {
   assert.deepEqual(
     classifyAttentionCandidate('blocking', {
       messageId: 'm',
@@ -460,14 +394,45 @@ test('attention classification is catalog law in both directions', async () => {
       blocking: true,
     }
   );
-  assert.deepEqual(await attentionRowsFor('blocking'), [
-    ['urgent', 'blocking', true],
-    ['urgent', 'blocking', true],
-  ]);
-  assert.deepEqual(await attentionRowsFor('advisory'), [
-    ['urgent', 'advisory', false],
-    ['urgent', 'advisory', false],
-  ]);
+  assert.deepEqual(
+    await attentionRowsFor({
+      slotId: EVENT_ID,
+      payload: commandPayload(),
+      phases: ['validate', 'observe'],
+      catalog: new Map([[EVENT_ID, { attention: 'advisory' }]]),
+    }),
+    [
+      ['urgent', 'blocking', true],
+      ['urgent', 'blocking', true],
+    ]
+  );
+  assert.deepEqual(
+    await attentionRowsFor({
+      slotId: '@broject/event.command.post',
+      payload: commandPostPayload(),
+      phases: ['transform', 'observe'],
+    }),
+    [
+      ['urgent', 'advisory', false],
+      ['urgent', 'advisory', false],
+    ]
+  );
+});
+
+test('extension catalog entries classify non-core events', async () => {
+  assert.deepEqual(
+    await attentionRowsFor({
+      slotId: SIGNAL_ID,
+      payload: { mark: 'extension' },
+      phases: ['transform', 'observe'],
+      catalog: new Map([[SIGNAL_ID, { attention: 'advisory' }]]),
+      contracts: new Map([[SIGNAL_ID, SIGNAL]]),
+    }),
+    [
+      ['urgent', 'advisory', false],
+      ['urgent', 'advisory', false],
+    ]
+  );
 });
 
 test('a plugin cannot smuggle a classification key into an attention candidate', async () => {
@@ -546,11 +511,14 @@ test('validate context has no emit while transform emission is queued with prove
   });
   assert.equal(validateEmit, undefined);
   assert.equal(result.emitted.length, 2);
-  assert.equal(result.emitted[0]?.depth, 1);
-  assert.equal(result.emitted[1]?.payload, null);
-  assert.equal(Object.isFrozen(result.emitted[0]?.payload), true);
-  assert.equal(Object.isFrozen((result.emitted[0]?.payload as { signal: object }).signal), true);
-  assert.deepEqual(result.emitted[0]?.emittedBy, {
+  const firstEmission = requiredValue(result.emitted[0]);
+  const secondEmission = requiredValue(result.emitted[1]);
+  assert.equal(firstEmission.depth, 1);
+  assert.equal(secondEmission.payload, null);
+  assert.equal(Object.isFrozen(firstEmission.payload), true);
+  const firstPayload = firstEmission.payload as { signal: object };
+  assert.equal(Object.isFrozen(firstPayload.signal), true);
+  assert.deepEqual(firstEmission.emittedBy, {
     pluginId: 'transform',
     eventId: result.eventId,
   });
@@ -616,6 +584,27 @@ test('emission to a locked slot without an event contract fails closed', async (
   assert.match(result.emissionRejections[0]?.reason ?? '', /no event slot contract/);
 });
 
+function timeoutEmissionSetup(): {
+  timeoutEvent: string;
+  timeoutContract: EventSlotContract;
+  lock: BroLock;
+} {
+  const timeoutEvent = '@broject/event.test.timeout';
+  const timeoutContract: EventSlotContract = {
+    ...EVENT,
+    id: timeoutEvent,
+    maxReentrancyDepth: 1,
+    timeoutMs: 2,
+  };
+  const lock = lockWith(
+    Object.fromEntries([
+      [timeoutEvent, ordering({ transform: ['slow'] })],
+      [SIGNAL_ID, ordering()],
+    ])
+  );
+  return { timeoutEvent, timeoutContract, lock };
+}
+
 test('a timed-out handler emission capability is closed before late resumption', async () => {
   let lateError: unknown;
   const handlers = new Map<string, HookPluginHandlers>([
@@ -636,14 +625,17 @@ test('a timed-out handler emission capability is closed before late resumption',
       },
     ],
   ]);
-  const lock = lockWith(
-    Object.fromEntries([
-      [EVENT_ID, ordering({ transform: ['slow'] })],
-      [SIGNAL_ID, ordering()],
-    ])
-  );
-  const result = await dispatcher({ handlers, lock }).dispatch({
-    slotId: EVENT_ID,
+  const setup = timeoutEmissionSetup();
+  const result = await new HookDispatcher({
+    lock: setup.lock,
+    contracts: new Map([
+      [setup.timeoutEvent, setup.timeoutContract],
+      [SIGNAL_ID, SIGNAL],
+    ]),
+    handlers,
+    repoStateHash: 'repo-state',
+  }).dispatch({
+    slotId: setup.timeoutEvent,
     payload: commandPayload(),
   });
   assert.equal(result.status, 'failed');
@@ -760,6 +752,13 @@ test('initial payload admission fails loudly before dispatch', async () => {
   );
   await assert.rejects(
     dispatcher().dispatch({ slotId: EVENT_ID, payload: { bad: new Date(0) } }),
+    (err: unknown) => err instanceof HookDispatchError && err.code === 'hook.payload_invalid'
+  );
+  await assert.rejects(
+    dispatcher().dispatch({
+      slotId: EVENT_ID,
+      payload: { command: { name: 'review', argv: [], cwd: '/repo' } },
+    }),
     (err: unknown) => err instanceof HookDispatchError && err.code === 'hook.payload_invalid'
   );
   await assert.rejects(

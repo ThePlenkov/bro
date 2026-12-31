@@ -439,7 +439,7 @@ async function callHookDetailed(command, call) {
 * stdout must not swallow the answer.
 */
 /** Non-null plain object — the control-line shape. */
-function isRecord$2(v) {
+function isRecord$3(v) {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 function parseControl(out) {
@@ -448,7 +448,7 @@ function parseControl(out) {
 		if (text === "") continue;
 		try {
 			const parsed = JSON.parse(text);
-			if (isRecord$2(parsed)) return parsed;
+			if (isRecord$3(parsed)) return parsed;
 		} catch {}
 	}
 	return null;
@@ -1445,7 +1445,7 @@ const INPUT_ACTIONS = /* @__PURE__ */ new Map([
 function boardInputAction(data) {
 	return INPUT_ACTIONS.get(data) ?? "none";
 }
-function isRecord$1(value) {
+function isRecord$2(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function controlish(code) {
@@ -1480,7 +1480,7 @@ function stringText(label, value) {
 	return valueText === void 0 ? void 0 : `${label} ${valueText}`;
 }
 function recordRows(value) {
-	return Array.isArray(value) ? value.filter((item) => isRecord$1(item)) : [];
+	return Array.isArray(value) ? value.filter((item) => isRecord$2(item)) : [];
 }
 function inProgressBeads(status) {
 	return recordRows(status?.beads?.inProgress);
@@ -1620,7 +1620,7 @@ function laneBeads(status) {
 	return [...inProgress, ...ready];
 }
 function directRecords(value) {
-	return Array.isArray(value) ? value.filter((item) => isRecord$1(item)) : [];
+	return Array.isArray(value) ? value.filter((item) => isRecord$2(item)) : [];
 }
 function orFallback(detail, fallback) {
 	return detail.length > 0 ? detail : [fallback];
@@ -1898,7 +1898,7 @@ function createBoardOverlay(options) {
 function parseBoardStatus(stdout) {
 	try {
 		const parsed = JSON.parse(stdout);
-		return isRecord$1(parsed) ? parsed : null;
+		return isRecord$2(parsed) ? parsed : null;
 	} catch {
 		return null;
 	}
@@ -4222,7 +4222,7 @@ const DEFAULT_MATRIX_MODES = [
 const str$2 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
 /** Plain-object guard — the section/row shape check every config bag
 *  shares (arrays and null are not bags). */
-function isRecord(v) {
+function isRecord$1(v) {
 	if (typeof v !== "object") return false;
 	if (v === null) return false;
 	return !Array.isArray(v);
@@ -4366,7 +4366,7 @@ function scalarField(key, field, raw) {
 *  the row itself is unusable. */
 function matrixModel(name, v, modes, complexity) {
 	const key = `fleet.matrix.models.${name}`;
-	if (!isRecord(v)) {
+	if (!isRecord$1(v)) {
 		console.error(`bro.config: ${key} must be an object — row dropped`);
 		return null;
 	}
@@ -4386,7 +4386,7 @@ function matrixModel(name, v, modes, complexity) {
 function matrixModelRows(raw, modes, complexity) {
 	const models = {};
 	if (raw === void 0) return models;
-	if (!isRecord(raw)) {
+	if (!isRecord$1(raw)) {
 		console.error("bro.config: fleet.matrix.models must be an object — rows dropped");
 		return models;
 	}
@@ -4408,7 +4408,7 @@ function matrixModelRows(raw, modes, complexity) {
 *  section → undefined (the matrix is off, never defaulted on). */
 function fleetMatrix(raw) {
 	if (raw === void 0) return;
-	if (!isRecord(raw)) {
+	if (!isRecord$1(raw)) {
 		console.error("bro.config: fleet.matrix must be an object — section dropped");
 		return;
 	}
@@ -10504,6 +10504,14 @@ function taskStoreFromPick(pick, dir) {
 		slotHolder: s.slot === void 0 ? void 0 : (name) => Promise.resolve(s.slot(name)?.holder() ?? null)
 	};
 }
+// packages/core/src/tree-manifest.ts
+/** Byte order of the UTF-8 encoding — NOT UTF-16 code units. For ASCII
+*  the two agree; for non-ASCII paths they do not, and the spec sorts by
+*  byte order so independent implementations agree regardless of
+*  language runtime. */
+function comparePathBytes(a, b) {
+	return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
 new TextDecoder("utf-8", {
 	fatal: true,
 	ignoreBOM: true
@@ -10533,6 +10541,335 @@ const SHAPE_RULES = {
 	event: [rule("phases", `must be a non-empty list drawn from ${EVENT_PHASES.join(" | ")}`, (c) => isNonEmptyListOf(c.phases, EVENT_PHASES)), rule("maxReentrancyDepth", "must be 0 or 1", (c) => c.maxReentrancyDepth === 0 || c.maxReentrancyDepth === 1)]
 };
 new Set(Object.keys(SHAPE_RULES));
+const CORE_HOOK_EVENT_SEMVER = "1.0.0";
+const STRING = { kind: "string" };
+const INTEGER = { kind: "integer" };
+const NON_NEGATIVE_NUMBER = { kind: "nonNegativeNumber" };
+const STRING_ARRAY = { kind: "stringArray" };
+const ABSOLUTE_PATH = { kind: "absolutePath" };
+const QUALIFIED_ID = { kind: "qualifiedId" };
+const EXTENSIONS = { kind: "extensions" };
+function objectSchema(required, optional) {
+	return {
+		kind: "object",
+		required,
+		...optional === void 0 ? {} : { optional }
+	};
+}
+const SESSION_IDENTITY = objectSchema({
+	id: STRING,
+	host: QUALIFIED_ID
+});
+const COMMAND_IDENTITY = objectSchema({
+	id: STRING,
+	name: STRING,
+	argv: STRING_ARRAY,
+	cwd: ABSOLUTE_PATH
+});
+const GATE_IDENTITY = objectSchema({
+	id: STRING,
+	kind: STRING,
+	action: STRING
+}, { target: STRING });
+const SESSION_START_SCHEMA = objectSchema({
+	session: SESSION_IDENTITY,
+	invocation: objectSchema({
+		argv: STRING_ARRAY,
+		cwd: ABSOLUTE_PATH
+	}, { repoPath: ABSOLUTE_PATH })
+}, { extensions: EXTENSIONS });
+const SESSION_END_SCHEMA = objectSchema({
+	session: objectSchema({ id: STRING }),
+	reason: {
+		kind: "enum",
+		values: [
+			"completed",
+			"failed",
+			"aborted"
+		]
+	}
+}, {
+	exitCode: INTEGER,
+	extensions: EXTENSIONS
+});
+const COMMAND_PRE_SCHEMA = objectSchema({ command: COMMAND_IDENTITY }, {
+	sessionId: STRING,
+	extensions: EXTENSIONS
+});
+const COMMAND_POST_SCHEMA = objectSchema({
+	command: COMMAND_IDENTITY,
+	result: objectSchema({
+		exitCode: INTEGER,
+		durationMs: NON_NEGATIVE_NUMBER
+	})
+}, {
+	sessionId: STRING,
+	error: objectSchema({
+		code: STRING,
+		message: STRING
+	}),
+	extensions: EXTENSIONS
+});
+const GATE_PRE_SCHEMA = objectSchema({ gate: GATE_IDENTITY }, {
+	sessionId: STRING,
+	extensions: EXTENSIONS
+});
+const GATE_POST_SCHEMA = objectSchema({
+	gate: GATE_IDENTITY,
+	result: objectSchema({
+		decision: {
+			kind: "enum",
+			values: [
+				"pass",
+				"fail",
+				"blocked"
+			]
+		},
+		reasons: STRING_ARRAY
+	}),
+	durationMs: NON_NEGATIVE_NUMBER
+}, {
+	sessionId: STRING,
+	extensions: EXTENSIONS
+});
+function isRecord(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function asciiLetter(value) {
+	return value >= "a" && value <= "z" || value >= "A" && value <= "Z";
+}
+function rootedAbsolutePath(value) {
+	return value.startsWith("/") || value.startsWith("\\\\");
+}
+function windowsAbsolutePath(value) {
+	if (value.length < 3) return false;
+	const drive = value[0];
+	const separator = value[2];
+	return asciiLetter(drive) && value[1] === ":" && (separator === "/" || separator === "\\");
+}
+function absolutePath(value) {
+	if (typeof value !== "string" || value === "") return false;
+	return rootedAbsolutePath(value) || windowsAbsolutePath(value);
+}
+function qualifiedId(value) {
+	if (typeof value !== "string" || !value.startsWith("@")) return false;
+	const slash = value.indexOf("/");
+	return slash > 1 && slash < value.length - 1 && value.indexOf("/", slash + 1) < 0;
+}
+function extensionsObject(value) {
+	return isRecord(value) && Object.keys(value).every(qualifiedId);
+}
+const LEAF_VALIDATORS = /* @__PURE__ */ new Map([
+	["string", (value) => typeof value === "string"],
+	["integer", (value) => Number.isInteger(value)],
+	["nonNegativeNumber", (value) => typeof value === "number" && Number.isFinite(value) && value >= 0],
+	["stringArray", (value) => Array.isArray(value) && value.every((item) => typeof item === "string")],
+	["absolutePath", absolutePath],
+	["qualifiedId", qualifiedId],
+	["extensions", extensionsObject]
+]);
+const IDENTIFIER_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+function displayKey(key) {
+	return IDENTIFIER_KEY.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+}
+function displayPath(path) {
+	return `payload${path.map(displayKey).join("")}`;
+}
+function pushFrameIssue(frame, message) {
+	frame.issues.push(`${displayPath(frame.path)} ${message}`);
+}
+function sortedEntries(record) {
+	return Object.entries(record).sort(([left], [right]) => comparePathBytes(left, right));
+}
+function childEntries(schema) {
+	const required = sortedEntries(schema.required).map(([key, child]) => ({
+		key,
+		schema: child,
+		required: true
+	}));
+	const optional = sortedEntries(schema.optional ?? {}).map(([key, child]) => ({
+		key,
+		schema: child,
+		required: false
+	}));
+	return [...required, ...optional];
+}
+function unknownKeyIssues(frame) {
+	const allowed = new Set(childEntries(frame.schema).map((child) => child.key));
+	return Object.keys(frame.value).filter((key) => !allowed.has(key)).sort(comparePathBytes).map((key) => `${displayPath([...frame.path, key])} is not in the payload contract`);
+}
+function validateObjectChild(frame, child) {
+	const descriptor = Object.getOwnPropertyDescriptor(frame.value, child.key);
+	if (descriptor !== void 0 && "value" in descriptor) {
+		validateSchemaValue({
+			schema: child.schema,
+			value: descriptor.value,
+			path: [...frame.path, child.key],
+			issues: frame.issues
+		});
+		return;
+	}
+	if (descriptor !== void 0) {
+		frame.issues.push(`${displayPath([...frame.path, child.key])} must be a JSON data property`);
+		return;
+	}
+	if (child.required) frame.issues.push(`${displayPath([...frame.path, child.key])} is required`);
+}
+function validateObjectShape(frame) {
+	frame.issues.push(...unknownKeyIssues(frame));
+	for (const child of childEntries(frame.schema)) validateObjectChild(frame, child);
+}
+const LEAF_MESSAGES = /* @__PURE__ */ new Map([
+	["string", "must be a string"],
+	["integer", "must be an integer"],
+	["nonNegativeNumber", "must be a non-negative number"],
+	["stringArray", "must be a string array"],
+	["absolutePath", "must be an absolute path"],
+	["qualifiedId", "must be a fully qualified id"],
+	["extensions", "must be an object keyed by fully qualified plugin ids"]
+]);
+function leafMessage(kind) {
+	return LEAF_MESSAGES.get(kind) ?? "must satisfy the payload contract";
+}
+function validateObjectBranch(frame, schema) {
+	if (!isRecord(frame.value)) {
+		pushFrameIssue(frame, "must be an object");
+		return;
+	}
+	validateObjectShape({
+		schema,
+		value: frame.value,
+		path: frame.path,
+		issues: frame.issues
+	});
+}
+function validateEnumBranch(frame, schema) {
+	if (typeof frame.value !== "string" || !schema.values.includes(frame.value)) pushFrameIssue(frame, `must be one of ${schema.values.join(" | ")}`);
+}
+function validateLeafBranch(frame, schema) {
+	const leafValidator = LEAF_VALIDATORS.get(schema.kind);
+	if (leafValidator === void 0 || !leafValidator(frame.value)) pushFrameIssue(frame, leafMessage(schema.kind));
+}
+function validateSchemaValue(frame) {
+	const schema = frame.schema;
+	if (schema.kind === "object") {
+		validateObjectBranch(frame, schema);
+		return;
+	}
+	if (schema.kind === "enum") {
+		validateEnumBranch(frame, schema);
+		return;
+	}
+	validateLeafBranch(frame, schema);
+}
+function payloadValidator(schema) {
+	return (payload) => {
+		const issues = [];
+		validateSchemaValue({
+			schema,
+			value: payload,
+			path: [],
+			issues
+		});
+		return issues;
+	};
+}
+function catalogContract(row) {
+	const supportedModes = Object.freeze(["multi"]);
+	const phases = Object.freeze([...row.phases]);
+	return Object.freeze({
+		shape: "event",
+		id: row.id,
+		semver: CORE_HOOK_EVENT_SEMVER,
+		supportedModes,
+		phases,
+		maxReentrancyDepth: 0,
+		timeoutMs: 100
+	});
+}
+function defineCatalogRow(row) {
+	return Object.freeze({
+		id: row.id,
+		phases: Object.freeze([...row.phases]),
+		attention: row.attention,
+		contract: catalogContract(row),
+		validatePayload: payloadValidator(row.schema)
+	});
+}
+/** The six v1 core lifecycle events in spec-table order. */
+const CORE_HOOK_EVENTS = Object.freeze([
+	{
+		id: "@broject/event.session.start",
+		phases: [
+			"validate",
+			"transform",
+			"observe"
+		],
+		attention: "blocking",
+		schema: SESSION_START_SCHEMA
+	},
+	{
+		id: "@broject/event.session.end",
+		phases: ["observe"],
+		attention: "advisory",
+		schema: SESSION_END_SCHEMA
+	},
+	{
+		id: "@broject/event.command.pre",
+		phases: [
+			"validate",
+			"transform",
+			"observe"
+		],
+		attention: "blocking",
+		schema: COMMAND_PRE_SCHEMA
+	},
+	{
+		id: "@broject/event.command.post",
+		phases: ["transform", "observe"],
+		attention: "advisory",
+		schema: COMMAND_POST_SCHEMA
+	},
+	{
+		id: "@broject/event.gate.pre",
+		phases: [
+			"validate",
+			"transform",
+			"observe"
+		],
+		attention: "blocking",
+		schema: GATE_PRE_SCHEMA
+	},
+	{
+		id: "@broject/event.gate.post",
+		phases: ["observe"],
+		attention: "advisory",
+		schema: GATE_POST_SCHEMA
+	}
+].map(defineCatalogRow));
+Object.freeze(CORE_HOOK_EVENTS.map((entry) => entry.id));
+function immutableMap(entries) {
+	const backing = new Map(entries);
+	let view;
+	view = Object.freeze({
+		size: backing.size,
+		get: (key) => backing.get(key),
+		has: (key) => backing.has(key),
+		entries: () => backing.entries(),
+		keys: () => backing.keys(),
+		values: () => backing.values(),
+		forEach: (callbackfn, thisArg) => {
+			backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
+		},
+		[Symbol.iterator]: () => backing.entries()
+	});
+	return view;
+}
+immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, entry.contract]));
+immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
+	attention: entry.attention,
+	validatePayload: entry.validatePayload
+})]));
 new TextDecoder("utf-8", { ignoreBOM: true });
 new TextDecoder("utf-8", {
 	fatal: true,

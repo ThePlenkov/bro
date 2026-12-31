@@ -647,6 +647,15 @@ export type {
   ValidateResult,
 } from './hook-event.ts';
 export {
+  CORE_HOOK_EVENT_CATALOG,
+  CORE_HOOK_EVENT_CONTRACTS,
+  CORE_HOOK_EVENT_IDS,
+  CORE_HOOK_EVENT_SEMVER,
+  CORE_HOOK_EVENT_TIMEOUT_MS,
+  CORE_HOOK_EVENTS,
+} from './hook-catalog.ts';
+export type { CoreHookCatalogEntry, CoreHookEventDefinition } from './hook-catalog.ts';
+export {
   classifyAttentionCandidate,
   HookDispatchError,
   HookDispatcher,
@@ -656,6 +665,7 @@ export type {
   AttentionClass,
   ClassifiedAttentionCandidate,
   HookCatalogEntry,
+  HookChildDrainFailure,
   HookDispatchRequest,
   HookDispatchResult,
   HookDispatcherOptions,
