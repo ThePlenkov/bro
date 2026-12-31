@@ -162,6 +162,40 @@ test('coordinate payload types express the specced command union', () => {
 
 type Assignable<Value, Target> = Value extends Target ? true : false;
 
+type InputFor<Op extends CoordinateCommandOp> = Extract<CoordinateCommandInput, { op: Op }>;
+type CoordinateCommandHandlers = {
+  [Op in CoordinateCommandOp]: (input: InputFor<Op>) => CoordinateCommandImplResult<Op>;
+};
+const coordinateCommandHandlers: CoordinateCommandHandlers = {
+  capabilities: () => ({
+    status: 'ok',
+    value: { gateKinds: ['human', 'timer', 'task'], maxStateBytes: 65_536 },
+  }),
+  'gate.create': () => ({ status: 'ok', value: gateFixture }),
+  'gate.check': () => ({ status: 'ok', value: gateFixture }),
+  'gate.satisfy': () => ({ status: 'ok', value: gateFixture }),
+  'gate.fail': () => ({ status: 'ok', value: gateFixture }),
+  'gate.cancel': () => ({ status: 'ok', value: gateFixture }),
+  'lease.acquire': () => ({ status: 'ok', value: leaseFixture }),
+  'lease.heartbeat': () => ({ status: 'ok', value: leaseFixture }),
+  'lease.release': input => ({ status: 'ok', value: { key: input.key, released: true } }),
+  'lease.reclaim': () => ({ status: 'ok', value: leaseFixture }),
+  'merge.acquire': () => ({ status: 'ok', value: mergeLeaseFixture }),
+  'merge.heartbeat': () => ({ status: 'ok', value: mergeLeaseFixture }),
+  'merge.release': input => ({ status: 'ok', value: { lane: input.lane, released: true } }),
+  'state.get': () => ({ status: 'ok', value: { value: null, revision: 'r1' } }),
+  'state.put': () => ({ status: 'ok', value: { revision: 'r2' } }),
+};
+
+function coordinateCommandImpl<Input extends CoordinateCommandInput>(
+  input: Input
+): CoordinateCommandImplResult<Input['op']> {
+  const handler = coordinateCommandHandlers[input.op] as unknown as (
+    input: Input
+  ) => CoordinateCommandImplResult<Input['op']>;
+  return handler(input);
+}
+
 test('command implementation signatures tie successful payloads to requested operations', () => {
   type BadCommand = () => { status: 'ok'; value: { id: string } };
   const badCommandRejected: Assignable<BadCommand, CoordinateCommandImplementation> = false;
@@ -183,41 +217,11 @@ test('command implementation signatures tie successful payloads to requested ope
     CoordinateCommandImplResult<'state.put'>
   > = false;
 
-  type InputFor<Op extends CoordinateCommandOp> = Extract<CoordinateCommandInput, { op: Op }>;
-  type Handlers = {
-    [Op in CoordinateCommandOp]: (input: InputFor<Op>) => CoordinateCommandImplResult<Op>;
-  };
-  const handlers: Handlers = {
-    capabilities: () => ({
-      status: 'ok',
-      value: { gateKinds: ['human', 'timer', 'task'], maxStateBytes: 65_536 },
-    }),
-    'gate.create': () => ({ status: 'ok', value: gateFixture }),
-    'gate.check': () => ({ status: 'ok', value: gateFixture }),
-    'gate.satisfy': () => ({ status: 'ok', value: gateFixture }),
-    'gate.fail': () => ({ status: 'ok', value: gateFixture }),
-    'gate.cancel': () => ({ status: 'ok', value: gateFixture }),
-    'lease.acquire': () => ({ status: 'ok', value: leaseFixture }),
-    'lease.heartbeat': () => ({ status: 'ok', value: leaseFixture }),
-    'lease.release': input => ({ status: 'ok', value: { key: input.key, released: true } }),
-    'lease.reclaim': () => ({ status: 'ok', value: leaseFixture }),
-    'merge.acquire': () => ({ status: 'ok', value: mergeLeaseFixture }),
-    'merge.heartbeat': () => ({ status: 'ok', value: mergeLeaseFixture }),
-    'merge.release': input => ({ status: 'ok', value: { lane: input.lane, released: true } }),
-    'state.get': () => ({ status: 'ok', value: { value: null, revision: 'r1' } }),
-    'state.put': () => ({ status: 'ok', value: { revision: 'r2' } }),
-  };
-
-  function commandImpl<Input extends CoordinateCommandInput>(
-    input: Input
-  ): CoordinateCommandImplResult<Input['op']> {
-    const handler = handlers[input.op] as unknown as (
-      input: Input
-    ) => CoordinateCommandImplResult<Input['op']>;
-    return handler(input);
-  }
-  const typedCommand: CoordinateCommandImplementation = commandImpl;
-  const goodCommandAccepted: Assignable<typeof commandImpl, CoordinateCommandImplementation> = true;
+  const typedCommand: CoordinateCommandImplementation = coordinateCommandImpl;
+  const goodCommandAccepted: Assignable<
+    typeof coordinateCommandImpl,
+    CoordinateCommandImplementation
+  > = true;
 
   assert.equal(badCommandRejected, false);
   assert.equal(releaseInputPresent, true);
@@ -227,7 +231,7 @@ test('command implementation signatures tie successful payloads to requested ope
   assert.equal(goodCommandAccepted, true);
   assert.equal(typeof typedCommand, 'function');
   assert.deepEqual(
-    handlers['state.put']({
+    coordinateCommandHandlers['state.put']({
       op: 'state.put',
       dimension: 'orchestration',
       key: 'lane',
