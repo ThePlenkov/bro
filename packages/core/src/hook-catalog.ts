@@ -407,15 +407,41 @@ export const CORE_HOOK_EVENT_IDS: readonly string[] = Object.freeze(
   CORE_HOOK_EVENTS.map(entry => entry.id)
 );
 
-/** Contracts for setup-time resolution and dispatcher construction. */
-export const CORE_HOOK_EVENT_CONTRACTS: ReadonlyMap<string, EventSlotContract> = new Map(
-  CORE_HOOK_EVENTS.map(entry => [entry.id, entry.contract])
+function immutableMap<K, V>(entries: readonly (readonly [K, V])[]): ReadonlyMap<K, V> {
+  const backing = new Map(entries);
+  let view: ReadonlyMap<K, V>;
+  view = Object.freeze({
+    size: backing.size,
+    get: (key: K) => backing.get(key),
+    has: (key: K) => backing.has(key),
+    entries: () => backing.entries(),
+    keys: () => backing.keys(),
+    values: () => backing.values(),
+    forEach: (
+      callbackfn: (value: V, key: K, map: ReadonlyMap<K, V>) => void,
+      thisArg?: unknown
+    ) => {
+      backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
+    },
+    [Symbol.iterator]: () => backing[Symbol.iterator](),
+  });
+  return view;
+}
+
+/** Contracts for setup-time resolution and dispatcher construction. The
+ *  registry is a read-only view at runtime as well as at the type level:
+ *  catalog law cannot be rewritten by mutating the exported map. */
+export const CORE_HOOK_EVENT_CONTRACTS: ReadonlyMap<string, EventSlotContract> = immutableMap(
+  CORE_HOOK_EVENTS.map(entry => [entry.id, entry.contract] as const)
 );
 
 /** Payload validators plus catalog-law attention classification. */
-export const CORE_HOOK_EVENT_CATALOG: ReadonlyMap<string, CoreHookCatalogEntry> = new Map(
-  CORE_HOOK_EVENTS.map(entry => [
-    entry.id,
-    Object.freeze({ attention: entry.attention, validatePayload: entry.validatePayload }),
-  ])
+export const CORE_HOOK_EVENT_CATALOG: ReadonlyMap<string, CoreHookCatalogEntry> = immutableMap(
+  CORE_HOOK_EVENTS.map(
+    entry =>
+      [
+        entry.id,
+        Object.freeze({ attention: entry.attention, validatePayload: entry.validatePayload }),
+      ] as const
+  )
 );

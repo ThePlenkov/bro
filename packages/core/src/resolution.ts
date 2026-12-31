@@ -245,10 +245,16 @@ function sameCoreEventScalars(contract: EventSlotContract, core: EventSlotContra
   return CORE_EVENT_SCALAR_RULES.every(rule => rule(contract, core));
 }
 
+function sameCoreEventKeys(contract: EventSlotContract, core: EventSlotContract): boolean {
+  const contractKeys = Object.keys(contract).sort(comparePathBytes);
+  const coreKeys = Object.keys(core).sort(comparePathBytes);
+  return sameStringList(contractKeys, coreKeys);
+}
+
 function sameCoreEventContract(contract: SlotContract, core: EventSlotContract): boolean {
   if (contract.shape !== 'event') return false;
   return (
-    Object.keys(contract).length === Object.keys(core).length &&
+    sameCoreEventKeys(contract, core) &&
     sameCoreEventScalars(contract, core) &&
     contract.shimMajors === undefined &&
     sameStringList(contract.supportedModes, core.supportedModes) &&

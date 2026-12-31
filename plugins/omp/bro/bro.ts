@@ -10840,8 +10840,25 @@ const CORE_HOOK_EVENTS = Object.freeze([
 	}
 ].map(defineCatalogRow));
 Object.freeze(CORE_HOOK_EVENTS.map((entry) => entry.id));
-new Map(CORE_HOOK_EVENTS.map((entry) => [entry.id, entry.contract]));
-new Map(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
+function immutableMap(entries) {
+	const backing = new Map(entries);
+	let view;
+	view = Object.freeze({
+		size: backing.size,
+		get: (key) => backing.get(key),
+		has: (key) => backing.has(key),
+		entries: () => backing.entries(),
+		keys: () => backing.keys(),
+		values: () => backing.values(),
+		forEach: (callbackfn, thisArg) => {
+			backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
+		},
+		[Symbol.iterator]: () => backing[Symbol.iterator]()
+	});
+	return view;
+}
+immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, entry.contract]));
+immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
 	attention: entry.attention,
 	validatePayload: entry.validatePayload
 })]));

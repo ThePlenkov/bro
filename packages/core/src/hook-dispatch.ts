@@ -154,6 +154,10 @@ export interface HookDispatchResult {
   failure?: HookFailure;
   attention: ClassifiedAttentionCandidate[];
   emitted: QueuedHookEmission[];
+  /** Independent depth-1 occurrence results drained after this event. They
+   *  are exposed so their attention and outcomes remain consumable; they
+   *  never mutate this parent result. */
+  children?: HookDispatchResult[];
   emissionRejections: HookEmissionRejection[];
   journal: HookEventOccurrence;
 }
@@ -1017,21 +1021,23 @@ export class HookDispatcher {
   async dispatch(request: HookDispatchRequest): Promise<HookDispatchResult> {
     const result = await this.dispatchOccurrence(request);
     const pending = [...result.emitted];
-    for (let index = 0; index < pending.length; index += 1) {
-      const emission = pending.at(index);
-      if (emission === undefined) continue;
+    const children: HookDispatchResult[] = [];
+    for (const emission of pending) {
       const child = await this.dispatchOccurrence({
         slotId: emission.slotId,
         payload: emission.payload,
         depth: emission.depth,
         emittedBy: emission.emittedBy,
       });
-      // Depth-1 emission is structurally rejected, so this append is empty in
-      // v1. Keeping the FIFO transfer explicit makes the draining ordering
-      // independent of that admission fast path rather than relying on a
-      // recursive nested dispatch.
-      pending.push(...child.emitted);
+      // Depth-1 emission requests are rejection journal rows, never queue
+      // entries. Treat a queued grandchild as a structural invariant breach
+      // rather than growing the FIFO beyond the specced causal depth.
+      if (child.emitted.length > 0) {
+        throw new Error('hook dispatch invariant failed: depth-1 emission was enqueued');
+      }
+      children.push(child);
     }
+    if (children.length > 0) result.children = children;
     return result;
   }
 

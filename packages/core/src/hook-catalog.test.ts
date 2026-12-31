@@ -90,6 +90,13 @@ test('catalog v1 is exactly the six specced core events with their phase, depth,
   }
 });
 
+test('core catalog registries are read-only views at runtime', () => {
+  assert.deepEqual([...CORE_HOOK_EVENT_CONTRACTS.keys()], [...CORE_HOOK_EVENT_IDS]);
+  assert.deepEqual([...CORE_HOOK_EVENT_CATALOG.keys()], [...CORE_HOOK_EVENT_IDS]);
+  assert.equal((CORE_HOOK_EVENT_CONTRACTS as unknown as Record<string, unknown>).set, undefined);
+  assert.equal((CORE_HOOK_EVENT_CATALOG as unknown as Record<string, unknown>).delete, undefined);
+});
+
 test('every catalog validator accepts its specced v1 payload shape', () => {
   for (const [slotId, payload] of Object.entries(VALID_PAYLOADS)) {
     assert.deepEqual(CORE_HOOK_EVENT_CATALOG.get(slotId)?.validatePayload(payload), [], slotId);

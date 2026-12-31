@@ -463,6 +463,7 @@ async function attentionRowsFor(input: {
   payload: JsonValue;
   phases: ('validate' | 'transform' | 'observe')[];
   catalog?: Map<string, HookCatalogEntry>;
+  contracts?: Map<string, EventSlotContract>;
 }) {
   const candidate = {
     messageId: 'urgent-message',
@@ -484,12 +485,13 @@ async function attentionRowsFor(input: {
     lock: lockWith(Object.fromEntries([[input.slotId, table]])),
     handlers,
     ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
+    ...(input.contracts === undefined ? {} : { contracts: input.contracts }),
     repoStateHash: 'repo-state',
   }).dispatch({ slotId: input.slotId, payload: input.payload });
   return result.attention.map(row => [row.severity, row.classification, row.blocking]);
 }
 
-test('attention classification is catalog law in both directions', async () => {
+test('core attention classification is catalog law and cannot be overridden', async () => {
   assert.deepEqual(
     classifyAttentionCandidate('blocking', {
       messageId: 'm',
@@ -521,6 +523,22 @@ test('attention classification is catalog law in both directions', async () => {
       slotId: '@broject/event.command.post',
       payload: commandPostPayload(),
       phases: ['transform', 'observe'],
+    }),
+    [
+      ['urgent', 'advisory', false],
+      ['urgent', 'advisory', false],
+    ]
+  );
+});
+
+test('extension catalog entries classify non-core events', async () => {
+  assert.deepEqual(
+    await attentionRowsFor({
+      slotId: SIGNAL_ID,
+      payload: { mark: 'extension' },
+      phases: ['transform', 'observe'],
+      catalog: new Map([[SIGNAL_ID, { attention: 'advisory' }]]),
+      contracts: new Map([[SIGNAL_ID, SIGNAL]]),
     }),
     [
       ['urgent', 'advisory', false],
@@ -890,6 +908,12 @@ function fifoHandlers(
       {
         transform: context => {
           calls.push(`child:${(context.payload as { mark: string }).mark}`);
+          return {
+            payload: context.payload,
+            attention: [
+              { messageId: 'child-attention', severity: 'warn', text: 'child attention' },
+            ],
+          };
         },
       },
     ],
@@ -932,6 +956,11 @@ test('accepted emissions drain in FIFO order only after the parent dispatch comp
     pluginId: 'parent',
     eventId: result.eventId,
   });
+  const firstChild = requiredValue(requiredValue(result.children)[0]);
+  assert.equal(firstChild.status, 'completed');
+  const childAttention = requiredValue(firstChild.attention[0]);
+  assert.equal(childAttention.text, 'child attention');
+  assert.equal(childAttention.classification, 'advisory');
 });
 
 test('a depth-1 emission is rejected with causal provenance and no depth-2 event exists', async () => {
