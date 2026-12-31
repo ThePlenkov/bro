@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
@@ -11,6 +12,7 @@ import {
   serializeApprovalStore,
   validRfc3339,
 } from './approval-store.ts';
+import { acquireFileLock } from './filelock.ts';
 import {
   activeQueryInput,
   distilledPlugin,
@@ -344,4 +346,46 @@ test('overlapping grants in one process both land — the lock serializes read-m
   grantApproval(grantInput(SHA256_B, path));
   const store = readApprovalStore(path);
   assert.equal(store.approved.size, 2);
+});
+
+test('a grant in a second process waits for the lock holder, then merges — nothing is dropped', async () => {
+  const path = storePath('bro-store-contention-');
+  grantApproval(grantInput(SHA256_A, path));
+  // a child process performing a real grant while this process holds the
+  // lock: without the lock the child would write immediately and the
+  // absence assertion below could never hold.
+  const fixture = join(tmpDir('bro-grant-fixture-'), 'grant.ts');
+  writeFileSync(
+    fixture,
+    [
+      `import { grantApproval } from ${JSON.stringify(new URL('approval-store.ts', import.meta.url).pathname)};`,
+      'grantApproval({',
+      `  sha256: ${JSON.stringify(SHA256_B)},`,
+      `  approvedBy: 'child',`,
+      `  source: 'contention-test',`,
+      `  path: ${JSON.stringify(path)},`,
+      '});',
+    ].join('\n')
+  );
+  const release = acquireFileLock(`${path}.lock`);
+  const child = spawn(process.execPath, ['--import', 'tsx', fixture], { stdio: 'ignore' });
+  try {
+    // the lock is held for the whole probe window: the store must not gain
+    // the child's approval while a contender owns the critical section.
+    for (let probe = 0; probe < 10; probe++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(
+        readApprovalStore(path).approved.has(SHA256_B),
+        false,
+        'grant wrote under a held lock'
+      );
+    }
+  } finally {
+    release();
+  }
+  const exit = await new Promise(resolve => child.once('exit', resolve));
+  assert.equal(exit, 0);
+  const store = readApprovalStore(path);
+  assert.equal(store.approved.get(SHA256_B)?.approvedBy, 'child');
+  assert.equal(store.approved.size, 2, 'both approvals survive the serialized grants');
 });

@@ -91,7 +91,7 @@ function validApprovalStore(value: unknown): boolean {
 }
 
 type StoreTextRead =
-  { kind: 'missing' } | { kind: 'ok'; text: string } | { kind: 'error'; message: string };
+  { kind: 'missing' } | { kind: 'ok'; text: string } | { kind: 'error'; code: string };
 
 /** Only a genuinely absent store (ENOENT/ENOTDIR) is `missing`. Every other
  *  read failure — permissions, a directory squatting on the path, IO noise —
@@ -103,7 +103,7 @@ function readStoreText(path: string): StoreTextRead {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'missing' };
-    return { kind: 'error', message: (err as Error).message };
+    return { kind: 'error', code: code ?? 'EIO' };
   }
 }
 
@@ -216,7 +216,7 @@ function existingStore(read: StoreTextRead, path: string): Record<string, unknow
   if (read.kind === 'error') {
     refuse({
       code: 'trust.approval_store_unreadable',
-      message: `${path} cannot be read — refusing to overwrite bytes that cannot be accounted for: ${read.message}`,
+      message: `${path} cannot be read (${read.code}) — refusing to overwrite bytes that cannot be accounted for`,
       details: { path },
     });
   }
