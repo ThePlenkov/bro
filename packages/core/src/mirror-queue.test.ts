@@ -145,6 +145,18 @@ test('an in-flight create success reactivates the newer canceled observation', (
   );
 });
 
+test('projection success without projection evidence is missing rather than phantom state', () => {
+  const unknown = markMirrorEventApplied(emptyState(), selectedEvent('1'));
+  assert.equal(unknown.disposition, 'missing');
+  assert.deepEqual(unknown.state.items, []);
+  assert.equal(unknown.state.cursor, undefined);
+  const observed = enqueueMirrorEvent(emptyState(), mirrorEvent({ sequence: '2' })).state;
+  const omission = markMirrorEventApplied(observed, selectedEvent('2'));
+  assert.equal(omission.disposition, 'missing');
+  assert.equal(omission.state.items[0]?.tracked, false);
+  assert.equal(omission.state.items[0]?.appliedSequence, undefined);
+});
+
 test('projection success makes selection sticky through label removal, close, and backend delete', () => {
   const created = selectedEvent('1');
   let result = enqueueMirrorEvent(emptyState(), created);
@@ -338,10 +350,8 @@ test('a late non-delete success after delete keeps the tombstone instead of viol
 });
 
 test('redelivery of a deleted-id reuse observation does not duplicate its dead letter', () => {
-  const deleted = deletedEvent('1');
-  let state = enqueueMirrorEvent(emptyState(), deleted).state;
-  state = markMirrorEventApplied(state, deleted).state;
-  const reappearing = selectedEvent('2', 'bd-1', 'reappearing');
+  let state = applyCreateThenDelete().state;
+  const reappearing = selectedEvent('3', 'bd-1', 'reappearing');
   state = enqueueMirrorEvent(state, reappearing).state;
   const duplicate = enqueueMirrorEvent(state, reappearing);
   assert.equal(duplicate.disposition, 'dropped-stale');

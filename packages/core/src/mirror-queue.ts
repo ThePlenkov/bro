@@ -471,12 +471,22 @@ function resetRetryAfterSuccess(item: MirrorQueueItemV1, matching: boolean): voi
   delete item.pending.nextAttemptAt;
 }
 
+function hasProjectionEvidence(item: MirrorQueueItemV1): boolean {
+  return [
+    item.tracked,
+    item.deleted,
+    item.appliedSequence !== undefined,
+    item.pending !== undefined,
+    item.deadLetters.length > 0,
+  ].some(Boolean);
+}
+
 /** Record a successful projection of one drained event. Matching is by
  *  `eventId`, so a newer coalesced pending event is never removed by an older
  *  drain that raced it. Success is projection evidence even when opt-in
- *  cancellation already removed the pending row, so it is recorded instead of
- *  losing the remote issue; any newer pending row's consecutive-failure epoch
- *  resets without losing its newer payload. */
+ *  cancellation retained its dormant pending row. A wholly unknown event is
+ *  missing rather than phantom projection evidence; any newer pending row's
+ *  consecutive-failure epoch resets without losing its newer payload. */
 export function markMirrorEventApplied(
   input: MirrorQueueStateV1,
   eventValue: unknown
@@ -485,7 +495,9 @@ export function markMirrorEventApplied(
   const state = cloneState(input);
   requireEventForStateKey(state, event);
   const id = eventItemId(event);
-  const item = upsertItem(state, id);
+  const item = itemAt(state, id);
+  if (item === undefined) return { state, disposition: 'missing' };
+  if (!hasProjectionEvidence(item)) return { state, disposition: 'missing' };
   updateObservedSequence(item, event.sequence);
   advanceCursor({ state, sequence: event.sequence });
   const currentProjection =
@@ -553,7 +565,11 @@ function deadLetterFor(
 /** Record one projection-attempt failure without dropping retryable work.
  *  Network, rate-limit, server, and ordinary failures stay pending with a
  *  durable backoff. Authentication, invalid configuration, duplicate markers,
- *  and the eighth consecutive failure become explicit dead letters. */
+ *  and the eighth consecutive failure become explicit dead letters. Failure
+ *  state is item-level because BRO-72 coalesces operations by item id: when a
+ *  superseded attempt reports late, the current pending payload inherits the
+ *  backoff/dead-letter outcome rather than letting the older operation lose
+ *  rate-limit evidence or rewrite newer snapshot state. */
 export function recordMirrorEventFailure(
   input: MirrorQueueStateV1,
   eventValue: unknown,
