@@ -35,6 +35,37 @@ test('marker recovery adopts an existing issue instead of creating a duplicate',
   assert.equal(mirrorProjectionItem(store.readState(), 'bd-1')?.issueNumber, existing.number);
 });
 
+test('marker recovery reuses existing Project membership instead of adding a duplicate', async () => {
+  const transport = new FakeGitHubTransport();
+  const project = testProject();
+  const keyProject = {
+    ownerType: project.ownerType,
+    owner: project.owner,
+    number: project.number,
+  } as const;
+  const event = selectedEvent({ sequence: '1' });
+  const remote = transport.addIssue({
+    title: 'Mirror me',
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
+    type: { name: 'Task' },
+  });
+  transport.projectItems.set('PVTI_recovered', { contentId: remote.node_id, optionId: 'opt-open' });
+  transport.contentToProjectItem.set(remote.node_id, 'PVTI_recovered');
+  const queue = MemoryQueue.withEvents([event], keyProject);
+  const store = storeFor(keyProject);
+  const summary = await makeProjector({ transport, queue, store, project }).drain();
+  assert.equal(summary.applied, 1);
+  assert.equal(
+    graphqlVariables({ calls: transport.calls, prefix: 'mutation AddMirrorProjectItem(' }),
+    undefined
+  );
+  assert.equal(
+    graphqlVariables({ calls: transport.calls, prefix: 'mutation SetMirrorProjectStatus(' }),
+    undefined
+  );
+  assert.equal(mirrorProjectionItem(store.readState(), 'bd-1')?.projectItemId, 'PVTI_recovered');
+});
+
 test('external-ref recovery adopts an unmarked configured-repository issue and writes the marker', async () => {
   const transport = new FakeGitHubTransport();
   const external = transport.addIssue({
@@ -125,6 +156,50 @@ test('delete recovery tombstones a marked remote issue when durable projection m
   assert.equal(tombstoned.state, 'closed');
   assert.equal(tombstoned.state_reason, 'not_planned');
   assert.equal(tombstoned.body, renderMirrorTombstoneBody({ backend: 'bd', id: 'bd-1' }));
+});
+
+test('delete recovery removes Project membership rediscovered through issue recovery', async () => {
+  const transport = new FakeGitHubTransport();
+  const project = testProject();
+  const keyProject = {
+    ownerType: project.ownerType,
+    owner: project.owner,
+    number: project.number,
+  } as const;
+  const remote = transport.addIssue({
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
+  });
+  transport.projectItems.set('PVTI_recovered', { contentId: remote.node_id, optionId: 'opt-open' });
+  transport.contentToProjectItem.set(remote.node_id, 'PVTI_recovered');
+  const create = selectedEvent({ sequence: '1' });
+  const tombstone = mirrorEvent({
+    sequence: '2',
+    eventId: 'delete-2',
+    op: 'delete',
+    subject: { id: 'bd-1', deleted: true },
+  });
+  const queue = MemoryQueue.empty(keyProject);
+  queue.enqueue(create);
+  queue.markApplied(create);
+  queue.enqueue(tombstone);
+  const summary = await makeProjector({
+    transport,
+    queue,
+    store: storeFor(keyProject),
+    project,
+  }).drain();
+  assert.equal(summary.failed, 0);
+  assert.equal(transport.projectItems.has('PVTI_recovered'), false);
+  const removal = required(
+    graphqlVariables({ calls: transport.calls, prefix: 'mutation RemoveMirrorProjectItem(' })
+  );
+  assert.equal(removal.itemId, 'PVTI_recovered');
+  assert.equal(
+    transport.calls.some(
+      call => call.kind === 'graphql' && call.query.startsWith('query MirrorIssueProjectItems(')
+    ),
+    true
+  );
 });
 
 test('project delete is idempotent when the project item was already removed', async () => {

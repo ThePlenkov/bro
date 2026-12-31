@@ -1642,6 +1642,8 @@ export type {
   MirrorGitHubResolvedProjectV1,
   ResolveMirrorGitHubProjectInput,
 } from './mirror-github-project.ts';
+export { validateMirrorGitHubTargetAtSetup } from './mirror-github-target.ts';
+export type { MirrorGitHubTargetInput } from './mirror-github-target.ts';
 export {
   createMirrorGitHubProjectionState,
   FileMirrorGitHubProjectionStore,

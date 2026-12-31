@@ -198,7 +198,7 @@ function eventIdentity(
 /** Queue drain orchestration. Observe remains durable-enqueue-only; this
  *  class is the explicit later drain that consumes BRO-72 queue rows. */
 export class GitHubMirrorProjector {
-  private static readonly activeMemoryStores = new Set<MirrorGitHubProjectionStore>();
+  private static readonly activeMemoryStateKeys = new Set<string>();
   private static readonly activeFileLeasePaths = new Set<string>();
 
   private readonly runtime: MirrorGitHubRuntime;
@@ -564,12 +564,18 @@ export class GitHubMirrorProjector {
   }
 
   private memoryDrainLease(): () => void {
-    if (GitHubMirrorProjector.activeMemoryStores.has(this.projectionStore)) {
-      throw this.lockError();
-    }
-    GitHubMirrorProjector.activeMemoryStores.add(this.projectionStore);
+    const key = this.projectionStore.readState().key;
+    const leaseKey = JSON.stringify([
+      key.backend,
+      key.backendInstance,
+      key.apiUrl,
+      key.repository,
+      key.project === null ? null : [key.project.ownerType, key.project.owner, key.project.number],
+    ]);
+    if (GitHubMirrorProjector.activeMemoryStateKeys.has(leaseKey)) throw this.lockError();
+    GitHubMirrorProjector.activeMemoryStateKeys.add(leaseKey);
     return () => {
-      GitHubMirrorProjector.activeMemoryStores.delete(this.projectionStore);
+      GitHubMirrorProjector.activeMemoryStateKeys.delete(leaseKey);
     };
   }
 

@@ -81,6 +81,22 @@ test('HTTP 200 GraphQL rate-limit errors honor x-ratelimit-reset without copying
   );
 });
 
+test('an exhausted GraphQL quota header does not discard a successful mutation result', async () => {
+  const payload = { data: { addProjectV2ItemById: { item: { id: 'PVTI_success' } } } };
+  const fetchImpl = (async () =>
+    new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1010' },
+    })) as MirrorFetch;
+  const transport = new FetchMirrorGitHubTransport({
+    tokenEnv: 'BRO_TEST_TOKEN',
+    env: { BRO_TEST_TOKEN: 'test-token-value' },
+    fetchImpl,
+    now: () => 1_000_000,
+  });
+  assert.deepEqual(await transport.graphql('mutation { noop }', {}), payload);
+});
+
 test('GraphQL secondary-limit 403s classify as rate limits from boolean body evidence', async () => {
   const fetchImpl = (async () =>
     new Response('{"message":"You have exceeded a secondary rate limit"}', {

@@ -140,14 +140,17 @@ async function readEnabledIssueTypes(input: {
   owner: string;
 }): Promise<Set<string>> {
   const enabled = new Set<string>();
-  for (let page = 1; ; page += 1) {
+  let page = 1;
+  for (;;) {
     const rows = await readIssueTypePage({ ...input, page });
     for (const row of rows) {
       const name = enabledIssueTypeName(row);
       if (name !== undefined) enabled.add(name);
     }
-    if (rows.length < 100) return enabled;
+    if (rows.length < 100) break;
+    page += 1;
   }
+  return enabled;
 }
 
 async function validateOrganizationIssueTypes(input: {
@@ -160,12 +163,11 @@ async function validateOrganizationIssueTypes(input: {
     owner: input.owner,
   });
   const missing = [...input.desired].filter(name => !enabled.has(name)).sort(comparePathBytes);
-  if (missing.length > 0) {
-    throw new MirrorGitHubProjectConfigurationError(
-      'mirror.issue_type_missing',
-      `organization issue types are missing or disabled: ${missing.join(', ')}`
-    );
-  }
+  if (missing.length === 0) return;
+  throw new MirrorGitHubProjectConfigurationError(
+    'mirror.issue_type_missing',
+    `organization issue types are missing or disabled: ${missing.join(', ')}`
+  );
 }
 
 function validateUserIssueTypes(desired: Set<string>): void {

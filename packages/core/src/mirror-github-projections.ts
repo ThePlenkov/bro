@@ -37,6 +37,90 @@ interface StatusOption {
 type ProjectStatusRead =
   { kind: 'missing' } | { kind: 'present'; optionId?: string } | { kind: 'invalid' };
 
+type ProjectItemsPage =
+  | { kind: 'invalid' }
+  | {
+      kind: 'page';
+      itemId?: string;
+      hasNextPage: boolean;
+      endCursor?: string;
+    };
+
+type ProjectItemsPagination =
+  { kind: 'invalid' } | { kind: 'valid'; hasNextPage: boolean; endCursor?: string };
+
+type ProjectItemMatch =
+  { kind: 'invalid' } | { kind: 'missing' } | { kind: 'found'; itemId: string };
+
+function projectItemsConnection(response: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(response)) return undefined;
+  if (!isRecord(response.data)) return undefined;
+  const node = response.data.node;
+  if (!isRecord(node)) return undefined;
+  const connection = node.projectItems;
+  return isRecord(connection) ? connection : undefined;
+}
+
+function projectItemRows(
+  connection: Record<string, unknown>
+): Record<string, unknown>[] | undefined {
+  const rows = connection.nodes;
+  if (!Array.isArray(rows)) return undefined;
+  if (!rows.every(isRecord)) return undefined;
+  return rows;
+}
+
+function projectItemsPagination(connection: Record<string, unknown>): ProjectItemsPagination {
+  if (!isRecord(connection.pageInfo)) return { kind: 'invalid' };
+  const hasNextPage = connection.pageInfo.hasNextPage === true;
+  const endCursor = stringField(connection.pageInfo.endCursor);
+  if (!hasNextPage) {
+    const page: Extract<ProjectItemsPagination, { kind: 'valid' }> = {
+      kind: 'valid',
+      hasNextPage,
+    };
+    if (endCursor !== undefined) page.endCursor = endCursor;
+    return page;
+  }
+  if (endCursor === undefined) return { kind: 'invalid' };
+  return { kind: 'valid', hasNextPage, endCursor };
+}
+
+function projectItemMatch(rows: Record<string, unknown>[], projectId: string): ProjectItemMatch {
+  for (const row of rows) {
+    if (!isRecord(row.project)) continue;
+    if (row.project.id !== projectId) continue;
+    const itemId = stringField(row.id);
+    return itemId === undefined ? { kind: 'invalid' } : { kind: 'found', itemId };
+  }
+  return { kind: 'missing' };
+}
+
+function projectItemsPageFromConnection(
+  connection: Record<string, unknown>,
+  projectId: string
+): ProjectItemsPage {
+  const rows = projectItemRows(connection);
+  if (rows === undefined) return { kind: 'invalid' };
+  const pagination = projectItemsPagination(connection);
+  if (pagination.kind === 'invalid') return { kind: 'invalid' };
+  const match = projectItemMatch(rows, projectId);
+  if (match.kind === 'invalid') return { kind: 'invalid' };
+  const page: Extract<ProjectItemsPage, { kind: 'page' }> = {
+    kind: 'page',
+    hasNextPage: pagination.hasNextPage,
+  };
+  if (pagination.endCursor !== undefined) page.endCursor = pagination.endCursor;
+  if (match.kind === 'found') page.itemId = match.itemId;
+  return page;
+}
+
+function projectItemsPage(response: unknown, projectId: string): ProjectItemsPage {
+  const connection = projectItemsConnection(response);
+  if (connection === undefined) return { kind: 'invalid' };
+  return projectItemsPageFromConnection(connection, projectId);
+}
+
 export class MirrorProjectProjector {
   private readonly runtime: MirrorGitHubRuntime;
   private readonly projectionStore: MirrorGitHubProjectionStore;
@@ -153,6 +237,44 @@ export class MirrorProjectProjector {
     });
   }
 
+  private invalidMembershipRead(event: MirrorEventV1): MirrorProjectionFailure {
+    return new MirrorProjectionFailure({
+      event,
+      operationClass: 'project',
+      stage: 'recover-project-membership',
+      code: 'mirror.project_membership_response_invalid',
+      failureClass: 'server',
+      sanitizedHttpStatus: 502,
+      remediation:
+        'retry mirror synchronization; if the response shape persists, check GitHub Projects API availability',
+    });
+  }
+
+  private async recoverProjectItemId(input: {
+    event: MirrorEventV1;
+    nodeId: string;
+    projectId: string;
+  }): Promise<string | undefined> {
+    let after: string | undefined;
+    let hasNextPage = true;
+    while (hasNextPage) {
+      const response = await this.runtime.graphqlRead({
+        event: input.event,
+        operationClass: 'project',
+        stage: 'recover-project-membership',
+        query:
+          'query MirrorIssueProjectItems($issueId: ID!, $after: String) { node(id: $issueId) { ... on Issue { projectItems(first: 100, after: $after, includeArchived: true) { nodes { id project { id } } pageInfo { hasNextPage endCursor } } } } }',
+        variables: { issueId: input.nodeId, after: after ?? null },
+      });
+      const page = projectItemsPage(response, input.projectId);
+      if (page.kind === 'invalid') throw this.invalidMembershipRead(input.event);
+      if (page.itemId !== undefined) return page.itemId;
+      hasNextPage = page.hasNextPage;
+      after = page.endCursor;
+    }
+    return undefined;
+  }
+
   private async readProjectOption(input: {
     event: MirrorEventV1;
     itemId: string;
@@ -203,15 +325,33 @@ export class MirrorProjectProjector {
     });
   }
 
+  private async projectItemIdOrRecover(input: {
+    event: MirrorEventV1;
+    remote: RemoteIssue;
+    resolved: MirrorGitHubResolvedProjectV1;
+    projectionItem: MirrorGitHubProjectedItemV1;
+  }): Promise<string | undefined> {
+    if (input.projectionItem.projectItemId !== undefined) return input.projectionItem.projectItemId;
+    const recovered = await this.recoverProjectItemId({
+      event: input.event,
+      nodeId: input.remote.nodeId,
+      projectId: input.resolved.projectId,
+    });
+    if (recovered !== undefined) this.recordProjectItemFact(input.event, recovered);
+    return recovered;
+  }
+
   private async convergeDelete(input: {
     event: MirrorEventV1;
+    remote: RemoteIssue;
     resolved: MirrorGitHubResolvedProjectV1;
     projectionItem: MirrorGitHubProjectedItemV1;
   }): Promise<MirrorProjectOutcome> {
-    if (input.projectionItem.projectItemId === undefined) return {};
+    const itemId = await this.projectItemIdOrRecover(input);
+    if (itemId === undefined) return {};
     const current = await this.readProjectOption({
       event: input.event,
-      itemId: input.projectionItem.projectItemId,
+      itemId,
     });
     if (current.kind === 'missing') return {};
     await this.runtime.graphqlWrite({
@@ -222,7 +362,7 @@ export class MirrorProjectProjector {
         'mutation RemoveMirrorProjectItem($projectId: ID!, $itemId: ID!) { deleteProjectV2Item(input: { projectId: $projectId, itemId: $itemId }) { deletedItemId } }',
       variables: {
         projectId: input.resolved.projectId,
-        itemId: input.projectionItem.projectItemId,
+        itemId,
       },
     });
     return {};
@@ -260,16 +400,17 @@ export class MirrorProjectProjector {
       resolved: input.resolved,
       status: input.event.subject.status,
     });
+    const existingItemId = await this.projectItemIdOrRecover(input);
     const itemId = await this.ensureProjectItem({
       event: input.event,
       resolved: input.resolved,
       nodeId: input.remote.nodeId,
-      itemId: input.projectionItem.projectItemId,
+      itemId: existingItemId,
       desiredOptionId: desired.optionId,
     });
     if (itemId === undefined) {
       return {
-        projectItemId: input.projectionItem.projectItemId,
+        projectItemId: existingItemId,
         projectStatus: input.event.subject.status,
       };
     }

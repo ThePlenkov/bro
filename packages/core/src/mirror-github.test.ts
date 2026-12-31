@@ -542,7 +542,7 @@ test('mutation spacing uses the one-second target interval through the injected 
   assert.equal(now, 1_000);
 });
 
-test('overlapping drains for one memory projection store are rejected as mirror.locked', async () => {
+test('overlapping drains for one memory state key are rejected as mirror.locked', async () => {
   const transport = new FakeGitHubTransport();
   const event = selectedEvent({ sequence: '1' });
   const queue = MemoryQueue.withEvents([event]);
@@ -559,7 +559,7 @@ test('overlapping drains for one memory projection store are rejected as mirror.
     }
   };
   const first = makeProjector({ transport, queue, store, mutationSpacingMs: 1, sleep });
-  const second = makeProjector({ transport, queue, store });
+  const second = makeProjector({ transport, queue, store: storeFor() });
   const firstDrain = first.drain();
   let lockError: unknown;
   try {

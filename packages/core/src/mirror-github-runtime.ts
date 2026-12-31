@@ -243,22 +243,24 @@ export class MirrorGitHubRuntime {
       const request = input.request as MirrorRestInput;
       return {
         execute: () => this.transport.rest(request.method, request.path, request.body),
-        validate: response =>
+        validate: response => {
           this.validateRestResponse({
             response: response as MirrorGitHubRestResponse,
             write: input.write,
-          }),
+          });
+        },
       };
     }
     const request = input.request as MirrorGraphqlInput;
     return {
       execute: () => this.transport.graphql(request.query, request.variables),
-      validate: response =>
+      validate: response => {
         this.validateGraphqlResponse({
           response,
           write: input.write,
           allowNotFound: request.allowNotFound,
-        }),
+        });
+      },
     };
   }
 

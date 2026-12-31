@@ -172,8 +172,7 @@ export class FakeGitHubTransport implements MirrorGitHubTransport {
     const issue = this.addIssue({
       title: typeof input.title === 'string' ? input.title : '',
       body: typeof input.body === 'string' ? input.body : '',
-      type:
-        typeof input.type === 'string' ? { name: input.type } : input.type === null ? null : null,
+      type: typeof input.type === 'string' ? { name: input.type } : null,
     });
     return { status: 201, body: structuredClone(issue), headers: {} };
   }
@@ -421,8 +420,26 @@ export class FakeGitHubTransport implements MirrorGitHubTransport {
     };
   }
 
+  private graphqlIssueProjectItems(variables: Record<string, unknown>) {
+    const itemId = this.contentToProjectItem.get(String(variables.issueId));
+    const nodes = itemId === undefined ? [] : [{ id: itemId, project: { id: 'PVT_project' } }];
+    return {
+      data: {
+        node: {
+          projectItems: {
+            nodes,
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    };
+  }
+
   private graphqlRemoveProjectItem(variables: Record<string, unknown>) {
-    this.projectItems.delete(String(variables.itemId));
+    const itemId = String(variables.itemId);
+    const item = this.projectItems.get(itemId);
+    if (item !== undefined) this.contentToProjectItem.delete(item.contentId);
+    this.projectItems.delete(itemId);
     return { data: { deleteProjectV2Item: { deletedItemId: variables.itemId } } };
   }
 
@@ -430,6 +447,7 @@ export class FakeGitHubTransport implements MirrorGitHubTransport {
     return [
       ['query MirrorProject(', () => this.graphqlProjectSetup()],
       ['query MirrorProjectItemStatus(', variables => this.graphqlReadProjectStatus(variables)],
+      ['query MirrorIssueProjectItems(', variables => this.graphqlIssueProjectItems(variables)],
       ['mutation AddMirrorProjectItem(', variables => this.graphqlAddProjectItem(variables)],
       ['mutation SetMirrorProjectStatus(', variables => this.graphqlSetProjectStatus(variables)],
       ['mutation RemoveMirrorProjectItem(', variables => this.graphqlRemoveProjectItem(variables)],
