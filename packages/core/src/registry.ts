@@ -824,12 +824,16 @@ function resolveShaRef(ctx: FetchContext, object: RegistryObjectName): string {
   return resolvePinnedCommit(ctx, object);
 }
 
-type ResolvedRefCandidate = RefCandidate & { objectName: string | null };
+type ResolvedRefCandidate = RefCandidate & { objectName: string };
+
+function resolveRefCandidate(ctx: FetchContext, candidate: RefCandidate): ResolvedRefCandidate[] {
+  const objectName = exactRefObject(ctx, candidate);
+  if (objectName === null) return [];
+  return [{ ...candidate, objectName }];
+}
 
 function findRefCandidates(ctx: FetchContext): ResolvedRefCandidate[] {
-  return refCandidates(ctx.source)
-    .map(candidate => ({ ...candidate, objectName: exactRefObject(ctx, candidate) }))
-    .filter(candidate => candidate.objectName !== null);
+  return refCandidates(ctx.source).flatMap(candidate => resolveRefCandidate(ctx, candidate));
 }
 
 function peelFoundCandidate(
@@ -852,19 +856,6 @@ function peelFoundCandidate(
     });
   }
   const [candidate] = found;
-  if (candidate === undefined) {
-    revisionFailure(ctx, 'registry.cache_invalid', 'registry ref resolution lost its candidate', {
-      ref: sourceRef.ref,
-    });
-  }
-  if (candidate.objectName === null) {
-    revisionFailure(
-      ctx,
-      'registry.cache_invalid',
-      'registry ref resolution lost its cached object id',
-      { ref: sourceRef.ref }
-    );
-  }
   return peelCommit(ctx, candidate.objectName);
 }
 
