@@ -99,7 +99,7 @@ function writeLockedApproval(input: {
     const store: ApprovedDistilledStore = {
       ...(existing ?? { schema: APPROVED_DISTILLED_SCHEMA, approvals: {} }),
       schema: APPROVED_DISTILLED_SCHEMA,
-      approvals: { ...(existing?.approvals ?? {}), [input.artifactSha256]: record },
+      approvals: { ...existing?.approvals, [input.artifactSha256]: record },
     };
     ioWritePrivateTextAtomic({ path: input.path, content: canonicalRecord(store) });
     return { path: input.path, record };
