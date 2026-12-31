@@ -10646,6 +10646,34 @@ new TextDecoder("utf-8", {
 	fatal: true,
 	ignoreBOM: true
 });
+// packages/core/src/task-facade.ts
+const TASK_FACADE_SEMVER = "1.0.0";
+const TASK_COMMAND_TIMEOUT_MS = 1e4;
+const TASK_QUERY_TIMEOUT_MS = 5e3;
+Object.freeze({
+	type: "task",
+	priority: 2,
+	status: "open",
+	labels: Object.freeze([])
+});
+const TASK_COMMAND_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "task.command",
+	semver: TASK_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: TASK_COMMAND_TIMEOUT_MS
+});
+const TASK_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "task.query",
+	semver: TASK_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: TASK_QUERY_TIMEOUT_MS,
+	onError: "fail-open-with-provenance"
+});
+/** The complete task-facade slot declaration, in spec-table order. */
+const TASK_SLOT_CONTRACTS = Object.freeze([TASK_COMMAND_SLOT_CONTRACT, TASK_QUERY_SLOT_CONTRACT]);
 [...Object.freeze([
 	"info",
 	"warn",
@@ -10966,7 +10994,11 @@ immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
 	attention: entry.attention,
 	validatePayload: entry.validatePayload
 })]));
-new Map([...CORE_HOOK_EVENT_CONTRACTS.entries(), ...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract])]);
+new Map([
+	...CORE_HOOK_EVENT_CONTRACTS.entries(),
+	...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
+]);
 new TextDecoder("utf-8", { ignoreBOM: true });
 new TextDecoder("utf-8", {
 	fatal: true,
