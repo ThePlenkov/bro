@@ -155,6 +155,10 @@ const invalidManifestCases: [string, (manifest: ReturnType<typeof validManifest>
     'implementation range is not caret-major',
     manifest => (manifest.plugins[0].versions[0].implements[0].semver = '>=1'),
   ],
+  [
+    'implementation range has a leading-zero major',
+    manifest => (manifest.plugins[0].versions[0].implements[0].semver = '^01'),
+  ],
   ['non-semver plugin version', manifest => (manifest.plugins[0].versions[0].version = '1.2')],
   ['leading-zero semver core', manifest => (manifest.plugins[0].versions[0].version = '1.02.0')],
   [
@@ -220,9 +224,21 @@ function git(command: GitFixtureCommand): string {
   return execFileSync('git', ['-C', command.dir, ...command.args], { encoding: 'utf8' }).trim();
 }
 
+function manifestBytesWithInvalidUtf8(): Buffer {
+  const text = manifestText();
+  const mark = text.indexOf('Sourcegraph');
+  assert.notEqual(mark, -1);
+  return Buffer.concat([
+    Buffer.from(text.slice(0, mark + 3)),
+    Buffer.from([0xff]),
+    Buffer.from(text.slice(mark + 3)),
+  ]);
+}
+
 interface RegistryRepoFixtureInput {
   name: string;
   manifest?: unknown;
+  manifestBytes?: Buffer;
 }
 
 function initEmptyGitRepo(repo: string): void {
@@ -235,7 +251,7 @@ function initRegistryRepo(input: RegistryRepoFixtureInput): { repo: string; head
   const manifest = input.manifest ?? validManifest();
   const repo = tmpDir(`bro-registry-${input.name}-`);
   initEmptyGitRepo(repo);
-  writeFileSync(join(repo, 'marketplace.json'), manifestText(manifest));
+  writeFileSync(join(repo, 'marketplace.json'), input.manifestBytes ?? manifestText(manifest));
   git({ dir: repo, args: ['add', 'marketplace.json'] });
   git({ dir: repo, args: ['commit', '--quiet', '-m', 'initial registry'] });
   return { repo, head: git({ dir: repo, args: ['rev-parse', 'HEAD'] }) };
@@ -295,6 +311,39 @@ test('git registry fetch resolves the remote default branch when ref is absent',
   const fixture = initRegistryRepo({ name: 'default' });
   const cacheRoot = tmpDir('bro-registry-cache-');
   const fetched = fetchOk({ source: sourceFor({ repo: fixture.repo }), cacheRoot });
+  assert.equal(fetched.revision, fixture.head);
+});
+
+test('git registry fetch rejects invalid UTF-8 instead of lossy-decoding manifest bytes', () => {
+  const fixture = initRegistryRepo({
+    name: 'invalid-utf8',
+    manifestBytes: manifestBytesWithInvalidUtf8(),
+  });
+  const diagnostic = errorDiagnostic(() =>
+    fetchOk({
+      source: sourceFor({ repo: fixture.repo, ref: fixture.head }),
+      cacheRoot: tmpDir('bro-registry-cache-'),
+    })
+  );
+  assert.equal(diagnostic.code, 'registry.index_invalid');
+  assert.match(diagnostic.message, /not valid UTF-8/);
+});
+
+test('git registry fetch resolves the default branch from the fetched snapshot across a remote-head race', () => {
+  const fixture = initRegistryRepo({ name: 'default-race' });
+  let advanced = false;
+  const advancingGit = (args: string[], options: Parameters<typeof gitTryBounded>[1]) => {
+    if (args.includes('ls-remote') && !advanced) {
+      rewriteRegistry({ repo: fixture.repo, description: 'advanced during resolution' });
+      advanced = true;
+    }
+    return gitTryBounded(args, options);
+  };
+  const fetched = fetchGitRegistry(sourceFor({ repo: fixture.repo }), {
+    cacheRoot: tmpDir('bro-registry-cache-'),
+    timeoutMs: 10_000,
+    git: advancingGit,
+  });
   assert.equal(fetched.revision, fixture.head);
 });
 
@@ -439,6 +488,61 @@ function seedCacheForFakeRemote(input: SeedCacheInput): void {
   mkdirSync(input.cacheRoot, { recursive: true });
   execFileSync('git', ['clone', '--bare', '--quiet', '--', input.localRepo, cachePath]);
 }
+
+test('git registry fetch fetches a pinned commit reachable only through a newer custom ref', () => {
+  const fixture = initRegistryRepo({ name: 'pin-custom-only' });
+  const cacheRoot = tmpDir('bro-registry-cache-');
+  fetchOk({ source: sourceFor({ repo: fixture.repo, ref: fixture.head }), cacheRoot });
+  const pinnedHead = rewriteRegistry({
+    repo: fixture.repo,
+    description: 'custom-only pinned state',
+  });
+  git({ dir: fixture.repo, args: ['update-ref', 'refs/registries/new', pinnedHead] });
+  git({ dir: fixture.repo, args: ['reset', '--hard', '--quiet', fixture.head] });
+  const fetched = fetchOk({
+    source: sourceFor({ repo: fixture.repo, ref: pinnedHead }),
+    cacheRoot,
+  });
+  assert.equal(fetched.revision, pinnedHead);
+  assert.equal(fetched.index.plugins[0]?.description, 'custom-only pinned state');
+});
+
+test('git registry fetch uses a cached custom ref when its exact refresh fails offline', () => {
+  const fixture = initRegistryRepo({ name: 'offline-custom-ref' });
+  const customRef = 'refs/registries/stable';
+  git({ dir: fixture.repo, args: ['update-ref', customRef, fixture.head] });
+  const fakeUrl = 'https://registry.example.invalid/bro/registry.git';
+  const cacheRoot = tmpDir('bro-registry-cache-');
+  seedCacheForFakeRemote({ cacheRoot, fakeUrl, localRepo: fixture.repo });
+  const customRefSpec = `+${customRef}:${customRef}`;
+  execFileSync('git', [
+    '-C',
+    registryCachePath({ url: fakeUrl, cacheRoot }),
+    'fetch',
+    '--quiet',
+    'origin',
+    customRefSpec,
+  ]);
+  const customFailingGit = (args: string[], options: Parameters<typeof gitTryBounded>[1]) => {
+    if (args.includes(customRefSpec)) {
+      return {
+        code: 128,
+        out: '',
+        err: 'fatal: unable to connect: Could not resolve host: registry.example.invalid',
+        stdout: Buffer.alloc(0),
+        outputLimited: false,
+      };
+    }
+    return gitTryBounded(args, options);
+  };
+  const fetched = fetchGitRegistry(
+    { name: 'test', url: fakeUrl, ref: customRef },
+    { cacheRoot, timeoutMs: 10_000, git: customFailingGit }
+  );
+  assert.equal(fetched.offlineCache, true);
+  assert.equal(fetched.revision, fixture.head);
+  assert.equal(fetched.diagnostics[0]?.code, 'registry.offline_cache');
+});
 
 test('git registry fetch uses a cached explicit ref only with one offline-cache warning', () => {
   const fixture = initRegistryRepo({ name: 'offline' });

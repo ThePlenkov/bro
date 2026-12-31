@@ -28,6 +28,7 @@ export const REGISTRY_INDEX_MAX_BYTES = 1024 * 1024;
 const DEFAULT_REGISTRY_FETCH_TIMEOUT_MS = 60_000;
 const GIT_TEXT_OUTPUT_MAX_BYTES = 64 * 1024;
 const ISSUE_LIMIT = 20;
+let registryIndexDecoder: TextDecoder | undefined;
 
 const SCHEME_FIRST_CHARS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
 const DIGITS = new Set('0123456789');
@@ -46,7 +47,9 @@ function allIn(value: string, alphabet: ReadonlySet<string>): boolean {
 /** BRO-65's namespace grammar, `[a-z0-9][a-z0-9-]*`, spelled without a
  *  branchy regular expression so validation stays scanner-auditable. */
 export function isRegistryNamespace(value: string): boolean {
-  return value.length > 0 && LOWER_ALNUM.has(value.charAt(0)) && allIn(value, NAMESPACE_CHARS);
+  if (value.length === 0) return false;
+  if (!LOWER_ALNUM.has(value.charAt(0))) return false;
+  return allIn(value, NAMESPACE_CHARS);
 }
 
 /** Plugin names use the same lowercase hyphenated token grammar as the
@@ -69,8 +72,11 @@ function isFullCommitSha(value: string): boolean {
 }
 
 function isCaretMajor(value: string): boolean {
+  if (!value.startsWith('^')) return false;
   const major = value.slice(1);
-  return value.startsWith('^') && major.length > 0 && allIn(major, DIGITS);
+  if (major.length === 0) return false;
+  if (major.length > 1 && major.startsWith('0')) return false;
+  return allIn(major, DIGITS);
 }
 
 function validVersionCoreParts(parts: readonly string[]): boolean {
@@ -114,11 +120,13 @@ export function isSemverVersion(value: string): boolean {
   const coreValid = validVersionCoreParts(core.split('.'));
   const prereleaseValid = prerelease === null || validPrereleaseParts(prerelease.split('.'));
   const buildValid = buildParts.length === 1 || validBuildParts((buildParts[1] ?? '').split('.'));
-  return coreValid && prereleaseValid && buildValid;
+  if (!coreValid) return false;
+  if (!prereleaseValid) return false;
+  return buildValid;
 }
 
 /** Facade slot ids in registry facts are fully namespaced,
- *  `@<namespace>/<dotted.slot>`. Unqualified slot references are never
+ *  `@namespace/dotted.slot`. Unqualified slot references are never
  *  registry data; aliases are a later setup-time expansion layer. */
 export function isQualifiedRegistrySlotId(value: string): boolean {
   return value.startsWith('@') && isSlotId(value);
@@ -131,7 +139,9 @@ const nonEmptyString = z.string().min(1);
 const semverSchema = z.string().refine(isSemverVersion, 'must be strict semver 2.0');
 
 const implementationSchema = z.strictObject({
-  slot: z.string().refine(isQualifiedRegistrySlotId, 'must be @<namespace>/<dotted.slot>'),
+  slot: z
+    .string()
+    .refine(isQualifiedRegistrySlotId, 'must be a fully qualified @namespace/dotted.slot id'),
   semver: z.string().refine(isCaretMajor, 'must be a caret-major range exactly like ^1'),
 });
 
@@ -243,7 +253,7 @@ function registryFailure(input: RegistryFailureInput): never {
     code: input.code,
     severity: 'error',
     message: input.message,
-    details: { ...provenanceDetails(input.provenance), ...(input.extra ?? {}) },
+    details: { ...provenanceDetails(input.provenance), ...input.extra },
   });
 }
 
@@ -264,7 +274,9 @@ interface DuplicateWalkFrame {
 type DuplicateWalkStack = DuplicateWalkFrame[];
 
 function objectProperty(node: JsonNode): { key: string; value: JsonNode } | null {
-  const [keyNode, valueNode] = childNodes(node);
+  const children = childNodes(node);
+  if (children.length < 2) return null;
+  const [keyNode, valueNode] = children;
   if (typeof keyNode.value !== 'string') return null;
   return { key: keyNode.value, value: valueNode };
 }
@@ -325,8 +337,8 @@ function duplicateKeyIssues(text: string): ValidationIssueLike[] {
 }
 
 function formatIssue(issue: ValidationIssueLike): string {
-  const path = issue.path.map(part => String(part)).join('.');
-  return `${path === '' ? '<root>' : path}: ${issue.message}`;
+  const path = issue.path.map(String).join('.');
+  return `${path === '' ? '(root)' : path}: ${issue.message}`;
 }
 
 function validationFailure(
@@ -469,7 +481,7 @@ function httpSpelled(url: string): boolean {
 
 function displayUrl(url: string): string {
   const parsed = parseUrl(url);
-  if (parsed === null) return httpSpelled(url) ? '<invalid-http-url>' : url;
+  if (parsed === null) return httpSpelled(url) ? 'invalid-http-url' : url;
   parsed.username = '';
   parsed.password = '';
   return parsed.toString();
@@ -527,7 +539,7 @@ const SOURCE_RULES: readonly SourceRule[] = [
   },
   {
     issue: 'ref must be non-empty when present',
-    invalid: source => source.ref !== undefined && source.ref.trim() === '',
+    invalid: source => source.ref?.trim() === '',
   },
   {
     issue: 'HTTP URL must parse as a URL',
@@ -551,6 +563,10 @@ function invokeGit(
   maxOutputBytes = GIT_TEXT_OUTPUT_MAX_BYTES
 ): GitTryBoundedResult {
   return ctx.git(args, { timeoutMs: ctx.timeoutMs, maxOutputBytes });
+}
+
+function transportFailed(result: GitTryBoundedResult): boolean {
+  return result.code !== 0 || result.outputLimited;
 }
 
 function resultCause(result: GitTryBoundedResult, source: GitRegistrySource): string {
@@ -589,7 +605,8 @@ function inspectCache(ctx: FetchContext): 'absent' | 'valid' {
     });
   }
   const probe = invokeGit(ctx, ['-C', ctx.cachePath, 'rev-parse', '--is-bare-repository']);
-  if (probe.code !== 0 || probe.outputLimited || probe.out.trim() !== 'true') {
+  const bareProbeFacts = [probe.code === 0, !probe.outputLimited, probe.out.trim() === 'true'];
+  if (bareProbeFacts.includes(false)) {
     registryFailure({
       code: 'registry.cache_invalid',
       message: 'registry cache path is not the expected bare git repository',
@@ -601,8 +618,7 @@ function inspectCache(ctx: FetchContext): 'absent' | 'valid' {
 
 function cloneCache(ctx: FetchContext): void {
   const clone = invokeGit(ctx, ['clone', '--bare', '--quiet', '--', ctx.source.url, ctx.cachePath]);
-  if (clone.code !== 0 || clone.outputLimited)
-    fetchFailure(ctx, { operation: 'clone', result: clone });
+  if (transportFailed(clone)) fetchFailure(ctx, { operation: 'clone', result: clone });
 }
 
 function refreshCache(ctx: FetchContext): GitTryBoundedResult {
@@ -622,19 +638,21 @@ function refreshCache(ctx: FetchContext): GitTryBoundedResult {
 function exactCustomRef(source: GitRegistrySource): boolean {
   const ref = source.ref;
   if (ref === undefined) return false;
-  return ref.startsWith('refs/') && !ref.startsWith('refs/heads/') && !ref.startsWith('refs/tags/');
+  if (!ref.startsWith('refs/')) return false;
+  if (ref.startsWith('refs/heads/')) return false;
+  return !ref.startsWith('refs/tags/');
 }
 
 /** The baseline refspecs cover branches and tags. Exact operator refs
  *  outside those namespaces (for example refs/registries/stable) need one
  *  explicit symmetric fetch; the ref is check-ref-format validated first,
  *  so the refspec cannot smuggle a colon, whitespace, or pattern. */
-function refreshExactCustomRef(ctx: FetchContext): void {
+function refreshExactCustomRef(ctx: FetchContext): GitTryBoundedResult | null {
   const ref = ctx.source.ref;
-  if (ref === undefined) return;
-  if (!exactCustomRef(ctx.source)) return;
-  if (!validSourceRefName(ctx)) return;
-  const fetched = invokeGit(ctx, [
+  if (ref === undefined) return null;
+  if (!exactCustomRef(ctx.source)) return null;
+  if (!validSourceRefName(ctx)) return null;
+  return invokeGit(ctx, [
     '-C',
     ctx.cachePath,
     'fetch',
@@ -643,8 +661,6 @@ function refreshExactCustomRef(ctx: FetchContext): void {
     'origin',
     `+${ref}:${ref}`,
   ]);
-  if (fetched.code !== 0 || fetched.outputLimited)
-    fetchFailure(ctx, { operation: 'fetch', result: fetched });
 }
 
 function revisionFailure(
@@ -661,12 +677,16 @@ function revisionFailure(
   });
 }
 
-function validSourceRefName(ctx: FetchContext): boolean {
-  const ref = ctx.source.ref;
-  if (ref === undefined) return false;
+function validRefName(ctx: FetchContext, ref: string): boolean {
   const full = ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   const probe = invokeGit(ctx, ['check-ref-format', full], 1024);
   return probe.code === 0 && !probe.outputLimited;
+}
+
+function validSourceRefName(ctx: FetchContext): boolean {
+  const ref = ctx.source.ref;
+  if (ref === undefined) return false;
+  return validRefName(ctx, ref);
 }
 
 function peelCommit(ctx: FetchContext, objectName: string): string {
@@ -738,12 +758,60 @@ function refCandidates(source: GitRegistrySource): RefCandidate[] {
   ];
 }
 
+interface RegistryObjectName {
+  objectName: string;
+}
+
+function cachedCommitExists(ctx: FetchContext, object: RegistryObjectName): boolean {
+  const probe = invokeGit(
+    ctx,
+    [
+      '-C',
+      ctx.cachePath,
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '--end-of-options',
+      `${object.objectName}^{commit}`,
+    ],
+    4096
+  );
+  if (probe.code === 1) return false;
+  if (probe.code !== 0 || probe.outputLimited) {
+    revisionFailure(ctx, 'registry.cache_invalid', 'registry cache commit scan failed', {
+      objectName: object.objectName,
+      cause: resultCause(probe, ctx.source),
+    });
+  }
+  return true;
+}
+
+function fetchPinnedCommit(ctx: FetchContext, object: RegistryObjectName): void {
+  const fetched = invokeGit(ctx, [
+    '-C',
+    ctx.cachePath,
+    'fetch',
+    '--force',
+    '--quiet',
+    'origin',
+    object.objectName,
+  ]);
+  if (transportFailed(fetched)) {
+    fetchFailure(ctx, { operation: 'fetch', result: fetched });
+  }
+}
+
+function resolvePinnedCommit(ctx: FetchContext, object: RegistryObjectName): string {
+  if (!cachedCommitExists(ctx, object)) fetchPinnedCommit(ctx, object);
+  return peelCommit(ctx, object.objectName);
+}
+
 function resolveExplicitRef(ctx: FetchContext): string {
   const ref = ctx.source.ref;
   if (ref === undefined) {
     revisionFailure(ctx, 'registry.ref_invalid', 'registry source has no explicit ref');
   }
-  if (isFullCommitSha(ref)) return peelCommit(ctx, ref);
+  if (isFullCommitSha(ref)) return resolvePinnedCommit(ctx, { objectName: ref });
   if (!validSourceRefName(ctx)) {
     revisionFailure(ctx, 'registry.ref_invalid', 'registry ref is not a valid git ref name', {
       ref,
@@ -779,19 +847,25 @@ function resolveExplicitRef(ctx: FetchContext): string {
   );
 }
 
-function parseRemoteHead(output: string): string | null {
+const REMOTE_HEAD_SYMREF_PREFIX = 'ref: refs/heads/';
+
+function isRemoteHeadSymref(fields: string[]): boolean {
+  if (fields.length !== 2) return false;
+  if (fields[1] !== 'HEAD') return false;
+  return fields[0].startsWith(REMOTE_HEAD_SYMREF_PREFIX);
+}
+
+function parseRemoteHeadTarget(output: string): string | null {
   const row = output
     .split('\n')
     .map(line => line.split('\t'))
-    .find(
-      fields => fields.length === 2 && fields[1] === 'HEAD' && isFullCommitSha(fields[0] ?? '')
-    );
-  return row?.[0] ?? null;
+    .find(isRemoteHeadSymref);
+  return row?.[0]?.slice('ref: '.length) ?? null;
 }
 
 function resolveDefaultRef(ctx: FetchContext): string {
   const remote = invokeGit(ctx, ['ls-remote', '--symref', ctx.source.url, 'HEAD']);
-  if (remote.code !== 0 || remote.outputLimited) {
+  if (transportFailed(remote)) {
     revisionFailure(
       ctx,
       'registry.revision_unresolved',
@@ -801,19 +875,40 @@ function resolveDefaultRef(ctx: FetchContext): string {
       }
     );
   }
-  const revision = parseRemoteHead(remote.out);
-  if (revision === null) {
+  const headRef = parseRemoteHeadTarget(remote.out);
+  if (headRef === null) {
     revisionFailure(
       ctx,
       'registry.revision_unresolved',
-      'default registry branch did not produce a commit SHA'
+      'default registry branch did not produce a branch ref'
     );
   }
-  return peelCommit(ctx, revision);
+  if (!validRefName(ctx, headRef)) {
+    revisionFailure(
+      ctx,
+      'registry.revision_unresolved',
+      'default registry branch produced an invalid branch ref'
+    );
+  }
+  const objectName = exactRefObject(ctx, { kind: 'ref', name: headRef });
+  if (objectName === null) {
+    revisionFailure(
+      ctx,
+      'registry.revision_not_found',
+      'default registry branch is absent from the fetched repository',
+      { ref: headRef }
+    );
+  }
+  return peelCommit(ctx, objectName);
 }
 
 function resolveRevision(ctx: FetchContext): string {
   return ctx.source.ref === undefined ? resolveDefaultRef(ctx) : resolveExplicitRef(ctx);
+}
+
+function decodeRegistryIndexBytes(bytes: Buffer): string {
+  registryIndexDecoder ??= new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
+  return registryIndexDecoder.decode(bytes);
 }
 
 function readIndexAtRevision(ctx: FetchContext, revision: string) {
@@ -839,11 +934,14 @@ function readIndexAtRevision(ctx: FetchContext, revision: string) {
       extra: { cause: resultCause(blob, ctx.source) },
     });
   }
-  return parseRegistryIndex(blob.out, {
-    ...sourceDetails(ctx.source),
-    revision,
-    cachePath: ctx.cachePath,
-  });
+  const provenance = { ...sourceDetails(ctx.source), revision, cachePath: ctx.cachePath };
+  let text: string;
+  try {
+    text = decodeRegistryIndexBytes(blob.stdout);
+  } catch {
+    validationFailure([{ path: [], message: 'marketplace.json is not valid UTF-8' }], provenance);
+  }
+  return parseRegistryIndex(text, provenance);
 }
 
 const NETWORK_FAILURE_MARKERS = [
@@ -927,6 +1025,29 @@ function fetchContext(source: GitRegistrySource, options: RegistryFetchOptions):
   };
 }
 
+function synchronizeRegistryCache(ctx: FetchContext): FetchedRegistry | null {
+  if (inspectCache(ctx) === 'absent') {
+    cloneCache(ctx);
+    return null;
+  }
+  const refresh = refreshCache(ctx);
+  if (!transportFailed(refresh)) return null;
+  const cause = resultCause(refresh, ctx.source);
+  const cached = offlineCacheResult(ctx, cause);
+  if (cached !== null) return cached;
+  fetchFailure(ctx, { operation: 'fetch', result: refresh });
+}
+
+function refreshCustomRefOrOffline(ctx: FetchContext): FetchedRegistry | null {
+  const customRefresh = refreshExactCustomRef(ctx);
+  if (customRefresh === null) return null;
+  if (!transportFailed(customRefresh)) return null;
+  const cause = resultCause(customRefresh, ctx.source);
+  const cached = offlineCacheResult(ctx, cause);
+  if (cached !== null) return cached;
+  fetchFailure(ctx, { operation: 'fetch', result: customRefresh });
+}
+
 /** Fetch and parse one git-backed registry. The repository cache is bare:
  *  setup never checks out registry content, never executes hooks or smudge
  *  filters, and reads `marketplace.json` directly as a blob at the resolved
@@ -941,18 +1062,10 @@ export function fetchGitRegistry(
   validateSource(sourceInput);
   const source = { ...sourceInput };
   const ctx = fetchContext(source, options);
-  if (inspectCache(ctx) === 'absent') {
-    cloneCache(ctx);
-  } else {
-    const refresh = refreshCache(ctx);
-    if (refresh.code !== 0 || refresh.outputLimited) {
-      const cause = resultCause(refresh, ctx.source);
-      const cached = offlineCacheResult(ctx, cause);
-      if (cached !== null) return cached;
-      fetchFailure(ctx, { operation: 'fetch', result: refresh });
-    }
-  }
-  refreshExactCustomRef(ctx);
+  const offlineCache = synchronizeRegistryCache(ctx);
+  if (offlineCache !== null) return offlineCache;
+  const offlineCustomRef = refreshCustomRefOrOffline(ctx);
+  if (offlineCustomRef !== null) return offlineCustomRef;
   const revision = resolveRevision(ctx);
   const index = readIndexAtRevision(ctx, revision);
   return {
