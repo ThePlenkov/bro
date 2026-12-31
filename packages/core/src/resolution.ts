@@ -25,6 +25,8 @@ import {
   parseDecisionPolicyProjection,
 } from './decision-policy.ts';
 import { TASK_SLOT_CONTRACTS } from './task-facade.ts';
+import { PROJECT_SLOT_CONTRACTS } from './project-facade.ts';
+import { COORDINATE_SLOT_CONTRACTS } from './coordinate-facade.ts';
 import { CORE_HOOK_EVENT_CONTRACTS, CORE_HOOK_EVENT_IDS } from './hook-catalog.ts';
 import { ioReadText } from './io.ts';
 import { broStateDir } from './modes.ts';
@@ -266,6 +268,8 @@ const CORE_SLOT_CONTRACTS: ReadonlyMap<string, SlotContract> = new Map([
     contract => [contract.id, contract] as [string, SlotContract]
   ),
   ...TASK_SLOT_CONTRACTS.map(contract => [contract.id, contract] as [string, SlotContract]),
+  ...PROJECT_SLOT_CONTRACTS.map(contract => [contract.id, contract] as [string, SlotContract]),
+  ...COORDINATE_SLOT_CONTRACTS.map(contract => [contract.id, contract] as [string, SlotContract]),
 ]);
 
 function withCoreSlotContracts(contracts: SlotContract[]): SlotContract[] {

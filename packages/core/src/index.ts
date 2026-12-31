@@ -773,6 +773,56 @@ export type {
   TaskType,
 } from './task-facade.ts';
 export {
+  PROJECT_FACADE_SEMVER,
+  PROJECT_QUERY_SLOT_CONTRACT,
+  PROJECT_QUERY_TIMEOUT_MS,
+  PROJECT_SLOT_CONTRACTS,
+} from './project-facade.ts';
+export type {
+  BlockedAnalysis,
+  ProjectGraph,
+  ProjectNode,
+  ProjectGraphQueryInput,
+  ProjectQueryImplementation,
+  ProjectQueryImplResult,
+  ProjectQueryInput,
+  ProjectQueryItem,
+  ProjectQueryItemMap,
+  ProjectQueryItems,
+  ProjectQueryOp,
+  Rollup,
+} from './project-facade.ts';
+export {
+  COORDINATE_COMMAND_SLOT_CONTRACT,
+  COORDINATE_COMMAND_TIMEOUT_MS,
+  COORDINATE_EVENTS_SLOT_CONTRACT,
+  COORDINATE_EVENTS_TIMEOUT_MS,
+  COORDINATE_FACADE_SEMVER,
+  COORDINATE_MIN_STATE_BYTES,
+  COORDINATE_SLOT_CONTRACTS,
+} from './coordinate-facade.ts';
+export type {
+  CoordinateCapabilities,
+  CoordinateCommandImplementation,
+  CoordinateCommandImplResult,
+  CoordinateCommandInput,
+  CoordinateCommandOp,
+  CoordinateCommandOutput,
+  CoordinateCommandOutputMap,
+  CoordinateEvent,
+  CoordinateEventType,
+  CoordinateGateTransitionCommand,
+  CoordinateStatePutResult,
+  CoordinateStateValue,
+  Gate as CoordinateGate,
+  GateKind,
+  GateStatus,
+  Lease as CoordinateLease,
+  LeaseReleaseResult,
+  MergeLease,
+  MergeReleaseResult,
+} from './coordinate-facade.ts';
+export {
   ADVISORY_SEVERITIES,
   canonicalizeStaticPriorityRows,
   createStaticPriorityProjection,
