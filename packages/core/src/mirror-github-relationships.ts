@@ -72,7 +72,16 @@ export class MirrorRelationshipProjector {
         method: 'GET',
         path: `${this.runtime.repoPath()}/issues/${input.issueNumber}/parent`,
       });
-      return parseRemoteIssue(response.body);
+      const parent = parseRemoteIssue(response.body);
+      if (parent !== undefined) return parent;
+      throw new MirrorProjectionFailure({
+        event: input.event,
+        operationClass: 'sub-issue',
+        stage: 'read-parent',
+        code: 'mirror.parent_response_invalid',
+        failureClass: 'server',
+        sanitizedHttpStatus: 502,
+      });
     } catch (error) {
       const missing = error instanceof MirrorProjectionFailure && error.sanitizedHttpStatus === 404;
       if (missing) return undefined;
@@ -181,6 +190,23 @@ export class MirrorRelationshipProjector {
     return [input.desiredParentId === null, input.current !== undefined].every(Boolean);
   }
 
+  private currentIsDesiredParent(input: {
+    parentIssueNumber: number | undefined;
+    parentIssueId: number | undefined;
+    current: RemoteIssue | undefined;
+  }): boolean {
+    if (input.current === undefined) return false;
+    if (input.parentIssueId !== undefined) return input.current.id === input.parentIssueId;
+    const currentPath = remoteRepositoryPath({
+      remote: input.current,
+      fallback: this.runtime.repoPath(),
+    });
+    return [
+      input.current.number === input.parentIssueNumber,
+      currentPath === this.runtime.repoPath(),
+    ].every(Boolean);
+  }
+
   private attachmentRequired(input: {
     desiredParentId: string | null;
     parentIssueNumber: number | undefined;
@@ -190,7 +216,7 @@ export class MirrorRelationshipProjector {
     return [
       input.desiredParentId !== null,
       input.parentIssueNumber !== undefined,
-      input.current?.id !== input.parentIssueId,
+      !this.currentIsDesiredParent(input),
     ].every(Boolean);
   }
 

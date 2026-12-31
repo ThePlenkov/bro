@@ -49,6 +49,16 @@ type ProjectItemsPage =
 type ProjectItemsPagination =
   { kind: 'invalid' } | { kind: 'valid'; hasNextPage: boolean; endCursor?: string };
 
+type NullableStringRead =
+  | { kind: 'invalid' }
+  | {
+      kind: 'valid';
+      value?: string;
+    };
+
+type ProjectItemsAdvance =
+  { kind: 'done' } | { kind: 'invalid' } | { kind: 'next'; cursor: string };
+
 type ProjectItemMatch =
   { kind: 'invalid' } | { kind: 'missing' } | { kind: 'found'; itemId: string };
 
@@ -70,26 +80,52 @@ function projectItemRows(
   return rows;
 }
 
+function nullableStringField(value: unknown): NullableStringRead {
+  if (value === null || value === undefined) return { kind: 'valid' };
+  const parsed = stringField(value);
+  if (parsed === undefined) return { kind: 'invalid' };
+  return { kind: 'valid', value: parsed };
+}
+
+function finalProjectItemsPagination(
+  endCursor: Extract<NullableStringRead, { kind: 'valid' }>
+): ProjectItemsPagination {
+  const page: Extract<ProjectItemsPagination, { kind: 'valid' }> = {
+    kind: 'valid',
+    hasNextPage: false,
+  };
+  if (endCursor.value !== undefined) page.endCursor = endCursor.value;
+  return page;
+}
+
 function projectItemsPagination(connection: Record<string, unknown>): ProjectItemsPagination {
   if (!isRecord(connection.pageInfo)) return { kind: 'invalid' };
-  const hasNextPage = connection.pageInfo.hasNextPage === true;
-  const endCursor = stringField(connection.pageInfo.endCursor);
-  if (!hasNextPage) {
-    const page: Extract<ProjectItemsPagination, { kind: 'valid' }> = {
-      kind: 'valid',
-      hasNextPage,
-    };
-    if (endCursor !== undefined) page.endCursor = endCursor;
-    return page;
-  }
-  if (endCursor === undefined) return { kind: 'invalid' };
-  return { kind: 'valid', hasNextPage, endCursor };
+  const hasNextPage = connection.pageInfo.hasNextPage;
+  if (typeof hasNextPage !== 'boolean') return { kind: 'invalid' };
+  const endCursor = nullableStringField(connection.pageInfo.endCursor);
+  if (endCursor.kind === 'invalid') return { kind: 'invalid' };
+  if (!hasNextPage) return finalProjectItemsPagination(endCursor);
+  if (endCursor.value === undefined) return { kind: 'invalid' };
+  return { kind: 'valid', hasNextPage, endCursor: endCursor.value };
+}
+
+function projectItemsAdvance(
+  page: Extract<ProjectItemsPage, { kind: 'page' }>,
+  seenEndCursors: Set<string>
+): ProjectItemsAdvance {
+  if (!page.hasNextPage) return { kind: 'done' };
+  if (page.endCursor === undefined) return { kind: 'invalid' };
+  if (seenEndCursors.has(page.endCursor)) return { kind: 'invalid' };
+  seenEndCursors.add(page.endCursor);
+  return { kind: 'next', cursor: page.endCursor };
 }
 
 function projectItemMatch(rows: Record<string, unknown>[], projectId: string): ProjectItemMatch {
   for (const row of rows) {
-    if (!isRecord(row.project)) continue;
-    if (row.project.id !== projectId) continue;
+    if (!isRecord(row.project)) return { kind: 'invalid' };
+    const rowProjectId = stringField(row.project.id);
+    if (rowProjectId === undefined) return { kind: 'invalid' };
+    if (rowProjectId !== projectId) continue;
     const itemId = stringField(row.id);
     return itemId === undefined ? { kind: 'invalid' } : { kind: 'found', itemId };
   }
@@ -250,29 +286,39 @@ export class MirrorProjectProjector {
     });
   }
 
+  private async readProjectItemsPage(input: {
+    event: MirrorEventV1;
+    nodeId: string;
+    projectId: string;
+    after?: string;
+  }): Promise<ProjectItemsPage> {
+    const response = await this.runtime.graphqlRead({
+      event: input.event,
+      operationClass: 'project',
+      stage: 'recover-project-membership',
+      query:
+        'query MirrorIssueProjectItems($issueId: ID!, $after: String) { node(id: $issueId) { ... on Issue { projectItems(first: 100, after: $after, includeArchived: true) { nodes { id project { id } } pageInfo { hasNextPage endCursor } } } } }',
+      variables: { issueId: input.nodeId, after: input.after ?? null },
+    });
+    return projectItemsPage(response, input.projectId);
+  }
+
   private async recoverProjectItemId(input: {
     event: MirrorEventV1;
     nodeId: string;
     projectId: string;
   }): Promise<string | undefined> {
     let after: string | undefined;
-    let hasNextPage = true;
-    while (hasNextPage) {
-      const response = await this.runtime.graphqlRead({
-        event: input.event,
-        operationClass: 'project',
-        stage: 'recover-project-membership',
-        query:
-          'query MirrorIssueProjectItems($issueId: ID!, $after: String) { node(id: $issueId) { ... on Issue { projectItems(first: 100, after: $after, includeArchived: true) { nodes { id project { id } } pageInfo { hasNextPage endCursor } } } } }',
-        variables: { issueId: input.nodeId, after: after ?? null },
-      });
-      const page = projectItemsPage(response, input.projectId);
+    const seenEndCursors = new Set<string>();
+    for (;;) {
+      const page = await this.readProjectItemsPage({ ...input, after });
       if (page.kind === 'invalid') throw this.invalidMembershipRead(input.event);
       if (page.itemId !== undefined) return page.itemId;
-      hasNextPage = page.hasNextPage;
-      after = page.endCursor;
+      const advance = projectItemsAdvance(page, seenEndCursors);
+      if (advance.kind === 'invalid') throw this.invalidMembershipRead(input.event);
+      if (advance.kind === 'done') return undefined;
+      after = advance.cursor;
     }
-    return undefined;
   }
 
   private async readProjectOption(input: {

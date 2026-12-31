@@ -29,6 +29,9 @@ export interface DesiredMirrorObject {
   title: string;
   body: string;
   state: 'open' | 'closed';
+  /** Reason required when the desired state is closed; ordinary backend closure
+   *  is completed, while deletion tombstones are not_planned. */
+  closedStateReason?: 'completed' | 'not_planned';
   typeName: string | null;
 }
 
@@ -152,6 +155,23 @@ export class MirrorObjectProjector {
     if (remote.body === tombstone) throw this.tombstoneReuse(event);
   }
 
+  private objectStatePatch(input: {
+    remote: RemoteIssue;
+    desired: DesiredMirrorObject;
+  }): Record<string, unknown> {
+    const closedReason = input.desired.closedStateReason ?? 'completed';
+    if (input.remote.state !== input.desired.state) {
+      return {
+        state: input.desired.state,
+        state_reason: input.desired.state === 'closed' ? closedReason : 'reopened',
+      };
+    }
+    if (input.desired.state === 'closed' && input.remote.stateReason !== closedReason) {
+      return { state_reason: closedReason };
+    }
+    return {};
+  }
+
   objectPatch(input: {
     remote: RemoteIssue;
     desired: DesiredMirrorObject;
@@ -159,10 +179,7 @@ export class MirrorObjectProjector {
     const patch: Record<string, unknown> = {};
     if (input.remote.title !== input.desired.title) patch.title = input.desired.title;
     if (input.remote.body !== input.desired.body) patch.body = input.desired.body;
-    if (input.remote.state !== input.desired.state) {
-      patch.state = input.desired.state;
-      patch.state_reason = input.desired.state === 'closed' ? 'completed' : 'reopened';
-    }
+    Object.assign(patch, this.objectStatePatch(input));
     if (input.remote.typeName !== input.desired.typeName) patch.type = input.desired.typeName;
     return patch;
   }
@@ -331,12 +348,7 @@ export class MirrorObjectProjector {
     remote: RemoteIssue;
     desired: DesiredMirrorObject;
   }): Record<string, unknown> {
-    const patch = this.objectPatch(input);
-    if (input.remote.state !== 'closed' || input.remote.stateReason !== 'not_planned') {
-      patch.state = 'closed';
-      patch.state_reason = 'not_planned';
-    }
-    return patch;
+    return this.objectPatch(input);
   }
 
   private async recoverDeleteRemote(input: {
@@ -366,6 +378,7 @@ export class MirrorObjectProjector {
       title: remote.title,
       body: renderMirrorTombstoneBody({ backend: input.event.backend, id: input.event.subject.id }),
       state: 'closed',
+      closedStateReason: 'not_planned',
       typeName: remote.typeName,
     };
     await this.patchIssue({

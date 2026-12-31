@@ -229,6 +229,38 @@ test('human edits to owned fields are overwritten while non-owned issue fields a
   assert.deepEqual(updated.reactions, { '+1': 3 });
 });
 
+test('an already closed remote with the wrong state reason is corrected to completed', async () => {
+  const transport = new FakeGitHubTransport();
+  const event = mirrorEvent({
+    sequence: '1',
+    eventId: 'close-1',
+    op: 'close',
+    item: { id: 'bd-1', status: 'closed', labels: [MIRROR_LEAF_LABEL] },
+  });
+  const body = renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' });
+  const remote = transport.addIssue({
+    title: 'Mirror me',
+    body,
+    state: 'closed',
+    state_reason: 'not_planned',
+    type: { name: 'Task' },
+  });
+  const store = storeFor();
+  store.mutate(state => ({
+    state: remoteMapping({ state, backendId: 'bd-1', issue: remote }),
+    value: undefined,
+  }));
+  const summary = await makeProjector({
+    transport,
+    queue: MemoryQueue.withEvents([event]),
+    store,
+  }).drain();
+  assert.equal(summary.failed, 0);
+  const patch = firstRestBody({ transport, method: 'PATCH', includes: '/issues/1' });
+  assert.deepEqual(patch, { state_reason: 'completed' });
+  assert.equal(required(transport.issues.get(1)).state_reason, 'completed');
+});
+
 test('nearest selected ancestor collapses unselected intermediates and attach uses replace_parent', async () => {
   const transport = new FakeGitHubTransport();
   const parent = selectedEvent({
@@ -259,6 +291,39 @@ test('nearest selected ancestor collapses unselected intermediates and attach us
   assert.equal(transport.parentByChild.get(2), 1);
 });
 
+test('a parent mapping with only an issue number still attaches a parentless child', async () => {
+  const transport = new FakeGitHubTransport();
+  const parentIssue = transport.addIssue({
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-parent', backendBody: 'parent' }),
+  });
+  const child = mirrorEvent({
+    sequence: '1',
+    eventId: 'child',
+    item: {
+      id: 'bd-child',
+      labels: [MIRROR_LEAF_LABEL],
+      parentId: 'bd-parent',
+      ancestors: [{ id: 'bd-parent', issueType: 'epic', structural: true, labels: [] }],
+    },
+  });
+  const store = storeFor();
+  store.mutate(state => {
+    remoteMapping({ state, backendId: 'bd-parent', issue: parentIssue });
+    const mapping = mirrorProjectionItem(state, 'bd-parent');
+    if (mapping !== undefined) delete mapping.issueId;
+    return { state, value: undefined };
+  });
+  const queue = MemoryQueue.withEvents([child]);
+  const summary = await makeProjector({ transport, queue, store }).drain();
+  assert.equal(summary.failed, 0);
+  const attach = transport.restCalls({
+    method: 'POST',
+    includes: `/issues/${parentIssue.number}/sub_issues`,
+  });
+  assert.equal(attach.length, 1);
+  assert.equal(transport.parentByChild.get(2), parentIssue.number);
+});
+
 test('owned hierarchy removes human-created children absent from the desired set', async () => {
   const transport = new FakeGitHubTransport();
   const parentEvent = selectedEvent({
@@ -286,6 +351,38 @@ test('owned hierarchy removes human-created children absent from the desired set
   assert.equal(removals.length, 1);
   assert.deepEqual(required(removals[0]).body, { sub_issue_id: stranger.id });
   assert.equal(transport.parentByChild.has(stranger.number), false);
+});
+
+test('a malformed parent read is loud server evidence rather than a missing parent', async () => {
+  class MalformedParentTransport extends FakeGitHubTransport {
+    override async rest(method: string, path: string, body?: unknown) {
+      if (method === 'GET' && path.endsWith('/parent')) {
+        return { status: 200, body: {}, headers: {} };
+      }
+      return super.rest(method, path, body);
+    }
+  }
+  const transport = new MalformedParentTransport();
+  const event = selectedEvent({ sequence: '1' });
+  const remote = transport.addIssue({
+    title: 'Mirror me',
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
+    type: { name: 'Task' },
+  });
+  const store = storeFor();
+  store.mutate(state => ({
+    state: remoteMapping({ state, backendId: 'bd-1', issue: remote }),
+    value: undefined,
+  }));
+  const summary = await makeProjector({
+    transport,
+    queue: MemoryQueue.withEvents([event]),
+    store,
+  }).drain();
+  assert.equal(summary.failed, 1);
+  const failure = outcomeFailure({ summary, index: 0 });
+  assert.equal(failure.operationClass, 'sub-issue');
+  assert.equal(failure.stage, 'read-parent');
 });
 
 test('relationship reads exhaust paginated sub-issue and blocked-by pages', async () => {

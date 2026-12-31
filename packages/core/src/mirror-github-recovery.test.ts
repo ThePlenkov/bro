@@ -19,6 +19,71 @@ import {
   testProject,
 } from './mirror-github-testkit.ts';
 
+class MembershipSequenceTransport extends FakeGitHubTransport {
+  membershipReads = 0;
+  private readonly pages: unknown[];
+
+  constructor(pages: unknown[]) {
+    super();
+    this.pages = pages;
+  }
+
+  override async graphql(query: string, variables: Record<string, unknown>) {
+    if (query.startsWith('query MirrorIssueProjectItems(')) {
+      this.membershipReads += 1;
+      return (
+        this.pages.shift() ?? {
+          data: {
+            node: {
+              projectItems: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        }
+      );
+    }
+    return super.graphql(query, variables);
+  }
+}
+
+function membershipPage(input: { nodes?: unknown[]; pageInfo: Record<string, unknown> }) {
+  return {
+    data: {
+      node: {
+        projectItems: {
+          nodes: input.nodes ?? [],
+          pageInfo: input.pageInfo,
+        },
+      },
+    },
+  };
+}
+
+function membershipRecoveryFixture(transport: FakeGitHubTransport) {
+  const project = testProject();
+  const keyProject = {
+    ownerType: project.ownerType,
+    owner: project.owner,
+    number: project.number,
+  } as const;
+  const event = selectedEvent({ sequence: '1' });
+  const remote = transport.addIssue({
+    title: 'Mirror me',
+    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
+    type: { name: 'Task' },
+  });
+  return {
+    event,
+    remote,
+    keyProject,
+    project,
+    queue: MemoryQueue.withEvents([event], keyProject),
+    store: storeFor(keyProject),
+  };
+}
+
 test('marker recovery adopts an existing issue instead of creating a duplicate', async () => {
   const transport = new FakeGitHubTransport();
   const event = selectedEvent({ sequence: '1' });
@@ -37,23 +102,18 @@ test('marker recovery adopts an existing issue instead of creating a duplicate',
 
 test('marker recovery reuses existing Project membership instead of adding a duplicate', async () => {
   const transport = new FakeGitHubTransport();
-  const project = testProject();
-  const keyProject = {
-    ownerType: project.ownerType,
-    owner: project.owner,
-    number: project.number,
-  } as const;
-  const event = selectedEvent({ sequence: '1' });
-  const remote = transport.addIssue({
-    title: 'Mirror me',
-    body: renderMirrorIssueBody({ backend: 'bd', id: 'bd-1', backendBody: 'backend body' }),
-    type: { name: 'Task' },
+  const fixture = membershipRecoveryFixture(transport);
+  transport.projectItems.set('PVTI_recovered', {
+    contentId: fixture.remote.node_id,
+    optionId: 'opt-open',
   });
-  transport.projectItems.set('PVTI_recovered', { contentId: remote.node_id, optionId: 'opt-open' });
-  transport.contentToProjectItem.set(remote.node_id, 'PVTI_recovered');
-  const queue = MemoryQueue.withEvents([event], keyProject);
-  const store = storeFor(keyProject);
-  const summary = await makeProjector({ transport, queue, store, project }).drain();
+  transport.contentToProjectItem.set(fixture.remote.node_id, 'PVTI_recovered');
+  const summary = await makeProjector({
+    transport,
+    queue: fixture.queue,
+    store: fixture.store,
+    project: fixture.project,
+  }).drain();
   assert.equal(summary.applied, 1);
   assert.equal(
     graphqlVariables({ calls: transport.calls, prefix: 'mutation AddMirrorProjectItem(' }),
@@ -63,8 +123,58 @@ test('marker recovery reuses existing Project membership instead of adding a dup
     graphqlVariables({ calls: transport.calls, prefix: 'mutation SetMirrorProjectStatus(' }),
     undefined
   );
-  assert.equal(mirrorProjectionItem(store.readState(), 'bd-1')?.projectItemId, 'PVTI_recovered');
+  assert.equal(
+    mirrorProjectionItem(fixture.store.readState(), 'bd-1')?.projectItemId,
+    'PVTI_recovered'
+  );
 });
+
+const MEMBERSHIP_PAGINATION_FAILURES = [
+  {
+    name: 'a malformed pagination flag instead of stopping early',
+    pages: () => [membershipPage({ pageInfo: { hasNextPage: null, endCursor: null } })],
+    expectedReads: 1,
+  },
+  {
+    name: 'a malformed project row instead of adding a duplicate membership',
+    pages: () => [
+      membershipPage({
+        nodes: [{ id: 'PVTI_malformed' }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      }),
+    ],
+    expectedReads: 1,
+  },
+  {
+    name: 'a repeated cursor instead of looping forever',
+    pages: () => {
+      const repeated = membershipPage({
+        pageInfo: { hasNextPage: true, endCursor: 'cursor-a' },
+      });
+      return [repeated, repeated];
+    },
+    expectedReads: 2,
+  },
+];
+
+for (const row of MEMBERSHIP_PAGINATION_FAILURES) {
+  test(`project membership recovery rejects ${row.name}`, async () => {
+    const transport = new MembershipSequenceTransport(row.pages());
+    const fixture = membershipRecoveryFixture(transport);
+    const summary = await makeProjector({
+      transport,
+      queue: fixture.queue,
+      store: fixture.store,
+      project: fixture.project,
+    }).drain();
+    assert.equal(summary.failed, 1);
+    const failure = outcomeFailure({ summary, index: 0 });
+    assert.equal(failure.operationClass, 'project');
+    assert.equal(failure.stage, 'recover-project-membership');
+    assert.equal(transport.membershipReads, row.expectedReads);
+    assert.equal(transport.mutatingCalls().length, 0);
+  });
+}
 
 test('external-ref recovery adopts an unmarked configured-repository issue and writes the marker', async () => {
   const transport = new FakeGitHubTransport();
