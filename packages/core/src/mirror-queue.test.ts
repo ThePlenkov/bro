@@ -67,6 +67,19 @@ test('unselected ordinary work advances the durable cursor without creating pend
   assert.equal(result.state.items[0]?.observedSequence, '7');
 });
 
+test('a same-watermark snapshot can be re-evaluated after selection label law changes', () => {
+  const snapshot = mirrorEvent({
+    sequence: '7',
+    op: 'snapshot',
+    item: { id: 'bd-1', labels: ['mine'] },
+  });
+  const before = enqueueMirrorEvent(emptyState(), snapshot);
+  assert.equal(before.disposition, 'dropped-unselected');
+  const reconciled = enqueueMirrorEvent(before.state, snapshot, { leafLabel: 'mine' });
+  assert.equal(reconciled.disposition, 'enqueued');
+  assert.equal(reconciled.state.items[0]?.pending?.event.eventId, snapshot.eventId);
+});
+
 test('selected work enqueues and newer arbitrary-precision sequences coalesce over older ones', () => {
   const first = selectedEvent('9007199254740992');
   const second = selectedEvent('9007199254740993', 'bd-1', 'newer-event');

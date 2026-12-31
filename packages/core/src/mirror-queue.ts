@@ -352,6 +352,34 @@ function isStaleObservation(item: MirrorQueueItemV1 | undefined, event: MirrorEv
   );
 }
 
+function hasOnlyObservedMetadata(item: MirrorQueueItemV1): boolean {
+  return [
+    !item.tracked,
+    !item.deleted,
+    item.appliedSequence === undefined,
+    item.pending === undefined,
+    item.deadLetters.length === 0,
+  ].every(Boolean);
+}
+
+/** A same-watermark snapshot may be re-evaluated when the item is only an
+ *  omission watermark. Label law is setup-time configuration, and BRO-72
+ *  requires full reconciliation after it changes; when no newer backend event
+ *  exists, that reconciliation snapshot necessarily repeats the same sequence. */
+function isReevaluableSnapshot(item: MirrorQueueItemV1 | undefined, event: MirrorEventV1): boolean {
+  if (item?.observedSequence === undefined) return false;
+  return [
+    event.op === 'snapshot',
+    compareUnsignedDecimal(event.sequence, item.observedSequence) === 0,
+    hasOnlyObservedMetadata(item),
+  ].every(Boolean);
+}
+
+function shouldSkipObserved(item: MirrorQueueItemV1 | undefined, event: MirrorEventV1): boolean {
+  if (!isStaleObservation(item, event)) return false;
+  return !isReevaluableSnapshot(item, event);
+}
+
 function isDeletedReuse(
   item: MirrorQueueItemV1 | undefined,
   event: MirrorEventV1
@@ -382,7 +410,7 @@ export function enqueueMirrorEvent(
   requireEventForStateKey(state, event);
   const id = eventItemId(event);
   const prior = itemAt(state, id);
-  if (isStaleObservation(prior, event)) {
+  if (shouldSkipObserved(prior, event)) {
     return {
       state,
       disposition: hasPending(prior) ? 'coalesced-stale' : 'dropped-stale',
