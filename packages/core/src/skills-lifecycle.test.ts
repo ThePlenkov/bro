@@ -413,6 +413,18 @@ test('identical contributions prefer an available origin over a quarantined dist
   }
 });
 
+test('registration rejects an instruction path that only matches by case folding', () => {
+  const artifact = makeArtifact('case-folded-instructions', {
+    'skills.catalog.json': `${JSON.stringify({ schema: SKILL_CATALOG_SCHEMA, skills: [descriptor()] })}\n`,
+    'instructions/Review-act.md': '# wrong case\n',
+  });
+  const result = resolveBroLock(input({ plugins: [catalogPlugin('@broject/skills', artifact)] }));
+  const extracted = skillIndexProjectionFromLock(result.lock);
+  assert.equal(extracted.ok && extracted.projection.skills.length, 0);
+  assert.equal(result.diagnostics[0]?.code, 'skills.invalid_descriptor');
+  assert.equal(result.diagnostics[0]?.details?.field, 'instructions');
+});
+
 test('registration disables a descriptor whose instruction path is absent from the artifact', () => {
   const artifact = makeArtifact('missing-instructions', {
     'skills.catalog.json': `${JSON.stringify({ schema: SKILL_CATALOG_SCHEMA, skills: [descriptor()] })}\n`,

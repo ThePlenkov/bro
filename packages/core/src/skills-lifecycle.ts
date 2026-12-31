@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { parseTree } from 'jsonc-parser';
 import type { BroLock } from './bro-lock.ts';
-import { ioLstatKind, ioReadRegularFileBytes } from './io.ts';
+import { ioReadDirRaw, ioReadRegularFileBytes } from './io.ts';
 import type { SetupDiagnostic } from './setup-error.ts';
 import { isSlotId, type SlotContract } from './slot-contract.ts';
 import { comparePathBytes, isManifestRelativePath } from './tree-manifest.ts';
@@ -675,15 +675,32 @@ function missingCatalogResult(
   };
 }
 
+/** Case-exact instruction existence: artifact trees are content-hashed
+ *  byte-exactly, so a path that only resolves through filesystem case
+ *  folding (`Act.md` vs `act.md`) is not the artifact's file. Walking
+ *  directory entries keeps setup-time validation consistent with the
+ *  tree verification `bro skills show` performs before writing bytes. */
 function instructionFileExists(
   source: Omit<CatalogedSkill, 'descriptor' | 'contribution'>,
   path: string
 ): boolean {
-  try {
-    return ioLstatKind(join(source.artifactLocator, path)).regularFile;
-  } catch {
-    return false;
+  const segments = path.split('/').filter(segment => segment.length > 0);
+  let current = source.artifactLocator;
+  for (const [index, segment] of segments.entries()) {
+    const wanted = Buffer.from(segment, 'utf8');
+    let entries;
+    try {
+      entries = ioReadDirRaw(current);
+    } catch {
+      return false;
+    }
+    const hit = entries.find(entry => entry.name.equals(wanted));
+    if (hit === undefined) return false;
+    if (index === segments.length - 1) return hit.isFile();
+    if (!hit.isDirectory()) return false;
+    current = join(current, segment);
   }
+  return false;
 }
 
 /** Read only the static catalog file of one artifact implementing
