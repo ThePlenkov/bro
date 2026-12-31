@@ -72,7 +72,6 @@ export function ioWriteText(path: string, content: string): void {
  *  extraction path elements are validated by the caller before they are
  *  joined below this root. */
 export function ioEnsureDirectory(path: string): void {
-  // NOSONAR tssecurity:S8707 — operator-owned cache/staging boundary; see module header
   mkdirSync(path, { recursive: true });
 }
 
@@ -81,7 +80,6 @@ export function ioEnsureDirectory(path: string): void {
  *  manifest's 644/755 alphabet before it reaches this seam. */
 export function ioWriteArtifactBytes(path: string, content: Buffer, mode: 0o644 | 0o755): void {
   ioEnsureParent(path);
-  // NOSONAR tssecurity:S8707 — extraction paths are root-contained and validated before writing
   writeFileSync(path, content, { mode });
 }
 
@@ -90,7 +88,6 @@ export function ioWriteArtifactBytes(path: string, content: Buffer, mode: 0o644 
  *  tree is renamed into place only after this removal, so deletion is never
  *  used as an unauthenticated cache mutation path. */
 export function ioRemoveArtifactTree(path: string): void {
-  // NOSONAR tssecurity:S8707 — operator-owned artifact staging boundary; see module header
   rmSync(path, { recursive: true, force: true });
 }
 
