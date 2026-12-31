@@ -11,16 +11,51 @@ import {
   TASK_QUERY_TIMEOUT_MS,
   TASK_SLOT_CONTRACTS,
   type Task,
+  type TaskCommandImplementation,
+  type TaskCommandImplResult,
   type TaskCommandInput,
+  type TaskCommandOp,
   type TaskDependencyNeighborhood,
   type TaskPatch,
+  type TaskQueryImplementation,
+  type TaskQueryImplResult,
   type TaskQueryInput,
 } from './task-facade.ts';
 
 const actor = { kind: 'agent' as const, id: 'devin' };
+const taskFixture: Task = {
+  id: 'bro-camm9',
+  revision: 'r1',
+  title: 'common envelope + task facade',
+  type: 'task',
+  priority: 2,
+  labels: [],
+  status: 'open',
+  createdAt: '2026-12-31T00:00:00Z',
+  updatedAt: '2026-12-31T00:00:00Z',
+  links: [],
+  notes: [],
+};
+const neighborhoodFixture: TaskDependencyNeighborhood = {
+  nodes: ['bro-camm9'],
+  edges: [{ from: 'bro-camm9', to: 'bro-s3vw6', type: 'parent' }],
+};
 
 function input(overrides: Partial<SetupResolutionInput>): SetupResolutionInput {
   return { coreVersion: '0.3.4', generatedAt: '2026-01-01T00:00:00.000Z', ...overrides };
+}
+
+function unfilledTaskSlots(): NonNullable<SetupResolutionInput['slots']> {
+  return {
+    'task.command': { mode: 'single', active: [] },
+    'task.query': { mode: 'multi', active: [] },
+  };
+}
+
+function assertUnfilledTaskSlots(result: ReturnType<typeof resolveBroLock>): void {
+  assert.deepEqual(result.lock.slots['task.command'], { mode: 'single', active: [], disabled: [] });
+  assert.deepEqual(result.lock.slots['task.query'], { mode: 'multi', active: [], disabled: [] });
+  assert.equal(result.summary.slotsUnfilled, 2);
 }
 
 test('task.command is exactly the specced single command slot', () => {
@@ -59,15 +94,15 @@ test('task slots are registered resolution contracts; exact declarations dedupe 
   const result = resolveBroLock(
     input({
       contracts: [...TASK_SLOT_CONTRACTS],
-      slots: {
-        'task.command': { mode: 'single', active: [] },
-        'task.query': { mode: 'multi', active: [] },
-      },
+      slots: unfilledTaskSlots(),
     })
   );
-  assert.deepEqual(result.lock.slots['task.command'], { mode: 'single', active: [], disabled: [] });
-  assert.deepEqual(result.lock.slots['task.query'], { mode: 'multi', active: [], disabled: [] });
-  assert.equal(result.summary.slotsUnfilled, 2);
+  assertUnfilledTaskSlots(result);
+});
+
+test('task slots resolve from the core catalog without host redeclaration', () => {
+  const result = resolveBroLock(input({ contracts: [], slots: unfilledTaskSlots() }));
+  assertUnfilledTaskSlots(result);
 });
 
 test('redeclaring a registered task slot with different facts fails as duplicate slot law', () => {
@@ -126,27 +161,81 @@ test('task payload types express the specced query union and result items', () =
     { op: 'dependencies', id: 'bro-camm9', direction: 'both', depth: 2 },
   ];
   assert.equal(queries.length, 5);
-  const task: Task = {
-    id: 'bro-camm9',
-    revision: 'r1',
-    title: 'common envelope + task facade',
-    type: 'task',
-    priority: 2,
-    labels: [],
-    status: 'open',
-    createdAt: '2026-12-31T00:00:00Z',
-    updatedAt: '2026-12-31T00:00:00Z',
-    links: [],
-    notes: [],
+  assert.equal(taskFixture.status, TASK_CREATE_DEFAULTS.status);
+  assert.equal(taskFixture.priority, TASK_CREATE_DEFAULTS.priority);
+  assert.equal(taskFixture.type, TASK_CREATE_DEFAULTS.type);
+  assert.deepEqual(neighborhoodFixture.edges[0], {
+    from: 'bro-camm9',
+    to: 'bro-s3vw6',
+    type: 'parent',
+  });
+});
+
+type Assignable<Value, Target> = Value extends Target ? true : false;
+
+test('command implementation signatures tie successful payloads to requested operations', () => {
+  type BadCommand = () => { status: 'ok'; value: { id: string } };
+  const badCommandRejected: Assignable<BadCommand, TaskCommandImplementation> = false;
+
+  type DeleteInput = Extract<TaskCommandInput, { op: 'delete' }>;
+  type NonDeleteInput = Exclude<TaskCommandInput, { op: 'delete' }>;
+  type DeleteCommand = { op: 'delete'; id: string; actor: typeof actor };
+  const deleteInputPresent: Assignable<DeleteCommand, DeleteInput> = true;
+  const deleteExcludedFromNonDelete: Assignable<DeleteCommand, NonDeleteInput> = false;
+  type NonDeleteOp = Exclude<TaskCommandOp, 'delete'>;
+  function commandImpl(input: DeleteInput): TaskCommandImplResult<'delete'>;
+  function commandImpl(input: NonDeleteInput): TaskCommandImplResult<NonDeleteOp>;
+  function commandImpl(input: TaskCommandInput): TaskCommandImplResult {
+    if (input.op === 'delete') return { status: 'ok', value: { id: input.id } };
+    return { status: 'ok', value: taskFixture };
+  }
+  const typedCommand: TaskCommandImplementation = commandImpl;
+  const goodCommandAccepted: Assignable<typeof commandImpl, TaskCommandImplementation> = true;
+
+  assert.equal(badCommandRejected, false);
+  assert.equal(deleteInputPresent, true);
+  assert.equal(deleteExcludedFromNonDelete, false);
+  assert.equal(goodCommandAccepted, true);
+  assert.equal(typeof typedCommand, 'function');
+});
+
+test('query implementation signatures tie successful items to requested operations', () => {
+  type BadQuery = () => {
+    status: 'ok';
+    value: { items: TaskDependencyNeighborhood[] };
   };
-  const neighborhood: TaskDependencyNeighborhood = {
-    nodes: ['bro-camm9'],
-    edges: [{ from: 'bro-camm9', to: 'bro-s3vw6', type: 'parent' }],
+  const badQueryRejected: Assignable<BadQuery, TaskQueryImplementation> = false;
+  type EmptyDependenciesResult = { status: 'ok'; value: { items: [] } };
+  type OneDependenciesResult = {
+    status: 'ok';
+    value: { items: [TaskDependencyNeighborhood] };
   };
-  assert.equal(task.status, TASK_CREATE_DEFAULTS.status);
-  assert.equal(task.priority, TASK_CREATE_DEFAULTS.priority);
-  assert.equal(task.type, TASK_CREATE_DEFAULTS.type);
-  assert.deepEqual(neighborhood.edges[0], { from: 'bro-camm9', to: 'bro-s3vw6', type: 'parent' });
+  const emptyDependenciesRejected: Assignable<
+    EmptyDependenciesResult,
+    TaskQueryImplResult<'dependencies'>
+  > = false;
+  const oneDependenciesAccepted: Assignable<
+    OneDependenciesResult,
+    TaskQueryImplResult<'dependencies'>
+  > = true;
+
+  type DependenciesInput = Extract<TaskQueryInput, { op: 'dependencies' }>;
+  type TaskReadInput = Exclude<TaskQueryInput, { op: 'dependencies' }>;
+  function queryImpl(input: DependenciesInput): TaskQueryImplResult<'dependencies'>;
+  function queryImpl(input: TaskReadInput): TaskQueryImplResult<'get' | 'ready' | 'list'>;
+  function queryImpl(input: TaskQueryInput): TaskQueryImplResult {
+    if (input.op === 'dependencies')
+      return { status: 'ok', value: { items: [neighborhoodFixture] } };
+    return { status: 'ok', value: { items: [taskFixture] } };
+  }
+  const typedQuery: TaskQueryImplementation = queryImpl;
+  const goodQueryAccepted: Assignable<typeof queryImpl, TaskQueryImplementation> = true;
+
+  assert.equal(badQueryRejected, false);
+  assert.equal(emptyDependenciesRejected, false);
+  assert.equal(oneDependenciesAccepted, true);
+  assert.equal(goodQueryAccepted, true);
+  assert.equal(typeof typedQuery, 'function');
 });
 
 test('create defaults are exactly type task, priority 2, status open, and no labels', () => {

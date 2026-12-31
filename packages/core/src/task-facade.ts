@@ -81,11 +81,14 @@ export interface TaskPatch {
   deferUntil?: string | null;
 }
 
-export type TaskLifecycleCommand = {
-  op: 'claim' | 'release' | 'reopen' | 'delete';
-  id: ID;
-  actor: Actor;
-};
+/** Lifecycle commands are separate union members even though the spec writes
+ *  them with a compact op union; the split preserves the same value space while
+ *  letting TypeScript correlate delete with its distinct result type. */
+export type TaskLifecycleCommand =
+  | { op: 'claim'; id: ID; actor: Actor }
+  | { op: 'release'; id: ID; actor: Actor }
+  | { op: 'reopen'; id: ID; actor: Actor }
+  | { op: 'delete'; id: ID; actor: Actor };
 
 export type TaskCommandInput =
   | { op: 'create'; task: NewTask; actor: Actor; idempotencyKey: string }
@@ -108,22 +111,64 @@ export interface TaskDependencyNeighborhood {
   edges: TaskLink[];
 }
 
-export type TaskQueryItem = Task | TaskDependencyNeighborhood;
+export type TaskCommandOp = TaskCommandInput['op'];
+export type TaskQueryOp = TaskQueryInput['op'];
+
 export type TaskDeleteResult = { id: ID };
-export type TaskCommandOutput = Task | TaskDeleteResult;
+
+/** Operation-to-payload contract for successful task commands. */
+export interface TaskCommandOutputMap {
+  create: Task;
+  update: Task;
+  claim: Task;
+  release: Task;
+  reopen: Task;
+  delete: TaskDeleteResult;
+  close: Task;
+  comment: Task;
+  link: Task;
+  unlink: Task;
+}
+
+/** Operation-to-item contract for successful task queries. */
+export interface TaskQueryItemMap {
+  get: Task;
+  ready: Task;
+  list: Task;
+  dependencies: TaskDependencyNeighborhood;
+}
+
+/** Successful task command payload for one operation. The default is the full union. */
+export type TaskCommandOutput<Op extends TaskCommandOp = TaskCommandOp> = TaskCommandOutputMap[Op];
+
+/** Successful task query item for one operation. The default is the full union. */
+export type TaskQueryItem<Op extends TaskQueryOp = TaskQueryOp> = TaskQueryItemMap[Op];
 
 /** Implementation-boundary results, before the facade attaches identity,
  *  backend, latency, timeout conversion, or fan-out provenance. */
-export type TaskCommandImplResult = ImplResult<TaskCommandOutput>;
-export type TaskQueryImplResult = ImplResult<{ items: TaskQueryItem[]; nextCursor?: string }>;
+export type TaskCommandImplResult<Op extends TaskCommandOp = TaskCommandOp> = ImplResult<
+  TaskCommandOutput<Op>
+>;
+/** Successful query item list for one operation. `dependencies` is exactly one
+ *  neighborhood item; task-read operations yield zero or more task rows. */
+export type TaskQueryItems<Op extends TaskQueryOp = TaskQueryOp> = Op extends 'dependencies'
+  ? [TaskDependencyNeighborhood]
+  : Array<TaskQueryItem<Op>>;
 
-export type TaskCommandImplementation = (
-  input: TaskCommandInput
-) => TaskCommandImplResult | Promise<TaskCommandImplResult>;
+export type TaskQueryImplResult<Op extends TaskQueryOp = TaskQueryOp> = ImplResult<{
+  items: TaskQueryItems<Op>;
+  nextCursor?: string;
+}>;
 
-export type TaskQueryImplementation = (
-  input: TaskQueryInput
-) => TaskQueryImplResult | Promise<TaskQueryImplResult>;
+/** Generic input keeps the operation-specific output tied to the requested operation. */
+export type TaskCommandImplementation = <Input extends TaskCommandInput>(
+  input: Input
+) => TaskCommandImplResult<Input['op']> | Promise<TaskCommandImplResult<Input['op']>>;
+
+/** `dependencies` returns neighborhoods; task-read operations return task rows. */
+export type TaskQueryImplementation = <Input extends TaskQueryInput>(
+  input: Input
+) => TaskQueryImplResult<Input['op']> | Promise<TaskQueryImplResult<Input['op']>>;
 
 /** Create defaults mandated by BRO-71: type task, priority 2, status open,
  *  and no labels. This is contract data backends must honor, not a bd fact. */

@@ -175,7 +175,7 @@ test('validateQueryResult validates tagged sources without merging or ranking th
   );
 });
 
-test('validateQueryResult requires incomplete when any source is error or timeout', () => {
+test('validateQueryResult requires incomplete when any source is error, timeout, or partial', () => {
   for (const status of ['error', 'timeout'] as const) {
     const issues = validateQueryResult({
       incomplete: false,
@@ -184,7 +184,7 @@ test('validateQueryResult requires incomplete when any source is error or timeou
     assert.deepEqual(issues, [
       {
         path: 'result.incomplete',
-        message: 'must be true when any source is error or timeout',
+        message: 'must be true when any source is error, timeout, or partial',
       },
     ]);
     assert.deepEqual(
@@ -199,6 +199,32 @@ test('validateQueryResult requires incomplete when any source is error or timeou
     }),
     []
   );
+});
+
+test('validateQueryResult treats a follow-up cursor as a known partial page', () => {
+  const partial = { provenance, status: 'ok', items: ['a'], nextCursor: 'cursor-1' };
+  assert.deepEqual(validateQueryResult({ incomplete: false, sources: [partial] }), [
+    {
+      path: 'result.incomplete',
+      message: 'must be true when any source is error, timeout, or partial',
+    },
+  ]);
+  assert.deepEqual(validateQueryResult({ incomplete: true, sources: [partial] }), []);
+});
+
+test('validators reject sparse arrays instead of skipping holes', () => {
+  const sparseItems: unknown[] = [];
+  sparseItems.length = 1;
+  assert.deepEqual(validateQuerySource({ provenance, status: 'ok', items: sparseItems }), [
+    { path: 'source.items[0]', message: 'must not be a sparse array hole' },
+  ]);
+
+  const sparseSources: unknown[] = [];
+  sparseSources.length = 1;
+  assert.deepEqual(validateQueryResult({ incomplete: false, sources: sparseSources }), [
+    { path: 'result.sources[0]', message: 'must not be a sparse array hole' },
+  ]);
+  assert.deepEqual(validateQueryResult({ incomplete: false, sources: [] }), []);
 });
 
 test('item validation is reported per tagged source item', () => {

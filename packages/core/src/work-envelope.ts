@@ -63,17 +63,22 @@ export interface WorkEnvelopeIssue {
 
 export type WorkEnvelopeItemValidator = (value: unknown, path: string) => WorkEnvelopeIssue[];
 
-const ACTOR_KINDS: readonly string[] = ['agent', 'human', 'system'];
-const QUERY_STATUSES: readonly string[] = ['ok', 'empty', 'error', 'timeout'];
-const INCOMPLETE_SOURCE_STATUSES: readonly string[] = ['error', 'timeout'];
-const BASE_FAILURE_CODES: readonly string[] = [
+const ACTOR_KINDS: ReadonlySet<string> = new Set(['agent', 'human', 'system']);
+const QUERY_STATUSES: ReadonlySet<string> = new Set(['ok', 'empty', 'error', 'timeout']);
+const INCOMPLETE_SOURCE_STATUSES: ReadonlySet<string> = new Set(['error', 'timeout']);
+const BASE_FAILURE_CODES: ReadonlySet<string> = new Set([
   'not_found',
   'invalid',
   'conflict',
   'unsupported',
   'unavailable',
   'timeout',
-];
+]);
+
+const RESULT_PAYLOAD_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['ok', ['value']],
+  ['error', ['error']],
+]);
 
 const OBJECT_PROTOTYPES = new Set<object | null>([Object.prototype, null]);
 
@@ -112,7 +117,7 @@ export function isWorkId(value: unknown): value is ID {
  *  facade or backend namespaces, so ownership semantics stop at that shape. */
 export function isFailureCode(value: unknown): value is string {
   if (!isNonEmptyString(value)) return false;
-  if (BASE_FAILURE_CODES.includes(value)) return true;
+  if (BASE_FAILURE_CODES.has(value)) return true;
   const segments = value.split('.');
   return segments.length > 1 && segments.every(segment => segment.length > 0);
 }
@@ -142,7 +147,7 @@ function optionalStringIssues(value: unknown, path: string): WorkEnvelopeIssue[]
 /** Validate the actor identity every mutating operation carries. */
 export function validateActor(value: unknown, path = 'actor'): WorkEnvelopeIssue[] {
   if (!isObject(value)) return [issue(path, 'must be an object')];
-  const kindIssue = ACTOR_KINDS.includes(value.kind as string)
+  const kindIssue = ACTOR_KINDS.has(value.kind as string)
     ? []
     : [issue(childPath(path, 'kind'), 'must be exactly "agent" | "human" | "system"')];
   return [
@@ -208,6 +213,11 @@ function resultBranchIssues(
   return validateValue === undefined ? [] : validateValue(value.value, payloadPath);
 }
 
+function resultPayloadKeys(status: unknown): readonly string[] {
+  if (typeof status !== 'string') return ['value', 'error'];
+  return RESULT_PAYLOAD_KEYS.get(status) ?? ['value', 'error'];
+}
+
 function validateResultShape(
   value: unknown,
   path: string,
@@ -215,8 +225,7 @@ function validateResultShape(
   provenanceRequired: boolean
 ): WorkEnvelopeIssue[] {
   if (!isObject(value)) return [issue(path, 'must be an object')];
-  const payloadKeys =
-    value.status === 'ok' ? ['value'] : value.status === 'error' ? ['error'] : ['value', 'error'];
+  const payloadKeys = resultPayloadKeys(value.status);
   const keys = provenanceRequired
     ? ['status', ...payloadKeys, 'provenance']
     : ['status', ...payloadKeys];
@@ -251,9 +260,20 @@ export function validateImplResult(
   return validateResultShape(value, path, validateValue, false);
 }
 
+function sparseArrayIssues(value: readonly unknown[], path: string): WorkEnvelopeIssue[] {
+  const issues: WorkEnvelopeIssue[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.hasOwn(value, index)) {
+      issues.push(issue(`${path}[${index}]`, 'must not be a sparse array hole'));
+    }
+  }
+  return issues;
+}
+
 /** Validate one tagged query source. Empty, error, and timeout are distinct
  *  statuses; validation intentionally does not collapse them into presence
- *  or absence of items. */
+ *  or absence of items. Sparse arrays are malformed input rather than valid
+ *  arrays whose holes can bypass item validation. */
 export function validateQuerySource(
   value: unknown,
   validateItem?: WorkEnvelopeItemValidator,
@@ -261,16 +281,19 @@ export function validateQuerySource(
 ): WorkEnvelopeIssue[] {
   if (!isObject(value)) return [issue(path, 'must be an object')];
   const itemIssues = Array.isArray(value.items)
-    ? value.items.flatMap((item, index) =>
-        validateItem === undefined
-          ? []
-          : validateItem(item, `${childPath(path, 'items')}[${index}]`)
-      )
+    ? [
+        ...sparseArrayIssues(value.items, childPath(path, 'items')),
+        ...value.items.flatMap((item, index) =>
+          validateItem === undefined
+            ? []
+            : validateItem(item, `${childPath(path, 'items')}[${index}]`)
+        ),
+      ]
     : [issue(childPath(path, 'items'), 'must be an array')];
   return [
     ...unknownKeyIssues(value, ['provenance', 'status', 'items', 'error', 'nextCursor'], path),
     ...validateProvenance(value.provenance, childPath(path, 'provenance')),
-    ...(QUERY_STATUSES.includes(value.status as string)
+    ...(QUERY_STATUSES.has(value.status as string)
       ? []
       : [issue(childPath(path, 'status'), 'must be exactly "ok" | "empty" | "error" | "timeout"')]),
     ...itemIssues,
@@ -279,19 +302,24 @@ export function validateQuerySource(
   ];
 }
 
+function isIncompleteSource(source: unknown): boolean {
+  if (!isObject(source)) return false;
+  if (source.nextCursor !== undefined) return true;
+  return typeof source.status === 'string' && INCOMPLETE_SOURCE_STATUSES.has(source.status);
+}
+
 function incompleteConsistencyIssues(
   value: Record<string, unknown>,
   path: string
 ): WorkEnvelopeIssue[] {
   if (value.incomplete !== false || !Array.isArray(value.sources)) return [];
-  const hasFailedSource = value.sources.some(
-    source =>
-      isObject(source) &&
-      typeof source.status === 'string' &&
-      INCOMPLETE_SOURCE_STATUSES.includes(source.status)
-  );
-  return hasFailedSource
-    ? [issue(childPath(path, 'incomplete'), 'must be true when any source is error or timeout')]
+  return value.sources.some(isIncompleteSource)
+    ? [
+        issue(
+          childPath(path, 'incomplete'),
+          'must be true when any source is error, timeout, or partial'
+        ),
+      ]
     : [];
 }
 
@@ -299,8 +327,8 @@ function incompleteConsistencyIssues(
  *  fan-out order; this function never reorders, merges, deduplicates, or
  *  ranks records across sources. It also enforces the envelope-level
  *  completeness invariant BRO-71 can decide locally: error/timeout sources
- *  always make the result incomplete. Known partial paging is contextual
- *  metadata only the facade can supply, so it is not re-invented here. */
+ *  always make the result incomplete, and a follow-up cursor is the machine
+ *  visible proof of a partial page. */
 export function validateQueryResult(
   value: unknown,
   validateItem?: WorkEnvelopeItemValidator,
@@ -308,9 +336,12 @@ export function validateQueryResult(
 ): WorkEnvelopeIssue[] {
   if (!isObject(value)) return [issue(path, 'must be an object')];
   const sourceIssues = Array.isArray(value.sources)
-    ? value.sources.flatMap((source, index) =>
-        validateQuerySource(source, validateItem, `${childPath(path, 'sources')}[${index}]`)
-      )
+    ? [
+        ...sparseArrayIssues(value.sources, childPath(path, 'sources')),
+        ...value.sources.flatMap((source, index) =>
+          validateQuerySource(source, validateItem, `${childPath(path, 'sources')}[${index}]`)
+        ),
+      ]
     : [issue(childPath(path, 'sources'), 'must be an array')];
   return [
     ...unknownKeyIssues(value, ['sources', 'incomplete'], path),
