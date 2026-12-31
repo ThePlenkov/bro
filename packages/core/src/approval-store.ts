@@ -19,6 +19,7 @@
  * present, and re-serializes deterministically with byte-ordered keys.
  */
 import { join } from 'node:path';
+import { z } from 'zod';
 import { ioReadText, ioWritePrivateTextAtomic } from './io.ts';
 import { broStateDir } from './modes.ts';
 import { SetupResolutionError } from './setup-error.ts';
@@ -43,10 +44,15 @@ export interface ApprovedDistilledStore {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const DIGITS = new Set('0123456789');
+/** RFC 3339 itself permits lowercase `t`/`z`; the ISO validator is strict
+ *  about case, so normalization happens before the calendar-aware parse.
+ *  zod's datetime is exact about impossible dates (Feb 30, hour 25) —
+ *  the approval timestamp is provenance evidence, so a date that cannot
+ *  exist is malformation, not formatting noise. */
+const isoDateTime = z.iso.datetime({ offset: true });
 
-function isDigits(value: string): boolean {
-  return value.length > 0 && [...value].every(ch => DIGITS.has(ch));
+export function validRfc3339(value: string): boolean {
+  return isoDateTime.safeParse(value.toUpperCase()).success;
 }
 
 export function isSha256Hex(value: unknown): value is string {
@@ -57,120 +63,23 @@ export function isSha256Hex(value: unknown): value is string {
   );
 }
 
-type TimestampLayoutPart = { at: number; digits: number } | { at: number; char: string };
+const nonEmptyString = z.string().min(1);
 
-function fixedDigits(value: string, start: number, count: number): boolean {
-  const part = value.slice(start, start + count);
-  return part.length === count && isDigits(part);
-}
+/** Loose objects are the forward-compatibility contract: readers tolerate
+ *  unknown keys at every level, and only the owned fields are validated. */
+const approvalRecordSchema = z.looseObject({
+  approvedAt: z.string().refine(validRfc3339, 'must be a valid RFC 3339 timestamp'),
+  approvedBy: nonEmptyString,
+  source: nonEmptyString,
+});
 
-function matchesLayout(value: string, layout: readonly TimestampLayoutPart[]): boolean {
-  return layout.every(part =>
-    'digits' in part ? fixedDigits(value, part.at, part.digits) : value[part.at] === part.char
-  );
-}
+const approvalStoreSchema = z.looseObject({
+  schema: z.literal(APPROVAL_STORE_SCHEMA),
+  approvals: z.record(z.string(), approvalRecordSchema),
+});
 
-function numericInRange(value: string, min: number, max: number): boolean {
-  const parsed = Number.parseInt(value, 10);
-  return parsed >= min && parsed <= max;
-}
-
-const RFC3339_LOCAL_LAYOUT: readonly TimestampLayoutPart[] = [
-  { at: 0, digits: 4 },
-  { at: 4, char: '-' },
-  { at: 5, digits: 2 },
-  { at: 7, char: '-' },
-  { at: 8, digits: 2 },
-  { at: 10, char: 'T' },
-  { at: 11, digits: 2 },
-  { at: 13, char: ':' },
-  { at: 14, digits: 2 },
-  { at: 16, char: ':' },
-  { at: 17, digits: 2 },
-];
-
-const RFC3339_OFFSET_LAYOUT: readonly TimestampLayoutPart[] = [
-  { at: 1, digits: 2 },
-  { at: 3, char: ':' },
-  { at: 4, digits: 2 },
-];
-
-function validRfc3339Offset(offset: string): boolean {
-  if (offset === 'Z') return true;
-  if (offset.length !== 6 || !['+', '-'].includes(offset[0])) return false;
-  return (
-    matchesLayout(offset, RFC3339_OFFSET_LAYOUT) &&
-    numericInRange(offset.slice(1, 3), 0, 23) &&
-    numericInRange(offset.slice(4, 6), 0, 59)
-  );
-}
-
-function validFraction(fraction: string): boolean {
-  if (fraction === '') return true;
-  const digits = fraction.slice(1);
-  return fraction[0] === '.' && digits.length >= 1 && isDigits(digits);
-}
-
-function rfc3339Parts(value: string): { local: string; offset: string } | null {
-  if (value.length < 20) return null;
-  const offsetStart = value.endsWith('Z') ? value.length - 1 : value.length - 6;
-  if (offsetStart < 19) return null;
-  return { local: value.slice(0, offsetStart), offset: value.slice(offsetStart) };
-}
-
-function validRfc3339Local(local: string): boolean {
-  return matchesLayout(local, RFC3339_LOCAL_LAYOUT) && validFraction(local.slice(19));
-}
-
-function validRfc3339Ranges(value: string): boolean {
-  const ranges: [string, number, number][] = [
-    [value.slice(5, 7), 1, 12],
-    [value.slice(8, 10), 1, 31],
-    [value.slice(11, 13), 0, 23],
-    [value.slice(14, 16), 0, 59],
-    [value.slice(17, 19), 0, 59],
-  ];
-  return ranges.every(row => numericInRange(...row));
-}
-
-function validRfc3339Day(value: string): boolean {
-  const year = Number(value.slice(0, 4));
-  const month = Number(value.slice(5, 7));
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return Number(value.slice(8, 10)) <= (monthDays[month - 1] ?? 0);
-}
-
-/** Strict calendar-aware RFC 3339 validation — the approval timestamp is
- *  provenance evidence, so a date that cannot exist (Feb 30, hour 25) is
- *  malformation, not formatting noise. */
-export function validRfc3339(value: string): boolean {
-  const normalized = value.toUpperCase();
-  const parts = rfc3339Parts(normalized);
-  return (
-    parts !== null &&
-    validRfc3339Offset(parts.offset) &&
-    validRfc3339Local(parts.local) &&
-    validRfc3339Ranges(normalized) &&
-    validRfc3339Day(normalized)
-  );
-}
-
-function validApprovalRecord(value: unknown): boolean {
-  if (!isObject(value)) return false;
-  const approvedAt = Object.getOwnPropertyDescriptor(value, 'approvedAt')?.value;
-  if (typeof approvedAt !== 'string' || !validRfc3339(approvedAt)) return false;
-  return ['approvedBy', 'source'].every(key => {
-    const field = Object.getOwnPropertyDescriptor(value, key)?.value;
-    return typeof field === 'string' && field !== '';
-  });
-}
-
-function validApprovalStore(value: unknown): value is { approvals: Record<string, unknown> } {
-  if (!isObject(value)) return false;
-  if (value.schema !== APPROVAL_STORE_SCHEMA) return false;
-  if (!isObject(value.approvals)) return false;
-  return Object.values(value.approvals).every(validApprovalRecord);
+function validApprovalStore(value: unknown): boolean {
+  return approvalStoreSchema.safeParse(value).success;
 }
 
 /** Consume half of the lifecycle. A missing store is an empty store — the
@@ -178,19 +87,13 @@ function validApprovalStore(value: unknown): value is { approvals: Record<string
  *  An unreadable or malformed store approves nothing and reports the
  *  malformation so the tier gate can emit its loud warning. */
 export function readApprovalStore(path: string): ApprovedDistilledStore {
-  let text: string;
-  try {
-    text = ioReadText(path);
-  } catch {
-    return { approved: new Map(), malformed: false };
-  }
+  const text = readApprovalStoreText(path);
+  if (text === null) return { approved: new Map(), malformed: false };
   try {
     const parsed: unknown = JSON.parse(text);
     if (!validApprovalStore(parsed)) return { approved: new Map(), malformed: true };
-    const approved = new Map(
-      Object.entries(parsed.approvals).map(([sha256, record]) => [sha256, record as ApprovalRecord])
-    );
-    return { approved, malformed: false };
+    const approvals = (parsed as { approvals: Record<string, ApprovalRecord> }).approvals;
+    return { approved: new Map(Object.entries(approvals)), malformed: false };
   } catch {
     return { approved: new Map(), malformed: true };
   }
@@ -206,56 +109,40 @@ export function defaultApprovalStorePath(): string {
   );
 }
 
-const jsonIndent = (depth: number): string => '  '.repeat(depth);
-
-function emitJsonArray(values: unknown[], depth: number): string {
-  if (values.length === 0) return '[]';
-  const rows = values.map(value => `${jsonIndent(depth + 1)}${emitJsonValue(value, depth + 1)}`);
-  return `[\n${rows.join(',\n')}\n${jsonIndent(depth)}]`;
-}
-
-function emitJsonObject(value: Record<string, unknown>, depth: number): string {
-  const rows = Object.entries(value)
-    .sort(([a], [b]) => comparePathBytes(a, b))
-    .map(
-      ([key, field]) =>
-        `${jsonIndent(depth + 1)}${JSON.stringify(key)}: ${emitJsonValue(field, depth + 1)}`
-    );
-  if (rows.length === 0) return '{}';
-  return `{\n${rows.join(',\n')}\n${jsonIndent(depth)}}`;
+/** Recursively re-key plain objects into UTF-8 byte order so emission is
+ *  deterministic. Array order is semantics and is never touched. Sha256
+ *  keys are 64 characters — far outside the integer-like range JavaScript
+ *  reorders — so insertion order survives `JSON.stringify` for every key
+ *  this store can legitimately carry. */
+function sortedForCanon(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedForCanon);
+  if (!isObject(value)) return value;
+  const entries = Object.entries(value).sort(([a], [b]) => comparePathBytes(a, b));
+  return Object.fromEntries(entries.map(([key, field]) => [key, sortedForCanon(field)]));
 }
 
 /** Canonical serialization — byte-sorted keys at every depth, two-space
  *  indent, trailing newline. Deterministic output keeps the store diff-able
- *  in tamper forensics: any byte noise outside the owned ordering is itself
- *  evidence. JavaScript object order is not insertion order for
- *  integer-like keys, so sorting happens at emission, never at construction. */
-function emitJsonValue(value: unknown, depth: number): string {
-  if (Array.isArray(value)) return emitJsonArray(value, depth);
-  if (isObject(value)) return emitJsonObject(value, depth);
-  return JSON.stringify(value);
-}
-
+ *  in tamper forensics: byte noise outside the owned ordering is itself
+ *  evidence. */
 export function serializeApprovalStore(store: Record<string, unknown>): string {
-  return `${emitJsonValue(store, 0)}\n`;
+  return `${JSON.stringify(sortedForCanon(store), null, 2)}\n`;
 }
 
-function grantError(code: string, message: string, details: Record<string, unknown>): never {
+function refuse(code: string, message: string, details: Record<string, unknown>): never {
   throw new SetupResolutionError({ code, severity: 'error', message, details });
 }
 
 function validateGrantInput(input: GrantApprovalInput): void {
-  const invalid: string[] = [];
-  if (!isSha256Hex(input.sha256)) invalid.push('sha256');
-  if (typeof input.approvedBy !== 'string' || input.approvedBy === '') invalid.push('approvedBy');
-  if (typeof input.source !== 'string' || input.source === '') invalid.push('source');
-  if (input.approvedAt !== undefined && !validRfc3339(input.approvedAt)) {
-    invalid.push('approvedAt');
-  }
+  const checks: [field: string, ok: boolean][] = [
+    ['sha256', isSha256Hex(input.sha256)],
+    ['approvedBy', nonEmptyString.safeParse(input.approvedBy).success],
+    ['source', nonEmptyString.safeParse(input.source).success],
+    ['approvedAt', input.approvedAt === undefined || validRfc3339(input.approvedAt)],
+  ];
+  const invalid = checks.flatMap(([field, ok]) => (ok ? [] : [field]));
   if (invalid.length > 0) {
-    grantError('trust.approval_invalid', 'approval grant input is malformed', {
-      fields: invalid,
-    });
+    refuse('trust.approval_invalid', 'approval grant input is malformed', { fields: invalid });
   }
 }
 
@@ -277,6 +164,23 @@ export interface GrantApprovalResult {
   record: ApprovalRecord;
 }
 
+function mergeIntoStore(existing: string, path: string): Record<string, unknown> {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(existing);
+  } catch {
+    // unparsable content falls through to the same malformed refusal.
+  }
+  if (!validApprovalStore(parsed)) {
+    refuse(
+      'trust.approval_store_invalid',
+      `${path} is malformed; refusing to overwrite tamper evidence — inspect and remove it manually`,
+      { path }
+    );
+  }
+  return parsed as Record<string, unknown>;
+}
+
 /** Grant half of the lifecycle: record an exact-hash approval after human
  *  review. Re-approval of the same hash upserts the record. Unknown keys
  *  already present in the store survive the rewrite (forward compatibility
@@ -292,25 +196,11 @@ export function grantApproval(input: GrantApprovalInput): GrantApprovalResult {
     source: input.source,
   };
   const existing = readApprovalStoreText(path);
-  let store: Record<string, unknown> = { schema: APPROVAL_STORE_SCHEMA, approvals: {} };
-  if (existing !== null) {
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse(existing);
-    } catch {
-      // unparsable content falls through to the same malformed refusal.
-    }
-    if (!validApprovalStore(parsed)) {
-      grantError(
-        'trust.approval_store_invalid',
-        `${path} is malformed; refusing to overwrite tamper evidence — inspect and remove it manually`,
-        { path }
-      );
-    }
-    store = parsed;
-  }
-  const approvals = store.approvals as Record<string, unknown>;
-  approvals[input.sha256] = record;
+  const store =
+    existing === null
+      ? { schema: APPROVAL_STORE_SCHEMA, approvals: {} }
+      : mergeIntoStore(existing, path);
+  (store.approvals as Record<string, unknown>)[input.sha256] = record;
   ioWritePrivateTextAtomic({ path, content: serializeApprovalStore(store) });
   return { path, record };
 }
