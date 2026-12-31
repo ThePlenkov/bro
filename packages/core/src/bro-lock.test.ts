@@ -107,7 +107,7 @@ test('projections survive verbatim in the canonical serialization', () => {
   assert.deepEqual(roundTripped.projections, lock.projections);
 });
 
-test('sortedDeep orders non-ASCII keys by UTF-8 bytes, not UTF-16 code units', () => {
+test('the serializer orders non-ASCII keys by UTF-8 bytes, not UTF-16 code units', () => {
   // across the BMP boundary the orderings disagree: '￿' (U+FFFF,
   // UTF-8 EF BF BF) precedes astral '𐀀' (U+10000, UTF-8 F0 90 80 80) in
   // byte order, but follows it in UTF-16 code units (0xFFFF > 0xD800).
@@ -118,6 +118,15 @@ test('sortedDeep orders non-ASCII keys by UTF-8 bytes, not UTF-16 code units', (
   lock.projections['￿'] = 2;
   const text = serializeBroLock(lock);
   assert.equal(text.indexOf('￿') < text.indexOf('𐀀'), true);
+});
+
+test('the serializer keeps integer-like keys in UTF-8 byte order', () => {
+  const lock = createEmptyLock('0.3.4', '2026-01-01T00:00:00.000Z');
+  lock.aliases['2'] = '@broject/two';
+  lock.aliases['10'] = '@broject/ten';
+  const text = serializeBroLock(lock);
+  const aliases = text.slice(text.indexOf('"aliases"'));
+  assert.equal(aliases.indexOf('"10"') < aliases.indexOf('"2"'), true);
 });
 
 function readBroLockFromString(text: string): BroLock {

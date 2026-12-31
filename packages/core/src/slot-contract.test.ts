@@ -15,7 +15,7 @@ test('isSlotId accepts unqualified dotted lowercase ids', () => {
   assert.equal(isSlotId('x9.y2'), true);
 });
 
-test('isSlotId accepts qualified @ns/<id> form (BRO-65 placeholder grammar)', () => {
+test('isSlotId accepts qualified @ns/<id> form with the BRO-65 namespace grammar', () => {
   assert.equal(isSlotId('@broject/arena.agent'), true);
   assert.equal(isSlotId('@my-org2/search.provider'), true);
 });

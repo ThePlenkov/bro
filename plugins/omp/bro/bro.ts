@@ -10536,6 +10536,26 @@ function taskStoreFromPick(pick, dir) {
 	};
 }
 // packages/core/src/slot-contract.ts
+/**
+* slot-contract — the three slot contract shapes of BRO-63
+* (specs/facade-arch/BRO-63-slot-contract-resolution.spec.md).
+*
+* Every facade declares its slots as these contracts; no fourth shape may
+* be added without bumping the spec. This module owns the contract fields
+* and their validation only — resolution (setup steps 1–6) and runtime
+* verification are separate slices. Validation here is setup-time input
+* validation, never runtime resolution.
+*
+* Id grammar (spec §Slot contract shapes): the unqualified form is
+* dotted lowercase segments; the qualified form prefixes a registry
+* namespace `@<ns>/<unqualified-id>`. The namespace grammar itself is
+* owned by BRO-65 and shared through `registry-names`.
+*
+* Validation is data-driven rule tables over character-class sets, not
+* regex (the repository safe-validation rule) and not branchy if-chains:
+* each rule is one `{path, message, ok}` row, and the validator is the
+* generic runner over the rows for the contract's shape.
+*/
 const MERGE_STRATEGIES = [
 	"tagged-union",
 	"first-non-empty",

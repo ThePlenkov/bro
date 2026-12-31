@@ -74,28 +74,58 @@ export interface BroLock {
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Recursively rebuild plain objects with keys in byte order, so the
- *  serialization has no key-ordering freedom. Arrays keep their order —
- *  ordering there is semantics (dispatch order), not noise. */
-function sortedDeep(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(item => sortedDeep(item));
-  }
-  if (!isPlainObject(value)) {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([a], [b]) => comparePathBytes(a, b))
-      .map(([key, val]) => [key, sortedDeep(val)])
-  );
+const jsonIndent = (depth: number): string => '  '.repeat(depth);
+
+function isJsonOmitted(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
 }
 
-/** Canonical serialization of a lockfile: sorted keys, two-space indent,
- *  trailing newline. Deterministic by construction — the same logical
- *  lock serializes byte-identically on every write. */
+/** Emit JSON text directly instead of asking `JSON.stringify` to traverse
+ *  plain objects. JavaScript object order is not insertion order for
+ *  integer-like keys (`"2"` before `"10"`), while the lock contract is
+ *  UTF-8 byte order for every key. Arrays keep their order — ordering
+ *  there is semantics (dispatch order), not noise. */
+function emitJsonArray(values: unknown[], depth: number): string {
+  if (values.length === 0) return '[]';
+  const rows = [...values].map(
+    value => `${jsonIndent(depth + 1)}${emitJsonValue(value, depth + 1) ?? 'null'}`
+  );
+  return `[\n${rows.join(',\n')}\n${jsonIndent(depth)}]`;
+}
+
+function emitJsonObjectRows(value: Record<string, unknown>, depth: number): string[] {
+  return Object.entries(value)
+    .sort(([a], [b]) => comparePathBytes(a, b))
+    .flatMap(([key, field]) => {
+      const emitted = emitJsonValue(field, depth + 1);
+      return emitted === undefined
+        ? []
+        : [`${jsonIndent(depth + 1)}${JSON.stringify(key)}: ${emitted}`];
+    });
+}
+
+function emitJsonObject(value: Record<string, unknown>, depth: number): string {
+  const rows = emitJsonObjectRows(value, depth);
+  if (rows.length === 0) return '{}';
+  return `{\n${rows.join(',\n')}\n${jsonIndent(depth)}}`;
+}
+
+function emitJsonValue(value: unknown, depth: number): string | undefined {
+  if (isJsonOmitted(value)) return undefined;
+  if (Array.isArray(value)) return emitJsonArray(value, depth);
+  if (isPlainObject(value)) return emitJsonObject(value, depth);
+  return JSON.stringify(value);
+}
+
+function canonicalJson(value: unknown): string {
+  return emitJsonValue(value, 0) ?? 'null';
+}
+
+/** Canonical serialization of a lockfile: byte-sorted keys, two-space
+ *  indent, trailing newline. Deterministic by construction — the same
+ *  logical lock serializes byte-identically on every write. */
 export function serializeBroLock(lock: BroLock): string {
-  return `${JSON.stringify(sortedDeep(lock), null, 2)}\n`;
+  return `${canonicalJson(lock)}\n`;
 }
 
 /** The `bro setup --check` comparison surface: canonical serialization
@@ -106,7 +136,7 @@ export function canonicalLockJson(lock: BroLock): string {
   // the field is excluded, not blanked — comparison must not depend on
   // how a writer chose to represent volatility.
   delete stable.generatedAt;
-  return `${JSON.stringify(sortedDeep(stable), null, 2)}\n`;
+  return `${canonicalJson(stable)}\n`;
 }
 
 /** The empty resolution envelope: empty plugins, slots, hooks, aliases,

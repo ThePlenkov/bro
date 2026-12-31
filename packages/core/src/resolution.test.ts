@@ -131,6 +131,18 @@ test('an unqualified plugin reference fails setup instead of resolving against a
   );
 });
 
+test('plugin references use the BRO-65 namespace and name grammar', () => {
+  for (const ref of ['@Broject/search', '@broject/Search', '@broject/search/extra']) {
+    const malformed = plugin('@broject/search', QUERY.id);
+    malformed.ref = ref;
+    assert.equal(
+      errorCode(() => resolveBroLock(input({ plugins: [malformed] }))),
+      'registry.unqualified_reference',
+      ref
+    );
+  }
+});
+
 test('an unqualified active reference without an alias fails setup explicitly', () => {
   const qualified = plugin('@corp/search', QUERY.id);
   assert.equal(
@@ -741,6 +753,96 @@ test('aliases deduplicate after expansion and dangling targets fail setup', () =
     errorCode(() => resolveBroLock(input({ aliases: { missing: '@broject/absent' } }))),
     'registry.alias_dangling'
   );
+  assert.equal(
+    errorCode(() => resolveBroLock(input({ aliases: { missing: '@broject/absent.slot' } }))),
+    'registry.alias_dangling'
+  );
+});
+
+test('alias targets must be fully qualified plugin refs or slot ids', () => {
+  const p = plugin('@broject/search', QUERY.id);
+  const targets = [
+    'search',
+    '@broject',
+    '@broject/',
+    '@/search',
+    '@broject/search/extra',
+    '@Broject/search',
+    '@broject/Search',
+  ];
+  for (const target of targets) {
+    assert.equal(
+      errorCode(() =>
+        resolveBroLock(input({ contracts: [QUERY], plugins: [p], aliases: { search: target } }))
+      ),
+      'registry.alias_dangling',
+      target
+    );
+  }
+});
+
+test('alias chains are forbidden because targets must be qualified', () => {
+  const p = plugin('@broject/search', QUERY.id);
+  assert.equal(
+    errorCode(() =>
+      resolveBroLock(
+        input({
+          contracts: [QUERY],
+          plugins: [p],
+          aliases: { search: 'finder', finder: p.ref },
+        })
+      )
+    ),
+    'registry.alias_dangling'
+  );
+});
+
+test('a qualified alias key cannot silently rebind an existing reference', () => {
+  const p = plugin('@broject/search', QUERY.id);
+  const other = plugin('@broject/other-search', QUERY.id);
+  assert.equal(
+    errorCode(() =>
+      resolveBroLock(
+        input({
+          contracts: [QUERY],
+          plugins: [p, other],
+          aliases: { [p.ref]: other.ref },
+        })
+      )
+    ),
+    'registry.alias_collision'
+  );
+});
+
+test('slot aliases expand to the qualified locked slot and the alias table is byte ordered', () => {
+  const p = plugin('@broject/search', QUERY.id);
+  const result = resolveBroLock(
+    input({
+      contracts: [QUERY],
+      plugins: [p],
+      aliases: { zeta: p.ref, alpha: p.ref, 'search.provider': QUERY.id },
+      slots: { 'search.provider': { mode: 'multi', active: ['alpha'] } },
+    })
+  );
+  assert.deepEqual(Object.keys(result.lock.slots), [QUERY.id]);
+  assert.deepEqual(result.lock.slots[QUERY.id]?.active, [p.ref]);
+  assert.deepEqual(Object.keys(result.lock.aliases), ['alpha', 'search.provider', 'zeta']);
+});
+
+test('aliases do not create trust for quarantined distilled targets', () => {
+  const artifact = makeArtifact('aliased-distilled');
+  const p = distilledPlugin('@broject/distilled-search', artifact);
+  const result = resolveBroLock(
+    input({
+      contracts: [QUERY],
+      plugins: [p],
+      aliases: { distilled: p.ref },
+      slots: { [QUERY.id]: { mode: 'multi', active: ['distilled'] } },
+    }),
+    { approvalStorePath: join(tmpDir('bro-alias-no-approvals-'), 'approved-distilled.json') }
+  );
+  assert.deepEqual(result.lock.slots[QUERY.id]?.active, []);
+  assert.equal(result.lock.slots[QUERY.id]?.disabled[0]?.code, 'trust.distilled_quarantined');
 });
 
 test('slot aliases colliding with qualified keys and exclusivity key collisions fail loudly', () => {

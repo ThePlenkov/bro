@@ -3,10 +3,11 @@
  *
  * A registry is a git repository whose root contains strict JSON
  * `marketplace.json`, schema version 1. This module owns that manifest's
- * closed shape and the setup-time git cache mechanics. Namespace ownership,
- * multi-source config, aliases, and plugin artifact download are later
- * BRO-65 slices; resolution still receives already-materialized artifact
- * trees through BRO-63's input pipeline.
+ * closed shape and the setup-time git cache mechanics. Namespace ownership
+ * and multi-source config live in `registry-sources`; alias expansion lives
+ * in setup resolution. Plugin artifact download is a later BRO-65 slice;
+ * resolution still receives already-materialized artifact trees through
+ * BRO-63's input pipeline.
  */
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -19,8 +20,11 @@ import {
   gitTryBounded,
 } from './git-bounded.ts';
 import { ioPathKind } from './io.ts';
+import { isRegistryNamespace, isRegistryPluginName } from './registry-names.ts';
 import { isSlotId } from './slot-contract.ts';
 import { SetupResolutionError, type SetupDiagnostic } from './setup-error.ts';
+
+export { isRegistryNamespace, isRegistryPluginName } from './registry-names.ts';
 
 export const REGISTRY_INDEX_FILE = 'marketplace.json';
 export const REGISTRY_INDEX_MAX_BYTES = 1024 * 1024;
@@ -32,8 +36,6 @@ let registryIndexDecoder: TextDecoder | undefined;
 
 const SCHEME_FIRST_CHARS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
 const DIGITS = new Set('0123456789');
-const LOWER_ALNUM = new Set('abcdefghijklmnopqrstuvwxyz0123456789');
-const NAMESPACE_CHARS = new Set('abcdefghijklmnopqrstuvwxyz0123456789-');
 const LOWER_HEX_CHARS = new Set('0123456789abcdef');
 const SEMVER_IDENTIFIER_CHARS = new Set(
   'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-'
@@ -42,21 +44,6 @@ const SCHEME_CHARS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX
 
 function allIn(value: string, alphabet: ReadonlySet<string>): boolean {
   return [...value].every(ch => alphabet.has(ch));
-}
-
-/** BRO-65's namespace grammar, `[a-z0-9][a-z0-9-]*`, spelled without a
- *  branchy regular expression so validation stays scanner-auditable. */
-export function isRegistryNamespace(value: string): boolean {
-  if (value.length === 0) return false;
-  if (!LOWER_ALNUM.has(value.charAt(0))) return false;
-  return allIn(value, NAMESPACE_CHARS);
-}
-
-/** Plugin names use the same lowercase hyphenated token grammar as the
- *  namespace half; this keeps `@<namespace>/<name>` unambiguous in config,
- *  CLI, diagnostics, and byte-order sorting. */
-export function isRegistryPluginName(value: string): boolean {
-  return isRegistryNamespace(value);
 }
 
 function isLowerHex(value: string, lengths: readonly number[]): boolean {
@@ -127,7 +114,7 @@ export function isSemverVersion(value: string): boolean {
 
 /** Facade slot ids in registry facts are fully namespaced,
  *  `@namespace/dotted.slot`. Unqualified slot references are never
- *  registry data; aliases are a later setup-time expansion layer. */
+ *  registry data; aliases are a setup-time expansion layer. */
 export function isQualifiedRegistrySlotId(value: string): boolean {
   return value.startsWith('@') && isSlotId(value);
 }
