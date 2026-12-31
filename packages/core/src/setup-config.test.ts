@@ -100,6 +100,36 @@ describe('BRO-64 composition and layering', () => {
     );
   });
 
+  test('decide.priorityTable is replaced as one whole table across layers', () => {
+    const first: BroSetupConfig = {
+      decide: {
+        priorityTable: [{ eventType: '*', pluginId: '*', severity: '*', rank: 100 }],
+      },
+    };
+    const second: BroSetupConfig = {
+      decide: {
+        priorityTable: [
+          { eventType: '@broject/event.command.post', pluginId: '*', severity: '*', rank: 10 },
+        ],
+      },
+    };
+    assert.deepEqual(composeConfig(first, second), second);
+    assert.deepEqual(composeConfig(first, { decide: {} }), { decide: {} });
+    assert.deepEqual(composeConfig(first, { aliases: { one: '@ns/one' } }), {
+      aliases: { one: '@ns/one' },
+      decide: first.decide,
+    });
+  });
+
+  test('decide shape validation rejects unknown keys and non-array tables', () => {
+    for (const decide of [{ unexpected: true }, { priorityTable: {} }]) {
+      assert.equal(
+        errorCode(() => composeConfig({ decide } as BroSetupConfig)),
+        'config.invalid_shape'
+      );
+    }
+  });
+
   test('malformed preset data fails instead of disappearing during composition', () => {
     const malformed = [
       { slots: 42 },

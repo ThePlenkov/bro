@@ -640,6 +640,48 @@ export type {
   TrustTier,
 } from './slot-contract.ts';
 export {
+  DECISION_ROLE_BY_SLOT,
+  DECISION_ROLE_SEMVER,
+  DECISION_ROLE_SLOT_CONTRACTS,
+  DECISION_ROLE_TIMEOUT_MS,
+  DECISION_ROLES,
+  validateDecisionRoleDefinition,
+  validateDecisionRoleTaxonomy,
+} from './decision-roles.ts';
+export type {
+  DecisionContextBudget,
+  DecisionFallback,
+  DecisionInvocation,
+  DecisionRole,
+  DecisionRoleDefinition,
+  DecisionRoleIssue,
+  DecisionSlotId,
+} from './decision-roles.ts';
+export {
+  ADVISORY_SEVERITIES,
+  canonicalizeStaticPriorityRows,
+  createStaticPriorityProjection,
+  findStaticPriorityConflict,
+  parseStaticPriorityProjection,
+  resolveStaticPriority,
+  STATIC_PRIORITY_PROJECTION_KEY,
+  STATIC_PRIORITY_TABLE_SCHEMA,
+  STATIC_PRIORITY_WILDCARD,
+  StaticPriorityTableError,
+  validateStaticPriorityRows,
+  verifyStaticPriorityProjection,
+} from './priority-table.ts';
+export type {
+  AdvisorySeverity,
+  AttentionPriorityCandidate,
+  StaticPriorityConflict,
+  StaticPriorityIssue,
+  StaticPriorityResolution,
+  StaticPriorityRow,
+  StaticPrioritySeverityKey,
+  StaticPriorityTableProjection,
+} from './priority-table.ts';
+export {
   defaultBroLockPath,
   emitBroLockResolution,
   resolveBroLock,

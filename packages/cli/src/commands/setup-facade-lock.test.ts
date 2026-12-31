@@ -5,7 +5,13 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CommandError, canonicalTrustRepoRoot, hashPluginTree } from '@broject/core';
+import {
+  canonicalTrustRepoRoot,
+  CommandError,
+  hashPluginTree,
+  STATIC_PRIORITY_PROJECTION_KEY,
+  verifyStaticPriorityProjection,
+} from '@broject/core';
 import { runSetupCommand } from './setup.ts';
 import { initRepo, insideAsync, tmpDir } from './testrepo.ts';
 
@@ -21,6 +27,17 @@ async function insideFacadeRepo<T>(dir: string, root: string, fn: () => Promise<
       process.env.HOME = previousHome;
     }
   }
+}
+
+function initRepoWithIgnoredBro(prefix: string): ReturnType<typeof initRepo> {
+  return initRepo(prefix, checkout => {
+    writeFileSync(join(checkout, '.gitignore'), '.bro/\n');
+  });
+}
+
+function writeLocalFacadeConfig(main: string, content: string): void {
+  mkdirSync(join(main, '.bro'), { recursive: true });
+  writeFileSync(join(main, '.bro', 'bro.local.config.ts'), content);
 }
 
 async function quiet<T>(fn: () => Promise<T>): Promise<T> {
@@ -57,6 +74,39 @@ test('bro setup --facade-lock writes a valid zero-plugin lock without legacy gh/
     // the same invocation in check mode compares canonical content while
     // ignoring only generatedAt — and must not trip legacy skill-lock semantics
     await quiet(() => runSetupCommand(['--facade-lock', '--check']));
+  });
+});
+
+test('bare --facade-lock resolves decide.priorityTable from local setup config into the lock projection', async () => {
+  const { root, main } = initRepoWithIgnoredBro('bro-facade-lock-priority-');
+  await insideFacadeRepo(main, root, async () => {
+    writeLocalFacadeConfig(
+      main,
+      `export default ${JSON.stringify({
+        decide: {
+          priorityTable: [
+            {
+              eventType: '@broject/event.command.post',
+              pluginId: '*',
+              severity: '*',
+              rank: 10,
+              maxAdvisory: 2,
+            },
+          ],
+        },
+      })}\n`
+    );
+    await quiet(() => runSetupCommand(['--facade-lock']));
+    const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
+      projections: Record<string, unknown>;
+    };
+    const projection = lock.projections[STATIC_PRIORITY_PROJECTION_KEY];
+    assert.deepEqual(verifyStaticPriorityProjection(projection), []);
+    const rows = (projection as { rows: { eventType: string; maxAdvisory?: number }[] }).rows;
+    assert.deepEqual(
+      rows.map(row => [row.eventType, row.maxAdvisory]),
+      [['@broject/event.command.post', 2]]
+    );
   });
 });
 
@@ -212,12 +262,9 @@ async function assertLayeredConfigFailure(input: {
   config: string;
   diagnostic: RegExp;
 }): Promise<void> {
-  const { root, main } = initRepo(input.prefix, checkout => {
-    writeFileSync(join(checkout, '.gitignore'), '.bro/\n');
-  });
+  const { root, main } = initRepoWithIgnoredBro(input.prefix);
   await insideFacadeRepo(main, root, async () => {
-    mkdirSync(join(main, '.bro'), { recursive: true });
-    writeFileSync(join(main, '.bro', 'bro.local.config.ts'), input.config);
+    writeLocalFacadeConfig(main, input.config);
     const { stderr } = await captureError(async () => {
       await assert.rejects(() => runSetupCommand(['--facade-lock']), CommandError);
     });

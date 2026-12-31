@@ -15,6 +15,11 @@ import {
   SetupResolutionError,
   type SetupResolutionInput,
 } from './resolution.ts';
+import {
+  createStaticPriorityProjection,
+  STATIC_PRIORITY_PROJECTION_KEY,
+  STATIC_PRIORITY_TABLE_SCHEMA,
+} from './priority-table.ts';
 import { readResolutionInputFile } from './resolution-input.ts';
 import { tmpDir } from './testtmp.ts';
 import { hashPluginTree } from './tree-manifest.ts';
@@ -138,6 +143,49 @@ test('core catalog events are registered as empty locked hook tables in zero-plu
   for (const table of Object.values(result.lock.hooks)) {
     assert.deepEqual(table, { validate: [], transform: [], observe: [] });
   }
+});
+
+test('decision role slots are bootstrap-core contracts and may be configured unfilled', () => {
+  const result = resolveBroLock(
+    input({ slots: { 'decide.router': { mode: 'single', active: [] } } })
+  );
+  assert.deepEqual(result.lock.slots['decide.router'], {
+    mode: 'single',
+    active: [],
+    disabled: [],
+  });
+  assert.equal(result.summary.slotsUnfilled, 1);
+});
+
+test('every resolution emits the default empty static priority projection', () => {
+  const result = resolveBroLock(input({}));
+  const projection = result.lock.projections[STATIC_PRIORITY_PROJECTION_KEY] as {
+    schema: string;
+    rows: unknown[];
+    tableHash: string;
+  };
+  assert.equal(projection.schema, STATIC_PRIORITY_TABLE_SCHEMA);
+  assert.deepEqual(projection.rows, []);
+  assert.match(projection.tableHash, /^[0-9a-f]{64}$/);
+});
+
+test('an equal-specificity priority overlap fails setup as decide.priority_conflict', () => {
+  const conflictProjection = {
+    schema: STATIC_PRIORITY_TABLE_SCHEMA,
+    tableHash: '0'.repeat(64),
+    rows: [
+      { eventType: '@broject/event.command.post', pluginId: '*', severity: 'warn', rank: 1 },
+      { eventType: '*', pluginId: 'plugin.a', severity: 'warn', rank: 2 },
+    ],
+  };
+  assert.equal(
+    errorCode(() =>
+      resolveBroLock(
+        input({ projections: { [STATIC_PRIORITY_PROJECTION_KEY]: conflictProjection } })
+      )
+    ),
+    'decide.priority_conflict'
+  );
 });
 
 test('an exact core catalog contract declaration dedupes but a redefinition fails setup', () => {
@@ -704,20 +752,24 @@ test('--check fails when canonical content differs, ignoring only generatedAt', 
 test('unknown projection keys are preserved verbatim across setups while fresh outputs replace their own key', () => {
   const dir = tmpDir('bro-resolution-projections-');
   const lockPath = join(dir, 'bro.lock');
+  const firstPriority = createStaticPriorityProjection([]);
+  const secondPriority = createStaticPriorityProjection([
+    { eventType: '*', pluginId: '*', severity: '*', rank: 100 },
+  ]);
   runBroLockSetup(
     input({
-      projections: { 'bro-68.priorityTable': { rows: [1] }, 'bro-99.unknown': { keep: true } },
+      projections: { 'bro-68.priorityTable': firstPriority, 'bro-99.unknown': { keep: true } },
     }),
     { lockPath }
   );
   const second = runBroLockSetup(
-    input({ projections: { 'bro-68.priorityTable': { rows: [2] } } }),
+    input({ projections: { 'bro-68.priorityTable': secondPriority } }),
     {
       lockPath,
     }
   );
   assert.deepEqual(second.lock.projections, {
-    'bro-68.priorityTable': { rows: [2] },
+    'bro-68.priorityTable': secondPriority,
     'bro-69.skillIndex': { schema: 'bro.skill-index.v1', index: [], skills: [] },
     'bro-99.unknown': { keep: true },
   });

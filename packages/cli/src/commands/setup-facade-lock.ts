@@ -8,6 +8,7 @@
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
+  createStaticPriorityProjection,
   loadSetupConfig,
   type ProjectConfigTrustResolution,
   type ResolutionInputFile,
@@ -16,6 +17,7 @@ import {
   runBroLockSetup,
   type SetupProjectTrustProof,
   SetupResolutionError,
+  STATIC_PRIORITY_PROJECTION_KEY,
   TRUST_PROJECT_CONFIG_ENV,
 } from '@broject/core';
 import { runtimeFailure } from './command-failure.ts';
@@ -87,6 +89,21 @@ function setupResolutionSections(
   };
 }
 
+function staticPriorityProjections(rows: Parameters<typeof createStaticPriorityProjection>[0]) {
+  return { [STATIC_PRIORITY_PROJECTION_KEY]: createStaticPriorityProjection(rows) };
+}
+
+function facadeInputFromSetupConfig(
+  setupConfig: ReturnType<typeof loadSetupConfig>
+): FacadeResolutionInput['input'] {
+  return {
+    ...setupResolutionSections(setupConfig.config),
+    configHashes: setupConfig.configHashes,
+    projectConfigTrusted: setupConfig.projectConfigTrusted,
+    projections: staticPriorityProjections(setupConfig.config.decide?.priorityTable ?? []),
+  };
+}
+
 async function trustedFacadeResolutionInput(): Promise<FacadeResolutionInput> {
   const interactive = process.stdin.isTTY === true && !ciEnvironment();
   const trust = await resolveProjectConfigTrust({
@@ -102,14 +119,7 @@ async function trustedFacadeResolutionInput(): Promise<FacadeResolutionInput> {
     projectTrusted: trust.trusted,
     ...(projectTrust === undefined ? {} : { projectTrust }),
   });
-  return {
-    trust,
-    input: {
-      ...setupResolutionSections(setupConfig.config),
-      configHashes: setupConfig.configHashes,
-      projectConfigTrusted: setupConfig.projectConfigTrusted,
-    },
-  };
+  return { trust, input: facadeInputFromSetupConfig(setupConfig) };
 }
 
 async function facadeResolutionInput(inputPath: string): Promise<FacadeResolutionInput> {
