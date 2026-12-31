@@ -10,10 +10,10 @@ import {
   emitBroLockResolution,
   type HookOrderHints,
   type ResolutionPlugin,
-  type SetupResolutionInput,
-  SetupResolutionError,
   resolveBroLock,
   runBroLockSetup,
+  SetupResolutionError,
+  type SetupResolutionInput,
 } from './resolution.ts';
 import { readResolutionInputFile } from './resolution-input.ts';
 import { tmpDir } from './testtmp.ts';
@@ -718,6 +718,7 @@ test('unknown projection keys are preserved verbatim across setups while fresh o
   );
   assert.deepEqual(second.lock.projections, {
     'bro-68.priorityTable': { rows: [2] },
+    'bro-69.skillIndex': { schema: 'bro.skill-index.v1', index: [], skills: [] },
     'bro-99.unknown': { keep: true },
   });
 });

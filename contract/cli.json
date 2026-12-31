@@ -1233,7 +1233,7 @@
     "skills": {
       "name": "skills",
       "group": "self",
-      "summary": "Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]",
+      "summary": "Locked skill catalog plus legacy agent-skill deps [show|sync|list]",
       "spellings": [
         "skills",
         "self skills"
@@ -1244,7 +1244,28 @@
       "configKey": "skills",
       "plan": false,
       "contract": {
+        "flags": {
+          "--dormant": "list dormant locked skills with reason codes instead of active skills",
+          "--root <dir>": "run root — its repository lockfile applies",
+          "--json": "selected lockfile skill projection rows as JSON"
+        },
+        "json": "schemas/cli/skills-catalog.schema.json",
+        "exits": {
+          "0": "selected catalog rows printed; an empty dormant list is success",
+          "1": "missing, stale, or integrity-invalid lockfile",
+          "2": "usage"
+        },
         "subs": {
+          "show": {
+            "flags": {
+              "--root <dir>": "run root — its repository lockfile applies"
+            },
+            "exits": {
+              "0": "exact verified instruction bytes written to stdout",
+              "1": "unknown, dormant, quarantined, or integrity-mismatched id",
+              "2": "usage"
+            }
+          },
           "sync": {
             "flags": {
               "--root <dir>": "run root — its bro.config and .agents/skills apply",

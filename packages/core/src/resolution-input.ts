@@ -184,6 +184,9 @@ const slotInput = objectOf({
   order: optional(recordOf(optional(orderHint))),
 });
 const contractInput = objectOf({ id: nonEmptyStringSpec });
+const skillsInput = objectOf({
+  required: optional(stringArray),
+});
 const configHashesInput = objectOf({
   global: optional(stringSpec),
   project: optional(stringSpec),
@@ -196,6 +199,7 @@ const setupInputSpec = objectOf({
   plugins: optional(arrayOf(pluginInput)),
   slots: optional(recordOf(slotInput)),
   aliases: optional(recordOf(stringSpec)),
+  skills: optional(skillsInput),
   configHashes: optional(configHashesInput),
   projectConfigTrusted: optional(booleanSpec),
   projections: optional({ kind: 'objectOf', fields: {} }),

@@ -9,12 +9,12 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   loadSetupConfig,
-  readResolutionInputFile,
-  type ResolutionInputFile,
-  resolveProjectConfigTrust,
   type ProjectConfigTrustResolution,
-  type SetupProjectTrustProof,
+  type ResolutionInputFile,
+  readResolutionInputFile,
+  resolveProjectConfigTrust,
   runBroLockSetup,
+  type SetupProjectTrustProof,
   SetupResolutionError,
   TRUST_PROJECT_CONFIG_ENV,
 } from '@broject/core';
@@ -77,6 +77,16 @@ function projectTrustProof(
   return { sha256, layerHashes };
 }
 
+function setupResolutionSections(
+  config: ReturnType<typeof loadSetupConfig>['config']
+): Pick<ResolutionInputFile, 'slots' | 'aliases' | 'skills'> {
+  return {
+    ...(config.slots === undefined ? {} : { slots: config.slots }),
+    ...(config.aliases === undefined ? {} : { aliases: config.aliases }),
+    ...(config.skills === undefined ? {} : { skills: config.skills }),
+  };
+}
+
 async function trustedFacadeResolutionInput(): Promise<FacadeResolutionInput> {
   const interactive = process.stdin.isTTY === true && !ciEnvironment();
   const trust = await resolveProjectConfigTrust({
@@ -95,8 +105,7 @@ async function trustedFacadeResolutionInput(): Promise<FacadeResolutionInput> {
   return {
     trust,
     input: {
-      ...(setupConfig.config.slots === undefined ? {} : { slots: setupConfig.config.slots }),
-      ...(setupConfig.config.aliases === undefined ? {} : { aliases: setupConfig.config.aliases }),
+      ...setupResolutionSections(setupConfig.config),
       configHashes: setupConfig.configHashes,
       projectConfigTrusted: setupConfig.projectConfigTrusted,
     },

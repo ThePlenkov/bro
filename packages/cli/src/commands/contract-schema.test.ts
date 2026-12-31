@@ -28,6 +28,10 @@ import {
   projectId,
   recordWall,
   registerConnector,
+  runBroLockSetup,
+  hashPluginTree,
+  hashSetupConfigLayers,
+  SKILL_CATALOG_SCHEMA,
   scrubEnv,
   testGit,
   unregisterConnector,
@@ -57,7 +61,7 @@ import { runNextCommand } from './next.ts';
 import { runResumeCommand } from './resume.ts';
 import { rigStatus } from './rig.ts';
 import { runSessionsCommand } from './sessions.ts';
-import { runSkillsCommand } from './skills.ts';
+import { runSkillsCommand } from './skills-entry.ts';
 import { collectStatus } from './status.ts';
 
 // The act-status producer shells out to the GitHub CLI.  The macOS runner does
@@ -717,6 +721,49 @@ async function emitSkillsSync(): Promise<unknown> {
   return emittedDoc(() => runSkillsCommand(['sync', '--root', root, '--json']));
 }
 
+/** `bro skills --json` — the real lockfile lifecycle emit over one active
+ *  static catalog contribution. The fixture has no config layers, so the
+ *  lock's empty config hash set remains current at read time. */
+async function emitSkillsCatalog(): Promise<unknown> {
+  const { main } = initRepo('bro-schema-skills-lock-');
+  const artifact = tmpDir('bro-schema-skill-artifact-');
+  mkdirSync(join(artifact, 'instructions'), { recursive: true });
+  writeFileSync(join(artifact, 'instructions', 'act.md'), '# act\n');
+  writeFileSync(
+    join(artifact, 'skills.catalog.json'),
+    `${JSON.stringify({
+      schema: SKILL_CATALOG_SCHEMA,
+      skills: [
+        {
+          id: '@broject/review-act',
+          version: '1.0.0',
+          summary: 'Act on review findings',
+          instructions: 'instructions/act.md',
+          requires: [],
+          lifecycle: { status: 'curated', evidenceRefs: ['evidence/act'] },
+        },
+      ],
+    })}\n`
+  );
+  const tree = hashPluginTree(artifact);
+  runBroLockSetup(
+    {
+      coreVersion: 'schema-test',
+      plugins: [
+        {
+          ref: '@broject/skills',
+          version: '1.0.0',
+          origin: { type: 'file', path: artifact, treeHash: tree.treeHash },
+          implements: [{ slot: 'skills.catalog', semver: '^1' }],
+        },
+      ],
+      configHashes: hashSetupConfigLayers({ cwd: main }),
+    },
+    { lockPath: join(main, '.bro', 'bro.lock') }
+  );
+  return emittedDoc(() => runSkillsCommand(['--root', main, '--json']));
+}
+
 /** `bro watch --json` — one real tickOnce: the janitor leg runs before
  *  the snapshot (its report rides `snap.janitor`), and a registered
  *  reviews connector turns the gates plane's `prs` into real gate
@@ -1091,6 +1138,10 @@ const PRODUCERS: Record<string, Producer> = {
   'schemas/cli/sessions.schema.json': {
     emit: emitSessions,
     breakRequired: dropKey('sessions'),
+  },
+  'schemas/cli/skills-catalog.schema.json': {
+    emit: emitSkillsCatalog,
+    breakRequired: dropKey('schema'),
   },
   'schemas/cli/skills-list.schema.json': {
     emit: emitSkillsList,

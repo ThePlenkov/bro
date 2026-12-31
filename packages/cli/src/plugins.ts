@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ACT_PLAN_VERSION, type ActPlan, parseActPlan } from '@broject/act';
-import { parseAskPlan, PLAN_VERSION as ASK_PLAN_VERSION } from '@broject/ask';
+import { PLAN_VERSION as ASK_PLAN_VERSION, parseAskPlan } from '@broject/ask';
 import { CONVOY_PLAN_VERSION, type ConvoyPlan, parseConvoyPlan } from '@broject/convoy';
 import {
   actSection,
@@ -27,6 +27,7 @@ import {
   definePlugin,
   EXIT,
   type FacadeMap,
+  groomSection,
   hasHelpFlag,
   isMode,
   loadConfig,
@@ -40,7 +41,6 @@ import {
   stackSection,
   sweepSection,
   syncSection,
-  groomSection,
   updateSection,
 } from '@broject/core';
 import { DEBT_PLAN_VERSION, type DebtPlan, parseDebtPlan } from '@broject/debt';
@@ -48,8 +48,6 @@ import { DRILL_PLAN_VERSION, type DrillPlan, drillSection, parseDrillPlan } from
 import { guardSection } from '@broject/guard';
 import { judgeSection } from '@broject/judge';
 import { learnSection } from '@broject/learn';
-import { profilePlugin } from './commands/profile-plugin.ts';
-import { sessionsPlugin } from './commands/sessions-plugin.ts';
 import { loopSection } from '@broject/loop';
 import { otelSection } from '@broject/otel';
 import {
@@ -64,7 +62,6 @@ import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
 import { runAgentsCommand } from './commands/agents.ts';
 import { printAsk, runAskCommand, type SourcedAskPlan } from './commands/ask.ts';
-import { archivePlugin } from './plugin-archive.ts';
 import { runStampCommand } from './commands/buildstamp.ts';
 import { runBusCommand } from './commands/bus.ts';
 import { runCheckCommand } from './commands/check.ts';
@@ -86,6 +83,7 @@ import { runExecCommand } from './commands/exec.ts';
 import { runFleetCommand } from './commands/fleet.ts';
 import { runGoalCommand } from './commands/goal.ts';
 import { goalSection } from './commands/goal-config.ts';
+import { runGroomCommand } from './commands/groom.ts';
 import { runGuardCommand } from './commands/guard.ts';
 import { runHerdrCommand } from './commands/herdr.ts';
 import { runHooksCommand } from './commands/hooks.ts';
@@ -109,6 +107,7 @@ import { runPipelineCommand } from './commands/pipeline.ts';
 import { resolvePlanDoc, runPlanCommand } from './commands/plan.ts';
 import { runPluginsCommand } from './commands/plugins.ts';
 import { freshnessSection } from './commands/postmerge.ts';
+import { profilePlugin } from './commands/profile-plugin.ts';
 import { runProviderCommand } from './commands/provider.ts';
 import { runProvidersCommand } from './commands/providers.ts';
 import { runPulseCommand } from './commands/pulse.ts';
@@ -122,28 +121,30 @@ import { runRigCommand } from './commands/rig.ts';
 import { rigSection } from './commands/rig-config.ts';
 import { runRouterCommand } from './commands/router.ts';
 import { runServeCommand } from './commands/serve.ts';
+import { sessionsPlugin } from './commands/sessions-plugin.ts';
 import { runSetupCommand } from './commands/setup.ts';
 import { runShipCommand } from './commands/ship.ts';
 import { shipSection } from './commands/ship-config.ts';
 import { runSinksCommand } from './commands/sinks.ts';
-import { runSkillsCommand } from './commands/skills.ts';
 import { skillsSection } from './commands/skills-config.ts';
+import { skillsCommandContract } from './commands/skills-contract.ts';
+import { runSkillsCommand } from './commands/skills-entry.ts';
 import { runSpecCommand } from './commands/spec.ts';
 import { runStackCommand } from './commands/stack.ts';
 import { runStatusCommand } from './commands/status.ts';
 import { runSweepCommand } from './commands/sweep.ts';
-import { runGroomCommand } from './commands/groom.ts';
-import { runUpdateCommand } from './commands/update.ts';
 import { runSyncCommand } from './commands/sync.ts';
 import { runTestCommand } from './commands/test.ts';
 import { runTraceCommand } from './commands/trace.ts';
 import { telemetrySection } from './commands/trace-config.ts';
 import { trustPlugin } from './commands/trust-plugin.ts';
+import { runUpdateCommand } from './commands/update.ts';
 import { runWaitCommand } from './commands/wait.ts';
 import { runWatchCommand } from './commands/watch.ts';
 import { watchSection } from './commands/watch-config.ts';
 import { runWatchdogCommand } from './commands/watchdog.ts';
 import { runWorkCommand } from './commands/work.ts';
+import { archivePlugin } from './plugin-archive.ts';
 // Built-in connector registration lives in connectors.ts — shared with
 // the slim hook entry (dist/hooks.js) so `bro hooks` never needs this
 // registry's import graph. Side-effect import: order is the contract.
@@ -955,36 +956,12 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'skills',
     group: 'self',
-    summary:
-      'Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]',
+    summary: 'Locked skill catalog plus legacy agent-skill deps [show|sync|list]',
     run: runSkillsCommand,
     skill: 'skills',
     configKey: 'skills',
     configSchema: skillsSection,
-    contract: {
-      subs: {
-        sync: {
-          flags: {
-            '--root <dir>': 'run root — its bro.config and .agents/skills apply',
-            '--json': 'per-source steps + reconcile rows + drift as JSON',
-          },
-          json: 'schemas/cli/skills-sync.schema.json',
-          exits: {
-            0: 'all declared sources installed — lock verifies',
-            1: 'a source failed, or drift reported after sync',
-            2: 'usage',
-          },
-        },
-        list: {
-          flags: {
-            '--root <dir>': 'run root',
-            '--json': 'the reconcile rows as JSON',
-          },
-          json: 'schemas/cli/skills-list.schema.json',
-          exits: { 0: 'rows printed', 2: 'usage' },
-        },
-      },
-    },
+    contract: skillsCommandContract,
   }),
   definePlugin({
     name: 'judge',
