@@ -5,13 +5,16 @@
  * ordering law. Failure policy is phase-specific: validate and transform
  * fail closed, while observe fails open with provenance.
  *
- * Reentrancy queue draining and the concrete core event catalog are separate
- * beads. The structural emission seam is here: transform/observe contexts can
- * enqueue depth-1 signal requests, validate cannot emit, and every rejection
- * carries causal provenance.
+ * Accepted emissions are appended to a causal FIFO while their parent runs
+ * and are drained only after that parent's dispatch completes. Validate
+ * cannot emit; depth-1 emission requests are rejected without creating
+ * depth 2. Core catalog entries are law here: extension catalogs may add
+ * non-core entries, but they cannot redefine a core event's payload contract
+ * or attention class.
  */
 import { randomUUID } from 'node:crypto';
 import type { BroLock, LockedHookOrdering } from './bro-lock.ts';
+import { CORE_HOOK_EVENT_CATALOG, CORE_HOOK_EVENT_CONTRACTS } from './hook-catalog.ts';
 import {
   admitJsonPayload,
   canonicalPayloadHash,
@@ -41,8 +44,7 @@ export interface HookCatalogEntry {
   /** Required per catalog event. Absent catalog entries are advisory
    *  extension signals, never blocking by plugin request. */
   attention: AttentionClass;
-  /** Core-catalog payload contract seam. Empty issues mean valid; BRO-cp6t7
-   *  owns the concrete v1 validators. */
+  /** Core-catalog payload contract. Empty issues mean valid. */
   validatePayload?: (payload: JsonValue) => string[];
 }
 
@@ -100,6 +102,8 @@ export interface HookEventOccurrence {
   eventId: string;
   slotId: string;
   depth: HookDepth;
+  /** causal audit provenance for a queued child occurrence. */
+  emittedBy?: { pluginId: string; eventId: string };
   occurredAt: string;
   repoStateHash: string;
   originalPayloadHash: string;
@@ -177,7 +181,9 @@ export interface HookDispatchRequest {
 
 export interface HookDispatcherOptions {
   lock: BroLock;
-  contracts: ReadonlyMap<string, EventSlotContract>;
+  /** Extension event contracts. Core catalog contracts are built in and
+   *  cannot be redefined by this map. */
+  contracts?: ReadonlyMap<string, EventSlotContract>;
   handlers: ReadonlyMap<string, HookPluginHandlers>;
   catalog?: ReadonlyMap<string, HookCatalogEntry>;
   repoStateHash: string | (() => string);
@@ -238,6 +244,17 @@ function recordValue<T>(record: Record<string, T>, key: string): T | undefined {
 
 function lockedOrdering(lock: BroLock, slotId: string): LockedHookOrdering {
   return recordValue(lock.hooks, slotId) ?? EMPTY_ORDERING;
+}
+
+function contractFor(
+  options: HookDispatcherOptions,
+  slotId: string
+): EventSlotContract | undefined {
+  return CORE_HOOK_EVENT_CONTRACTS.get(slotId) ?? options.contracts?.get(slotId);
+}
+
+function catalogFor(options: HookDispatcherOptions, slotId: string): HookCatalogEntry | undefined {
+  return CORE_HOOK_EVENT_CATALOG.get(slotId) ?? options.catalog?.get(slotId);
 }
 
 function handlerFor(
@@ -533,7 +550,7 @@ function admitEmissionPayload(
       reason: admitted.reason,
     });
   }
-  const catalog = state.options.catalog?.get(event.slotId);
+  const catalog = catalogFor(state.options, event.slotId);
   const issues = phaseContractIssues(catalog, admitted.payload.value);
   if (issues.length === 0) return { ok: true, payload: admitted.payload.value };
   return rejectEmissionPayload(state, event, emittedBy, {
@@ -571,7 +588,7 @@ function acceptEmission(
     });
     return;
   }
-  const contract = state.options.contracts.get(event.slotId);
+  const contract = contractFor(state.options, event.slotId);
   if (contract === undefined || contract.maxReentrancyDepth < 1) {
     emissionRejection(state, emittedBy, {
       targetSlotId: event.slotId,
@@ -582,13 +599,22 @@ function acceptEmission(
   }
   const admission = admitEmissionPayload(state, event, emittedBy);
   if (admission.ok) {
-    state.emitted.push({
-      slotId: event.slotId,
-      payload: deepFreezeJson(admission.payload),
-      depth: 1,
-      emittedBy,
-    });
+    state.emitted.push(
+      Object.freeze({
+        slotId: event.slotId,
+        payload: deepFreezeJson(admission.payload),
+        depth: 1,
+        emittedBy,
+      })
+    );
   }
+}
+
+function snapshotEmission(event: HookEmission): HookEmission {
+  if (!plainResultObject(event)) throw new TypeError('hook emission must be an object');
+  const slotId = event.slotId;
+  if (typeof slotId !== 'string') throw new TypeError('hook emission slotId must be a string');
+  return { slotId, payload: event.payload };
 }
 
 function contextFor(
@@ -609,7 +635,7 @@ function contextFor(
     pluginId,
     onEmit: (event, emittedBy) => {
       if (!emissionOpen()) throw new Error('hook emission capability is closed');
-      acceptEmission(state, event, emittedBy);
+      acceptEmission(state, snapshotEmission(event), emittedBy);
     },
   });
 }
@@ -863,6 +889,7 @@ function makeOccurrence(state: DispatchState, status: HookEventStatus): HookEven
     eventId: state.eventId,
     slotId: state.slotId,
     depth: state.depth,
+    ...(state.emittedBy === undefined ? {} : { emittedBy: state.emittedBy }),
     occurredAt: state.occurredAt,
     repoStateHash: state.repoStateHash,
     originalPayloadHash: state.originalPayloadHash,
@@ -912,7 +939,9 @@ function dispatchState(input: DispatchStateInput): DispatchState {
     eventId: (options.newEventId ?? randomUUID)(),
     slotId: request.slotId,
     depth,
-    ...(request.emittedBy === undefined ? {} : { emittedBy: request.emittedBy }),
+    ...(request.emittedBy === undefined
+      ? {}
+      : { emittedBy: Object.freeze({ ...request.emittedBy }) }),
     occurredAt: new Date((options.now ?? Date.now)()).toISOString(),
     repoStateHash:
       typeof options.repoStateHash === 'string' ? options.repoStateHash : options.repoStateHash(),
@@ -986,7 +1015,28 @@ export class HookDispatcher {
   }
 
   async dispatch(request: HookDispatchRequest): Promise<HookDispatchResult> {
-    const contract = this.options.contracts.get(request.slotId);
+    const result = await this.dispatchOccurrence(request);
+    const pending = [...result.emitted];
+    for (let index = 0; index < pending.length; index += 1) {
+      const emission = pending.at(index);
+      if (emission === undefined) continue;
+      const child = await this.dispatchOccurrence({
+        slotId: emission.slotId,
+        payload: emission.payload,
+        depth: emission.depth,
+        emittedBy: emission.emittedBy,
+      });
+      // Depth-1 emission is structurally rejected, so this append is empty in
+      // v1. Keeping the FIFO transfer explicit makes the draining ordering
+      // independent of that admission fast path rather than relying on a
+      // recursive nested dispatch.
+      pending.push(...child.emitted);
+    }
+    return result;
+  }
+
+  private async dispatchOccurrence(request: HookDispatchRequest): Promise<HookDispatchResult> {
+    const contract = contractFor(this.options, request.slotId);
     if (contract === undefined) {
       admissionFailure('hook.event_unknown_slot', `${request.slotId} has no event slot contract`);
     }
@@ -1000,7 +1050,7 @@ export class HookDispatcher {
         `${request.slotId} admits depth at most ${contract.maxReentrancyDepth}`
       );
     }
-    const catalog = this.options.catalog?.get(request.slotId);
+    const catalog = catalogFor(this.options, request.slotId);
     const admitted = admitInitialPayload(request.payload, catalog);
     return this.runPipeline(
       dispatchState({
