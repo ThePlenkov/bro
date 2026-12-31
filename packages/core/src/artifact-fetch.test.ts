@@ -313,6 +313,35 @@ test('git artifacts reuse pinned shallow bare-cache machinery and verify the arc
   assert.equal(fetchCall?.includes('--depth=1'), true);
 });
 
+test('pinned git artifact object caches are independent per commit', async () => {
+  const repo = tmpDir('bro-artifact-git-pins-');
+  execFileSync('git', ['init', '--quiet', repo]);
+  writeRepoFiles(repo, { 'index.js': 'export const version = 1\n' });
+  const firstRef = commitArtifactRepo(repo);
+  writeRepoFiles(repo, { 'index.js': 'export const version = 2\n' });
+  const secondRef = commitArtifactRepo(repo);
+  const secondTree = makeTree('git-second-pin', { 'index.js': 'export const version = 2\n' });
+  const firstTree = makeTree('git-first-pin', { 'index.js': 'export const version = 1\n' });
+  const cacheRoot = tmpDir('bro-artifact-independent-cache-');
+  const gitCalls: string[][] = [];
+  const git: typeof gitTryBounded = (args, options) => {
+    gitCalls.push(args);
+    return gitTryBounded(args, options);
+  };
+  const options = { artifactCacheRoot: cacheRoot, timeoutMs: 5000, git };
+  const first = pluginFor(firstTree.treeHash, { type: 'git', url: repo, ref: firstRef });
+  const second = pluginFor(secondTree.treeHash, { type: 'git', url: repo, ref: secondRef });
+  const [firstFetched, secondFetched] = [
+    await materializeRegistryArtifact(first, options),
+    await materializeRegistryArtifact(second, options),
+  ];
+  assert.equal(hashPluginTree(firstFetched.artifactPath).treeHash, firstTree.treeHash);
+  assert.equal(hashPluginTree(secondFetched.artifactPath).treeHash, secondTree.treeHash);
+  const initPaths = gitCalls.filter(args => args.includes('init')).map(args => args.at(-1));
+  assert.equal(initPaths.length, 2);
+  assert.notEqual(initPaths[0], initPaths[1]);
+});
+
 function withGlobalGitConfig<T>(configPath: string, run: () => Promise<T>): Promise<T> {
   const previous = process.env.GIT_CONFIG_GLOBAL;
   process.env.GIT_CONFIG_GLOBAL = configPath;

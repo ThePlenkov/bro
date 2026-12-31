@@ -438,14 +438,24 @@ export function registryCacheRoot(homeDir = homedir()): string {
 export interface RegistryCacheLocation {
   url: string;
   cacheRoot?: string;
+  /** Artifact object caches include their exact pinned commit in the cache
+   *  key. One pin's retained objects therefore cannot consume another pin's
+   *  independent admission budget. */
+  pinnedArtifactCommit?: string;
 }
 
-/** Derive the cache directory for one exact source URL. The object input
- *  keeps the two stringly boundaries — source identity and operator cache
+/** Derive the cache directory for one exact source identity. Registry indexes
+ *  key on source URL alone; pinned artifact object caches additionally key on
+ *  their commit so admission bounds apply per artifact. The object input keeps
+ *  the stringly boundaries — source identity, optional pin, and operator cache
  *  root — named at every call site. */
 export function registryCachePath(location: RegistryCacheLocation): string {
   const cacheRoot = location.cacheRoot ?? registryCacheRoot();
-  const key = createHash('sha256').update(location.url, 'utf8').digest('hex');
+  const keyInput =
+    location.pinnedArtifactCommit === undefined
+      ? location.url
+      : `${location.url}\n${location.pinnedArtifactCommit}`;
+  const key = createHash('sha256').update(keyInput, 'utf8').digest('hex');
   return join(cacheRoot, key);
 }
 
@@ -1039,7 +1049,11 @@ function fetchBoundsValid(
   ].every(Boolean);
 }
 
-function fetchContext(source: GitRegistrySource, options: RegistryFetchOptions): FetchContext {
+function fetchContext(
+  source: GitRegistrySource,
+  options: RegistryFetchOptions,
+  pinnedArtifactCommit?: string
+): FetchContext {
   const cacheRoot = options.cacheRoot ?? registryCacheRoot();
   const timeoutMs = options.timeoutMs ?? DEFAULT_REGISTRY_FETCH_TIMEOUT_MS;
   const maxIndexBytes = options.maxIndexBytes ?? REGISTRY_INDEX_MAX_BYTES;
@@ -1060,7 +1074,11 @@ function fetchContext(source: GitRegistrySource, options: RegistryFetchOptions):
   }
   return {
     source,
-    cachePath: registryCachePath({ url: source.url, cacheRoot }),
+    cachePath: registryCachePath({
+      url: source.url,
+      cacheRoot,
+      ...(pinnedArtifactCommit === undefined ? {} : { pinnedArtifactCommit }),
+    }),
     timeoutMs,
     maxIndexBytes,
     ...(maxArtifactBytes === undefined ? {} : { maxArtifactBytes }),
@@ -1236,8 +1254,8 @@ export function fetchGitArtifactCommit(
 ): FetchedGitArtifactCommit {
   validateSource(sourceInput);
   const source = { ...sourceInput };
-  const ctx = fetchContext(source, options);
-  const pinned = ctx.source.ref;
+  const pinned = sourceInput.ref;
+  const ctx = fetchContext(source, options, pinned);
   if (pinned === undefined || !isFullCommitSha(pinned)) {
     revisionFailure(ctx, 'registry.ref_invalid', 'artifact git ref is not a full pinned commit', {
       ...(pinned === undefined ? {} : { ref: pinned }),
