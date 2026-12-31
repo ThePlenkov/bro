@@ -3,7 +3,7 @@
  *  that code funnels through this module so the dynamic-path surface is
  *  auditable in one place instead of spread across consumers.
  *
- *  Four path classes reach this seam, and all are safe by construction:
+ *  Five path classes reach this seam, and all are safe by construction:
  *
  *  1. Operator-named setup plumbing — the `.bro/bro.lock` path and its
  *     temporary sibling under a caller-resolved root. The operator (or
