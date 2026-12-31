@@ -10727,6 +10727,48 @@ const COORDINATE_EVENTS_SLOT_CONTRACT = Object.freeze({
 });
 /** The complete coordinate-facade slot declaration, in spec-table order. */
 const COORDINATE_SLOT_CONTRACTS = Object.freeze([COORDINATE_COMMAND_SLOT_CONTRACT, COORDINATE_EVENTS_SLOT_CONTRACT]);
+const WORKFLOW_COMMAND_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "workflow.command",
+	semver: "1.0.0",
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: 3e4
+});
+/** The complete workflow-facade slot declaration, in spec-table order. */
+const WORKFLOW_SLOT_CONTRACTS = Object.freeze([WORKFLOW_COMMAND_SLOT_CONTRACT]);
+// packages/core/src/memory-facade.ts
+const MEMORY_FACADE_SEMVER = "1.0.0";
+const MEMORY_WRITE_TIMEOUT_MS = 5e3;
+const MEMORY_QUERY_TIMEOUT_MS = 5e3;
+const MEMORY_WRITE_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "memory.write",
+	semver: MEMORY_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: MEMORY_WRITE_TIMEOUT_MS
+});
+const MEMORY_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "memory.query",
+	semver: MEMORY_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: MEMORY_QUERY_TIMEOUT_MS,
+	onError: "fail-open-with-provenance"
+});
+/** The complete memory-facade slot declaration, in spec-table order. */
+const MEMORY_SLOT_CONTRACTS = Object.freeze([MEMORY_WRITE_SLOT_CONTRACT, MEMORY_QUERY_SLOT_CONTRACT]);
+const AUDIT_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "audit.query",
+	semver: "1.0.0",
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: 5e3,
+	onError: "fail-open-with-provenance"
+});
+/** The complete audit-facade slot declaration, in spec-table order. */
+const AUDIT_SLOT_CONTRACTS = Object.freeze([AUDIT_QUERY_SLOT_CONTRACT]);
 [...Object.freeze([
 	"info",
 	"warn",
@@ -11052,7 +11094,10 @@ new Map([
 	...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
 	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
 	...PROJECT_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...COORDINATE_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
+	...COORDINATE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...WORKFLOW_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...MEMORY_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...AUDIT_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
 ]);
 new TextDecoder("utf-8", { ignoreBOM: true });
 new TextDecoder("utf-8", {

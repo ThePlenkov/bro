@@ -823,6 +823,77 @@ export type {
   MergeReleaseResult,
 } from './coordinate-facade.ts';
 export {
+  WORKFLOW_COMMAND_SLOT_CONTRACT,
+  WORKFLOW_COMMAND_TIMEOUT_MS,
+  WORKFLOW_FACADE_SEMVER,
+  WORKFLOW_SLOT_CONTRACTS,
+} from './workflow-facade.ts';
+export type {
+  WorkRef,
+  WorkRefKind,
+  WorkflowCommandImplementation,
+  WorkflowCommandImplResult,
+  WorkflowCommandInput,
+  WorkflowCommandOp,
+  WorkflowCommandOutput,
+  WorkflowCommandOutputMap,
+  WorkflowInstance,
+  WorkflowInstanceNode,
+  WorkflowInstantiateInput,
+  WorkflowInstanceStatus,
+  WorkflowNode,
+  WorkflowNodeState,
+  WorkflowTemplate,
+  WorkflowTemplateFormat,
+  WorkflowVariable,
+  WorkflowVarType,
+  WorkflowVarValue,
+} from './workflow-facade.ts';
+export {
+  MEMORY_FACADE_SEMVER,
+  MEMORY_QUERY_SLOT_CONTRACT,
+  MEMORY_QUERY_TIMEOUT_MS,
+  MEMORY_SLOT_CONTRACTS,
+  MEMORY_WRITE_SLOT_CONTRACT,
+  MEMORY_WRITE_TIMEOUT_MS,
+} from './memory-facade.ts';
+export type {
+  MemoryKind,
+  MemoryMatchMode,
+  MemoryQueryImplementation,
+  MemoryQueryImplResult,
+  MemoryQueryInput,
+  MemoryQueryItems,
+  MemoryQueryOp,
+  MemoryRecord,
+  MemoryRememberInput,
+  MemoryScope,
+  MemoryWriteImplementation,
+  MemoryWriteImplResult,
+  MemoryWriteInput,
+  MemoryWriteOp,
+  MemoryWriteOutput,
+  MemoryWriteOutputMap,
+  WritableMemoryKind,
+} from './memory-facade.ts';
+export {
+  AUDIT_FACADE_SEMVER,
+  AUDIT_QUERY_SLOT_CONTRACT,
+  AUDIT_QUERY_TIMEOUT_MS,
+  AUDIT_SLOT_CONTRACTS,
+} from './audit-facade.ts';
+export type {
+  AuditEvent,
+  AuditEventDetails,
+  AuditObjectKind,
+  AuditObjectRef,
+  AuditQueryImplementation,
+  AuditQueryImplResult,
+  AuditQueryInput,
+  AuditQueryItems,
+  AuditQueryOp,
+} from './audit-facade.ts';
+export {
   ADVISORY_SEVERITIES,
   canonicalizeStaticPriorityRows,
   createStaticPriorityProjection,
