@@ -161,6 +161,11 @@ const distilledOrigin = objectOf({
   path: nonEmptyStringSpec,
   treeHash: nonEmptyStringSpec,
 });
+// BRO-66: the `core` tier is deliberately absent from this grammar. Core
+// artifacts ship inside bro itself, so only bootstrap-core's in-process
+// resolution input may ever declare them — file- or repo-carried JSON is
+// operator/external data, and external data must never mint the tier that
+// means "shipped inside bro".
 const implementationFact = objectOf({
   slot: nonEmptyStringSpec,
   semver: nonEmptyStringSpec,
@@ -231,7 +236,7 @@ function anchorArtifactPaths(input: ResolutionInputFile, base: string): Resoluti
   const anchor = (path: string): string => (isAbsolute(path) ? path : resolve(base, path));
   const plugins = (input.plugins ?? []).map(plugin => {
     const origin = plugin.origin;
-    if (origin.type === 'file' || origin.type === 'distilled') {
+    if (origin.type !== 'registry') {
       return { ...plugin, origin: { ...origin, path: anchor(origin.path) } };
     }
     if (origin.artifactPath !== undefined) {

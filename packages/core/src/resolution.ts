@@ -58,6 +58,10 @@ export interface PluginImplementationFact {
 }
 
 export type PluginArtifactOrigin =
+  // `core` artifacts ship inside bro itself: there is no external pin to
+  // compare against and no operator-supplied hash field at all — setup
+  // measures the tree and records the measurement in the lock (BRO-66).
+  | { type: 'core'; path: string }
   | { type: 'file'; path: string; treeHash: string; untrusted?: boolean }
   | {
       type: 'registry';
@@ -333,19 +337,29 @@ function validatePluginFacts(plugin: ResolutionPlugin): void {
   }
 }
 
+/** Origins whose artifact locator is a direct filesystem path, as opposed
+ *  to a registry record whose `artifactPath` is the already-fetched tree. */
+const PATH_LOCATED_ORIGINS: ReadonlySet<PluginArtifactOrigin['type']> = new Set([
+  'file',
+  'distilled',
+  'core',
+]);
+
 function artifactPath(origin: PluginArtifactOrigin): string | null {
-  const path =
-    origin.type === 'file' || origin.type === 'distilled' ? origin.path : origin.artifactPath;
+  const path = origin.type === 'registry' ? origin.artifactPath : origin.path;
   // Runtime consumers must not reinterpret a setup-time relative locator in
   // whatever cwd a later command happens to run from. Anchor once here so
   // verification and every projected artifact locator use the same absolute path.
   return path === undefined ? null : resolve(path);
 }
 
+const REGISTRY_KIND_TIERS = ['official', 'private', 'wild'] as const;
+
 function validateOrigin(plugin: ResolutionPlugin): void {
   const origin = plugin.origin;
-  if (origin.type === 'file' || origin.type === 'distilled') return;
-  if (['official', 'private', 'wild'].includes(origin.registry)) return;
+  const knownType = PATH_LOCATED_ORIGINS.has(origin.type) || origin.type === 'registry';
+  const knownRegistry = origin.type !== 'registry' || REGISTRY_KIND_TIERS.includes(origin.registry);
+  if (knownType && knownRegistry) return;
   fatal(
     diagnostic('trust.origin_unmapped', `${plugin.ref} has an origin that maps to no trust tier`, {
       plugin: plugin.ref,
@@ -391,6 +405,10 @@ function hashPinnedArtifact(
 ): ReturnType<typeof hashPluginTree> {
   try {
     const tree = hashPluginTree(path);
+    // `core` artifacts carry no input pin: BRO-66 exempts them from
+    // fetch/verify because they ship inside bro itself. Setup measures
+    // the tree and the measurement is what the lockfile records.
+    if (plugin.origin.type === 'core') return tree;
     if (tree.treeHash === plugin.origin.treeHash) return tree;
     fatal(
       diagnostic('fetch.hash_mismatch', `${plugin.ref} artifact tree hash does not match its pin`, {
@@ -458,9 +476,19 @@ function verifySignatureIfRequired(
   }
 }
 
+/** BRO-66 step 2 — tier is a fact about origin alone. The dispatch is
+ *  total over every resolvable origin and data-driven so that no manifest
+ *  field, signature claim, or content coincidence can negotiate or
+ *  escalate a tier: an explicit `--untrusted` install is untrusted even
+ *  when the same bytes exist in the official registry, and no origin a
+ *  plugin can declare ever resolves to `core`. */
 function assignTier(plugin: ResolutionPlugin): TrustTier {
   const origin = plugin.origin;
+  // conflicting facts degrade downward, never upward: an explicit
+  // `--untrusted` flag wins over every other origin fact, so no type
+  // confusion can ever launder a flagged install into a passing tier.
   if ('untrusted' in origin && origin.untrusted === true) return 'untrusted';
+  if (origin.type === 'core') return 'core';
   if (origin.type === 'distilled') return 'distilled';
   if (origin.type === 'file') return 'local';
   const tiers = { official: 'verified', private: 'org', wild: 'untrusted' } as const;
