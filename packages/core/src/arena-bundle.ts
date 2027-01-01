@@ -50,6 +50,7 @@ import {
   type ManifestEntry,
   treeHashOf,
 } from './tree-manifest.ts';
+import { withFileLock } from './filelock.ts';
 
 export type ArenaBundleErrorCode =
   | 'arena.bundle_invalid'
@@ -1131,6 +1132,7 @@ export function exportArenaExperiment(input: {
   outputPath: string;
   root?: string;
   homeDir?: string;
+  lockWaitMs?: number;
 }): ArenaExportResult {
   if (!isAbsolute(input.outputPath)) throw new TypeError('arena export output must be absolute');
   const experiment = loadArenaExperiment(input.experimentId, {
@@ -1150,15 +1152,28 @@ export function exportArenaExperiment(input: {
   const sidecarRoot = `${input.outputPath}.sidecars`;
   const terminalRuns = runs.flatMap(run => (run.row === null ? [] : [{ row: run.row }]));
   const rowBytes = Buffer.from(terminalRuns.map(run => exportLine(run.row)).join(''), 'utf8');
-  assertReplaceableSidecarRoot(sidecarRoot);
-  const outputExists = assertReplaceableOutput(input.outputPath, rowBytes);
-  ioEnsureParent(input.outputPath);
-  const sidecarFileCount = writeSidecarExport(runs, sidecarRoot);
-  // The JSONL row file is the export's commit point: a missing file is
-  // written only after every sidecar tree has been measured, copied, and
-  // republished. A byte-identical file is already the commit point and is
-  // left untouched rather than truncated and rewritten.
-  if (!outputExists) ioWriteArtifactBytes(input.outputPath, rowBytes, 0o644);
+  // Replaceability checks and publication share one cross-process lock:
+  // two exporters targeting the same output must never both pass the
+  // absence checks and interleave rows with another export's sidecars.
+  const sidecarFileCount = withFileLock(
+    `${input.outputPath}.lock`,
+    () => {
+      assertReplaceableSidecarRoot(sidecarRoot);
+      const outputExists = assertReplaceableOutput(input.outputPath, rowBytes);
+      ioEnsureParent(input.outputPath);
+      const written = writeSidecarExport(runs, sidecarRoot);
+      // The JSONL row file is the export's commit point: a missing file is
+      // written only after every sidecar tree has been measured, copied, and
+      // republished. A byte-identical file is already the commit point and is
+      // left untouched rather than truncated and rewritten.
+      if (!outputExists) ioWriteArtifactBytes(input.outputPath, rowBytes, 0o644);
+      return written;
+    },
+    {
+      label: 'arena export publication lock',
+      ...(input.lockWaitMs === undefined ? {} : { waitMs: input.lockWaitMs }),
+    }
+  );
   return {
     experimentId: experiment.experimentId,
     outputPath: input.outputPath,

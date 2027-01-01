@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { dirname } from 'node:path';
 import test, { after, before } from 'node:test';
 import {
   ARENA_AGENT_TIMEOUT_MS,
@@ -19,6 +22,7 @@ import {
   verifyArenaExperimentBundle,
 } from './index.ts';
 import { createServer, type Server } from 'node:http';
+import { acquireFileLock, LockTimeout } from './filelock.ts';
 import { hashPluginTree } from './tree-manifest.ts';
 import {
   existsSync,
@@ -597,8 +601,9 @@ test('export emits byte-ordered rows and sidecars deterministically', async () =
     assert.equal(exported.sidecarFileCount, 2);
     const lines = readFileSync(outputPath, 'utf8').trim().split('\n');
     assert.equal(lines.length, 2);
-    assert.equal(lines[0]?.includes('"runId":"run-a"'), true);
-    assert.equal(lines[1]?.includes('"runId":"run-b"'), true);
+    const parsedRows = lines.map(line => JSON.parse(line) as { runId?: unknown });
+    assert.equal(parsedRows[0]?.runId, 'run-a');
+    assert.equal(parsedRows[1]?.runId, 'run-b');
     assert.equal(
       readFileSync(join(exported.sidecarRoot, 'run-a', 'events.jsonl'), 'utf8'),
       'event for run-a\n'
@@ -611,6 +616,41 @@ test('export emits byte-ordered rows and sidecars deterministically', async () =
       () => exportRows({ experimentId: result.experimentId, outputPath, experiments }),
       /generated tree content changed/
     );
+  });
+});
+
+test('export publication is serialized across processes by the output lock', async () => {
+  await withTempAsync(async root => {
+    const { inputRoot, experiments, setup } = await fixtureHarness({ root });
+    const result = await setup(fixtureConfig({ root: inputRoot }));
+    writeOrderedTerminalRuns({ experimentPath: result.path });
+    const outputPath = join(root, 'arena-export.jsonl');
+    const lockPath = `${outputPath}.lock`;
+    const script = join(root, 'hold-arena-lock.ts');
+    writeFileSync(
+      script,
+      `import { acquireFileLock } from ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), 'filelock.ts'))}\n` +
+        `acquireFileLock(${JSON.stringify(lockPath)})\n` +
+        `setTimeout(() => process.exit(0), 10000)\n`
+    );
+    const child = spawn('npx', ['tsx', script], { stdio: 'ignore' });
+    try {
+      await new Promise(resolveWait => setTimeout(resolveWait, 1500));
+      assert.throws(
+        () =>
+          exportArenaExperiment({
+            experimentId: result.experimentId,
+            outputPath,
+            root: experiments,
+            lockWaitMs: 100,
+          }),
+        (error: unknown) => error instanceof LockTimeout
+      );
+    } finally {
+      child.kill();
+    }
+    const exported = exportRows({ experimentId: result.experimentId, outputPath, experiments });
+    assert.equal(exported.rowCount, 2);
   });
 });
 
