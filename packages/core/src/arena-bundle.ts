@@ -1154,12 +1154,16 @@ function prepareArenaLockNamespace(experimentRealPath: string, lockDir: string):
       issue(lockDir, 'remove the foreign lock namespace; arena never follows it'),
     ]);
   }
-  ioEnsureDirectory(lockDir);
+  // Verify before creating anything: realpathWithMissingTail resolves a
+  // not-yet-existing tail, so the containment check must precede mkdir —
+  // creating the namespace inside the frozen bundle would itself be the
+  // mutation this guard exists to prevent.
   if (pathContains({ parent: experimentRealPath, child: realpathWithMissingTail(lockDir) })) {
     fail('arena.export_invalid', 'arena export lock namespace resolves inside the frozen bundle', [
       issue(lockDir, 'lock writes must never mutate frozen experiment evidence'),
     ]);
   }
+  ioEnsureDirectory(lockDir);
 }
 
 /** Locked publication: replaceability checks and writes share one export
