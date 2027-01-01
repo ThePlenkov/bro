@@ -731,6 +731,59 @@ export type {
 } from './skills-distill.ts';
 export { canonicalJsonBytes } from './canonical-json.ts';
 export type { CanonicalJsonValue } from './canonical-json.ts';
+export {
+  ARENA_AGENT_TIMEOUT_MS,
+  ARENA_ARMS,
+  ARENA_EXPERIMENT_SCHEMA_VERSION,
+  ARENA_RANDOMIZATION_ALGORITHM,
+  ARENA_TERMINAL_CLASSES,
+  arenaAgentSlot,
+  arenaExperimentConfigIssues,
+  arenaExperimentConfigSchema,
+  arenaExperimentId,
+  arenaExperimentManifestSchema,
+  ArenaManifestError,
+  canonicalRfc8785Json,
+  createArenaExperimentManifest,
+  isArenaExperimentId,
+  isArenaSlug,
+  parseArenaExperimentConfig,
+  parseArenaExperimentManifest,
+} from './arena-manifest.ts';
+export type {
+  ArenaArm,
+  ArenaArtifactRecord,
+  ArenaArtifactRef,
+  ArenaExperimentConfig,
+  ArenaExperimentManifest,
+  ArenaIssue,
+  ArenaManifestErrorCode,
+  ArenaNetworkMode,
+  ArenaNetworkPolicy,
+  ArenaRetryRule,
+  ArenaTerminalClass,
+} from './arena-manifest.ts';
+export {
+  ArenaBundleError,
+  arenaExportLockPath,
+  defaultArenaExperimentsRoot,
+  exportArenaExperiment,
+  loadArenaExperiment,
+  readArenaExperimentConfigFile,
+  setupArenaExperiment,
+  setupArenaExperimentFile,
+  verifyArenaExperimentBundle,
+} from './arena-bundle.ts';
+export { abortArenaRun, abortArenaRunById, locateArenaRun } from './arena-abort.ts';
+export type { ArenaAbortResult } from './arena-abort.ts';
+export type {
+  ArenaBundleErrorCode,
+  ArenaBundleIssue,
+  ArenaBundleVerification,
+  ArenaExportResult,
+  ArenaSetupOptions,
+  ArenaSetupResult,
+} from './arena-bundle.ts';
 export { isSlotId, validateSlotContract } from './slot-contract.ts';
 export type {
   BaseSlotContract,
