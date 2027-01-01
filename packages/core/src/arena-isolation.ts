@@ -1170,6 +1170,10 @@ export async function activateArenaTreatment(input: {
   }
   const activationPath = join(input.outputDir, ARENA_ACTIVATION_FILE);
   const activation = readArenaTreatmentActivation(activationPath);
+  const writeIssues = declaredWriteIssues({ activation, ...input });
+  if (writeIssues.length > 0) {
+    invalid('arena.activation_invalid', 'arena treatment activation', writeIssues);
+  }
   const secrets = input.secrets ?? [];
   const scan = scanArenaOutputForSecrets({
     outputDir: input.outputDir,
@@ -1186,9 +1190,8 @@ export async function activateArenaTreatment(input: {
       exposedNames.map(name => issue(name, 'activation output contains exact credential bytes'))
     );
   }
-  const writeIssues = declaredWriteIssues({ activation, ...input });
   const scopeIssues = activationWriteScopeIssues({ activation, ...input });
-  const issues = [...scan.issues, ...declaredScan.issues, ...writeIssues, ...scopeIssues];
+  const issues = [...scan.issues, ...declaredScan.issues, ...scopeIssues];
   if (issues.length > 0) invalid('arena.activation_invalid', 'arena treatment activation', issues);
   return activation;
 }
