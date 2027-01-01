@@ -697,6 +697,35 @@ test('export rejects a malformed terminal ledger rather than laundering it as ev
   });
 });
 
+function assertCorruptMarkerRefusal(input: {
+  markerPath: string;
+  runId: string;
+  experiments: string;
+}): void {
+  writeFileSync(input.markerPath, '{not json');
+  assert.throws(
+    () => abortArenaRunById({ runId: input.runId, reason: 'repeat', root: input.experiments }),
+    /abort marker is malformed/
+  );
+}
+
+function assertOversizedAbortRefusal(input: {
+  experimentPath: string;
+  runId: string;
+  experiments: string;
+}): void {
+  mkdirSync(join(input.experimentPath, 'runs', input.runId), { recursive: true });
+  assert.throws(
+    () =>
+      abortArenaRunById({
+        runId: input.runId,
+        reason: 'x'.repeat(64 * 1024),
+        root: input.experiments,
+      }),
+    /exceeds its byte bound/
+  );
+}
+
 test('abort records an append-only exported marker and rejects corrupt markers', async () => {
   await withTempAsync(async root => {
     const { inputRoot, experiments, setup } = await fixtureHarness({ root });
@@ -736,11 +765,12 @@ test('abort records an append-only exported marker and rejects corrupt markers',
       ).includes('operator intervention'),
       true
     );
-    writeFileSync(aborted.path, '{not json');
-    assert.throws(
-      () => abortArenaRunById({ runId: 'run-c', reason: 'repeat', root: experiments }),
-      /abort marker is malformed/
-    );
+    assertCorruptMarkerRefusal({ markerPath: aborted.path, runId: 'run-c', experiments });
+    assertOversizedAbortRefusal({
+      experimentPath: result.path,
+      runId: 'run-oversized-reason',
+      experiments,
+    });
   });
 });
 

@@ -9,7 +9,6 @@ import { dirname, join } from 'node:path';
 import { isArenaExperimentId, isArenaSlug } from './arena-manifest.ts';
 import {
   abortMarkerSchema,
-  ARENA_LEDGER_MAX_BYTES,
   type ArenaBundleVerification,
   type ArenaSetupOptions,
   directoryFacts,
@@ -28,6 +27,8 @@ import {
   UTF8_FATAL,
 } from './arena-bundle.ts';
 import { ioPathKind, ioReadRegularFileBytes, ioRealpath, ioWriteBytesIfAbsent } from './io.ts';
+
+const ARENA_ABORT_MARKER_MAX_BYTES = 64 * 1024;
 
 export interface ArenaAbortResult {
   experimentId: string;
@@ -148,7 +149,7 @@ function assertExistingAbortMarker(input: {
   try {
     row = JSON.parse(
       UTF8_FATAL.decode(
-        ioReadRegularFileBytes(input.path, { maxBytes: ARENA_LEDGER_MAX_BYTES }).bytes
+        ioReadRegularFileBytes(input.path, { maxBytes: ARENA_ABORT_MARKER_MAX_BYTES }).bytes
       )
     ) as unknown;
   } catch (err) {
@@ -223,11 +224,13 @@ function abortInExperiment(
   // keyed by run id instead of silently dropping non-ledgered aborts.
   const path = join(runRoot, 'sidecars', 'control', 'abort.json');
   assertAbortMarkerContained({ runRoot, path });
-  const written = ioWriteBytesIfAbsent(
-    path,
-    Buffer.from(`${JSON.stringify(marker, null, 2)}\n`, 'utf8'),
-    0o644
-  );
+  const bytes = Buffer.from(`${JSON.stringify(marker, null, 2)}\n`, 'utf8');
+  if (bytes.length > ARENA_ABORT_MARKER_MAX_BYTES) {
+    fail('arena.bundle_invalid', 'arena abort marker exceeds its byte bound', [
+      issue(input.runId, `must not exceed ${ARENA_ABORT_MARKER_MAX_BYTES} serialized bytes`),
+    ]);
+  }
+  const written = ioWriteBytesIfAbsent(path, bytes, 0o644);
   if (!written) {
     assertExistingAbortMarker({ path, experimentId: experiment.experimentId, runId: input.runId });
   }
