@@ -1142,6 +1142,26 @@ export function arenaExportLockPath(outputPath: string): string {
   return join(dirname(canonical), '.bro-arena-locks', `${safeBase}-${digest}.lock`);
 }
 
+/** Prepare the export lock namespace. A pre-existing symlinked or foreign
+ *  `.bro-arena-locks` is refused outright; after creation the namespace's
+ *  realpath must not resolve inside the frozen experiment bundle, so a
+ *  redirected namespace can never mutate frozen evidence — the one asset
+ *  whose integrity outranks the export itself. */
+function prepareArenaLockNamespace(experimentRealPath: string, lockDir: string): void {
+  const lockDirKind = lstatKindOrNull(lockDir);
+  if (lockDirKind !== null && !isRealDirectoryKind(lockDirKind)) {
+    fail('arena.export_invalid', 'arena export lock namespace is not a real directory', [
+      issue(lockDir, 'remove the foreign lock namespace; arena never follows it'),
+    ]);
+  }
+  ioEnsureDirectory(lockDir);
+  if (pathContains({ parent: experimentRealPath, child: realpathWithMissingTail(lockDir) })) {
+    fail('arena.export_invalid', 'arena export lock namespace resolves inside the frozen bundle', [
+      issue(lockDir, 'lock writes must never mutate frozen experiment evidence'),
+    ]);
+  }
+}
+
 /** Locked publication: replaceability checks and writes share one export
  *  lock so concurrent exporters cannot interleave rows with foreign sidecars.
  *  The JSONL row file is the commit point: written only after every sidecar
@@ -1195,18 +1215,7 @@ export function exportArenaExperiment(input: {
   // two exporters targeting the same output must never both pass the
   // absence checks and interleave rows with another export's sidecars.
   const lockPath = arenaExportLockPath(input.outputPath);
-  // The namespace dir is appended after canonicalization, so it is never
-  // covered by the output realpath: a pre-existing symlinked `.bro-arena-locks`
-  // would redirect lock writes anywhere — including into the frozen bundle.
-  // Only a real directory (or absence) is acceptable.
-  const lockDir = dirname(lockPath);
-  const lockDirKind = lstatKindOrNull(lockDir);
-  if (lockDirKind !== null && !isRealDirectoryKind(lockDirKind)) {
-    fail('arena.export_invalid', 'arena export lock namespace is not a real directory', [
-      issue(lockDir, 'remove the foreign lock namespace; arena never follows it'),
-    ]);
-  }
-  ioEnsureDirectory(lockDir);
+  prepareArenaLockNamespace(ioRealpath(experiment.path), dirname(lockPath));
   const sidecarFileCount = withFileLock(
     lockPath,
     () => publishArenaExport(input.outputPath, sidecarRoot, rowBytes, runs),
