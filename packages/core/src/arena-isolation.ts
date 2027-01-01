@@ -12,7 +12,13 @@ import { spawnSync } from 'node:child_process';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import {
+  arenaActivationGitMetadataIssues,
+  arenaGitMetadataSnapshot,
+  scanArenaActivationFiles,
+} from './arena-activation-scan.ts';
+import {
   type ArenaRunSpec,
+  arenaEnvNamesEqual,
   ARENA_OUTPUT_SCAN_MAX_BYTES,
   ARENA_RUN_SPEC_FILE,
   isArenaArtifactRelativePath,
@@ -25,6 +31,7 @@ import {
 import { inspectArenaContainedPath } from './arena-artifact.ts';
 import { ARENA_ARMS, isArenaSlug } from './arena-manifest.ts';
 import {
+  ARENA_PROCESS_TIMEOUT_MAX_MS,
   arenaInfrastructureExecutable,
   spawnArenaProtocolProcess,
   waitArenaProtocolProcess,
@@ -242,7 +249,9 @@ function activationEnvGrammarIssue(name: string): ArenaIsolationIssue[] {
 }
 
 function activationEnvControlIssue(name: string): ArenaIsolationIssue[] {
-  return isArenaCredentialEnvName(name) && isArenaRunControlEnvName(name) && name !== 'PATH'
+  return isArenaCredentialEnvName(name) &&
+    isArenaRunControlEnvName(name) &&
+    !arenaEnvNamesEqual(name, 'PATH')
     ? [issue(`env.${name}`, 'treatments may not rebind isolation or toolchain variables')]
     : [];
 }
@@ -265,7 +274,7 @@ function activationEnvEntryIssues(name: string, value: string): ArenaIsolationIs
     ...activationEnvControlIssue(name),
     ...activationEnvSecretIssue(name),
     ...activationEnvValueIssue(name, value),
-    ...(name === 'PATH' ? activationPathValueIssues(value) : []),
+    ...(arenaEnvNamesEqual(name, 'PATH') ? activationPathValueIssues(value) : []),
   ];
 }
 
@@ -341,6 +350,18 @@ interface ArenaCloneBoundary {
   target: string;
 }
 
+function cloneTargetExists(target: string): boolean {
+  try {
+    ioLstatKind(target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    invalid('arena.isolation_invalid', 'arena workspace clone boundary', [
+      issue('workspace', 'clone target must remain inspectable without following links'),
+    ]);
+  }
+}
+
 function validateCloneBoundary(sourceDir: string, workspaceDir: string): ArenaCloneBoundary {
   const source = pathIdentity(sourceDir);
   const parent = pathIdentity(dirname(workspaceDir));
@@ -361,6 +382,11 @@ function validateCloneBoundary(sourceDir: string, workspaceDir: string): ArenaCl
         'workspace',
         'clone target must be a new child of the run root outside the source checkout'
       ),
+    ]);
+  }
+  if (cloneTargetExists(target)) {
+    invalid('arena.isolation_invalid', 'arena workspace clone boundary', [
+      issue('workspace', 'clone target must be absent before the independent clone is created'),
     ]);
   }
   return { source, target };
@@ -691,9 +717,13 @@ function activationCredentialOverrideIssues(input: {
   activationEnv: Record<string, string>;
   credentialEnv: readonly string[];
 }): ArenaIsolationIssue[] {
-  const credentialNames = new Set(input.credentialEnv);
+  const credentialNames = new Set(
+    input.credentialEnv.map(name => (process.platform === 'win32' ? name.toUpperCase() : name))
+  );
+  const activationName = (name: string) =>
+    process.platform === 'win32' ? name.toUpperCase() : name;
   return Object.keys(input.activationEnv)
-    .filter(name => credentialNames.has(name))
+    .filter(name => credentialNames.has(activationName(name)))
     .map(name => issue(`env.${name}`, 'activation must not replace adapter credential variables'));
 }
 
@@ -701,7 +731,9 @@ function activationToolchainPathIssues(input: {
   activationEnv: Record<string, string>;
   toolchainPaths: readonly string[];
 }): ArenaIsolationIssue[] {
-  const activationPath = Object.getOwnPropertyDescriptor(input.activationEnv, 'PATH')?.value;
+  const activationPath = Object.entries(input.activationEnv).find(([name]) =>
+    arenaEnvNamesEqual(name, 'PATH')
+  )?.[1];
   if (typeof activationPath !== 'string') return [];
   const entries = activationPath.split(delimiter);
   return input.toolchainPaths.flatMap(path =>
@@ -935,114 +967,6 @@ function activationDeclaredSecretScan(input: {
   };
 }
 
-const ACTIVATION_TREE_SCAN_MAX_ENTRIES = 20_000;
-const ACTIVATION_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-interface ActivationTreeScan {
-  files: string[];
-  issues: ArenaIsolationIssue[];
-}
-
-function activationEntryName(raw: Buffer): string | undefined {
-  try {
-    return ACTIVATION_UTF8.decode(raw);
-  } catch {
-    return undefined;
-  }
-}
-
-interface ActivationScanState {
-  files: string[];
-  issues: ArenaIsolationIssue[];
-  pending: string[];
-  entriesSeen: number;
-  overflowed: boolean;
-}
-
-function scanActivationEntry(input: {
-  state: ActivationScanState;
-  label: 'home' | 'output';
-  current: string;
-  currentPath: string;
-  entry: ReturnType<typeof ioReadDirRaw>[number];
-}): void {
-  const name = activationEntryName(input.entry.name);
-  if (name === undefined) {
-    input.state.issues.push(issue(input.label, 'activation write-tree names must be valid UTF-8'));
-    return;
-  }
-  const child = input.current === '' ? name : `${input.current}/${name}`;
-  let kind: ReturnType<typeof ioLstatKind>;
-  try {
-    kind = ioLstatKind(join(input.currentPath, name));
-  } catch {
-    input.state.issues.push(
-      issue(`${input.label}/${child}`, 'activation write-tree entry changed during audit')
-    );
-    return;
-  }
-  if (kind.directory) {
-    input.state.pending.push(child);
-  } else if (kind.regularFile) {
-    input.state.files.push(child);
-  } else {
-    input.state.issues.push(
-      issue(
-        `${input.label}/${child}`,
-        'activation writes must be regular files, never links or devices'
-      )
-    );
-  }
-}
-
-function scanActivationDirectory(input: {
-  state: ActivationScanState;
-  root: string;
-  label: 'home' | 'output';
-  current: string;
-}): void {
-  const currentPath =
-    input.current === '' ? input.root : join(input.root, ...input.current.split('/'));
-  let entries: ReturnType<typeof ioReadDirRaw>;
-  try {
-    entries = ioReadDirRaw(currentPath);
-    entries.sort((left, right) => Buffer.compare(left.name, right.name));
-  } catch {
-    input.state.issues.push(issue(input.label, 'activation write root must remain readable'));
-    return;
-  }
-  for (const entry of entries) {
-    input.state.entriesSeen += 1;
-    if (input.state.entriesSeen > ACTIVATION_TREE_SCAN_MAX_ENTRIES) {
-      input.state.overflowed = true;
-      return;
-    }
-    scanActivationEntry({ ...input, currentPath, entry });
-  }
-}
-
-function scanActivationFiles(root: string, label: 'home' | 'output'): ActivationTreeScan {
-  const state: ActivationScanState = {
-    files: [],
-    issues: [],
-    pending: [''],
-    entriesSeen: 0,
-    overflowed: false,
-  };
-  while ([state.pending.length > 0, !state.overflowed].every(Boolean)) {
-    scanActivationDirectory({ state, root, label, current: state.pending.shift() ?? '' });
-  }
-  const overflowIssues = state.overflowed
-    ? [issue(label, 'activation write tree exceeds the audit bound')]
-    : [];
-  const files = state.files;
-  files.sort(comparePathBytes);
-  return {
-    files,
-    issues: [...state.issues, ...overflowIssues],
-  };
-}
-
 interface ActivationWorkspaceChange {
   path: string;
   status: string;
@@ -1071,14 +995,72 @@ function activationWorkspaceChanges(workspaceDir: string): ActivationWorkspaceCh
   return [...byPath.values()].sort((left, right) => comparePathBytes(left.path, right.path));
 }
 
-function activationPristineIssues(input: {
+function activationRootIssues(input: {
   workspaceDir: string;
   homeDir: string;
   outputDir: string;
 }): ArenaIsolationIssue[] {
+  const roots = [
+    { label: 'workspace', path: input.workspaceDir },
+    { label: 'home', path: input.homeDir },
+    { label: 'output', path: input.outputDir },
+  ];
+  return roots.flatMap(root => {
+    let kind: ReturnType<typeof ioLstatKind>;
+    try {
+      kind = ioLstatKind(root.path);
+    } catch {
+      return [issue(root.label, 'activation root must remain an accessible real directory')];
+    }
+    return [kind.directory, !kind.symbolicLink].every(Boolean)
+      ? []
+      : [
+          issue(
+            root.label,
+            'activation root must be a real directory, never a link or replacement'
+          ),
+        ];
+  });
+}
+
+function activationTemporaryDirs(env: NodeJS.ProcessEnv): string[] {
+  return [
+    ...new Set(
+      ['TMPDIR', 'TEMP', 'TMP'].flatMap(name => {
+        const value = Object.getOwnPropertyDescriptor(env, name)?.value;
+        return typeof value === 'string' && value !== '' && isAbsolute(value) ? [value] : [];
+      })
+    ),
+  ].sort(comparePathBytes);
+}
+
+function activationTemporaryWriteIssues(env: NodeJS.ProcessEnv): ArenaIsolationIssue[] {
+  return activationTemporaryDirs(env).flatMap(path => {
+    const scan = scanArenaActivationFiles({ root: path, label: 'tmp' });
+    return [
+      ...scan.issues,
+      ...scan.files.map(file =>
+        issue(`tmp/${file}`, 'activation must not leave writes in the run-local temporary tree')
+      ),
+    ];
+  });
+}
+
+function activationPristineIssues(input: {
+  workspaceDir: string;
+  homeDir: string;
+  outputDir: string;
+  env: NodeJS.ProcessEnv;
+}): ArenaIsolationIssue[] {
   const scans = [
-    { label: 'home' as const, scan: scanActivationFiles(input.homeDir, 'home') },
-    { label: 'output' as const, scan: scanActivationFiles(input.outputDir, 'output') },
+    {
+      label: 'home' as const,
+      scan: scanArenaActivationFiles({ root: input.homeDir, label: 'home' }),
+    },
+    {
+      label: 'output' as const,
+      scan: scanArenaActivationFiles({ root: input.outputDir, label: 'output' }),
+    },
   ];
   const treeIssues = scans.flatMap(row => [
     ...row.scan.issues,
@@ -1089,7 +1071,12 @@ function activationPristineIssues(input: {
   const workspaceIssues = activationWorkspaceChanges(input.workspaceDir).map(row =>
     issue(`workspace/${row.path}`, 'workspace must be clean before treatment activation')
   );
-  return sortedIssues([...treeIssues, ...workspaceIssues]);
+  return sortedIssues([
+    ...activationRootIssues(input),
+    ...treeIssues,
+    ...workspaceIssues,
+    ...activationTemporaryWriteIssues(input.env),
+  ]);
 }
 
 function declaredWriteSet(
@@ -1104,17 +1091,18 @@ function activationWriteScopeIssues(input: {
   workspaceDir: string;
   homeDir: string;
   outputDir: string;
+  env: NodeJS.ProcessEnv;
 }): ArenaIsolationIssue[] {
   const rootScans = [
     {
       label: 'home' as const,
       declared: declaredWriteSet(input.activation, 'home'),
-      scan: scanActivationFiles(input.homeDir, 'home'),
+      scan: scanArenaActivationFiles({ root: input.homeDir, label: 'home' }),
     },
     {
       label: 'output' as const,
       declared: new Set([...declaredWriteSet(input.activation, 'output'), ARENA_ACTIVATION_FILE]),
-      scan: scanActivationFiles(input.outputDir, 'output'),
+      scan: scanArenaActivationFiles({ root: input.outputDir, label: 'output' }),
     },
   ];
   const undeclaredTreeIssues = rootScans.flatMap(row => [
@@ -1137,7 +1125,11 @@ function activationWriteScopeIssues(input: {
         : []),
     ];
   });
-  return sortedIssues([...undeclaredTreeIssues, ...workspaceIssues]);
+  return sortedIssues([
+    ...undeclaredTreeIssues,
+    ...workspaceIssues,
+    ...activationTemporaryWriteIssues(input.env),
+  ]);
 }
 
 export interface ArenaTreatmentActivationInput {
@@ -1148,7 +1140,7 @@ export interface ArenaTreatmentActivationInput {
   outputDir: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
-  secrets?: readonly { name: string; value: string }[];
+  secrets: readonly { name: string; value: string }[];
 }
 
 function arenaTreatmentLauncher(treatmentRoot: string): string {
@@ -1161,6 +1153,14 @@ function arenaTreatmentLauncher(treatmentRoot: string): string {
   return join(treatmentRoot, ...ARENA_TREATMENT_LAUNCHER.split('/'));
 }
 
+function invalidArenaActivationTimeout(timeoutMs: number): boolean {
+  return [
+    !Number.isInteger(timeoutMs),
+    timeoutMs <= 0,
+    timeoutMs > ARENA_PROCESS_TIMEOUT_MAX_MS,
+  ].some(Boolean);
+}
+
 function assertArenaTreatmentPreflight(input: ArenaTreatmentActivationInput): string {
   const metadata = readArenaTreatmentMetadata(input.treatmentRoot);
   if (!metadata.supportedAdapterKinds.includes(input.hostKind)) {
@@ -1169,9 +1169,9 @@ function assertArenaTreatmentPreflight(input: ArenaTreatmentActivationInput): st
     ]);
   }
   const launcher = arenaTreatmentLauncher(input.treatmentRoot);
-  if (!Number.isInteger(input.timeoutMs) || input.timeoutMs <= 0) {
+  if (invalidArenaActivationTimeout(input.timeoutMs)) {
     invalid('arena.activation_invalid', 'arena treatment activation', [
-      issue('timeoutMs', 'must be a positive integer timeout'),
+      issue('timeoutMs', 'must be a positive integer within the host timer bound'),
     ]);
   }
   const pristineIssues = activationPristineIssues(input);
@@ -1193,6 +1193,14 @@ async function runArenaTreatmentActivation(input: ArenaTreatmentActivationInput,
 
 function pinnedWorkspaceRevision(workspaceDir: string): string {
   return gitIsolated(['-C', workspaceDir, 'rev-parse', 'HEAD'], workspaceDir).trim();
+}
+
+function workspaceGitMetadataSnapshot(workspaceDir: string) {
+  const gitDir = resolve(
+    workspaceDir,
+    gitIsolated(['-C', workspaceDir, 'rev-parse', '--git-dir'], workspaceDir).trim()
+  );
+  return arenaGitMetadataSnapshot({ gitDir });
 }
 
 function activationRepositoryStateIssues(
@@ -1219,6 +1227,19 @@ function activationRepositoryStateIssues(
   return [...revisionIssues, ...flagIssues];
 }
 
+function assertActivationOutputSecretClean(input: ArenaTreatmentActivationInput): void {
+  const scan = scanArenaOutputForSecrets({ outputDir: input.outputDir, secrets: input.secrets });
+  if (scan.exposedNames.length > 0) {
+    invalid(
+      'arena.secret_exposure',
+      'arena treatment activation',
+      scan.exposedNames.map(name =>
+        issue(name, 'activation output contains exact credential bytes')
+      )
+    );
+  }
+}
+
 function assertArenaTreatmentProcess(
   wait: Awaited<ReturnType<typeof waitArenaProtocolProcess>>
 ): void {
@@ -1233,7 +1254,7 @@ function activationSecretScan(
   input: ArenaTreatmentActivationInput,
   activation: ArenaTreatmentActivation
 ) {
-  const secrets = input.secrets ?? [];
+  const secrets = input.secrets;
   const scan = scanArenaOutputForSecrets({ outputDir: input.outputDir, secrets });
   const declaredScan = activationDeclaredSecretScan({ activation, ...input, secrets });
   const exposedNames = [...new Set([...scan.exposedNames, ...declaredScan.exposedNames])].sort(
@@ -1272,11 +1293,25 @@ export async function activateArenaTreatment(
 ): Promise<ArenaTreatmentActivation> {
   const launcher = assertArenaTreatmentPreflight(input);
   const pinnedRevision = pinnedWorkspaceRevision(input.workspaceDir);
+  const gitBefore = workspaceGitMetadataSnapshot(input.workspaceDir);
+  if (gitBefore.issues.length > 0) {
+    invalid('arena.activation_invalid', 'arena treatment activation', gitBefore.issues);
+  }
   const wait = await runArenaTreatmentActivation(input, launcher);
+  const rootIssues = activationRootIssues(input);
+  if (rootIssues.length > 0) {
+    invalid('arena.activation_invalid', 'arena treatment activation', rootIssues);
+  }
+  assertActivationOutputSecretClean(input);
   assertArenaTreatmentProcess(wait);
   const repositoryIssues = activationRepositoryStateIssues(input.workspaceDir, pinnedRevision);
-  if (repositoryIssues.length > 0) {
-    invalid('arena.activation_invalid', 'arena treatment activation', repositoryIssues);
+  const metadataIssues = arenaActivationGitMetadataIssues(
+    gitBefore,
+    workspaceGitMetadataSnapshot(input.workspaceDir)
+  );
+  const auditIssues = [...repositoryIssues, ...metadataIssues];
+  if (auditIssues.length > 0) {
+    invalid('arena.activation_invalid', 'arena treatment activation', auditIssues);
   }
   const activation = readArenaTreatmentActivation(join(input.outputDir, ARENA_ACTIVATION_FILE));
   validateArenaTreatmentEvidence(input, activation);

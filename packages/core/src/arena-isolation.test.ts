@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -210,7 +211,13 @@ test('run environment rejects missing credentials and activation rebinding', () 
     );
     assert.throws(
       () => buildArenaRunEnvironment({ ...environmentInput(root), credentialEnv: ['PATH'] }),
-      /must not rebind runner-controlled environment/
+      error =>
+        error instanceof ArenaIsolationError &&
+        error.issues.some(
+          row =>
+            row.path === 'credentialEnv.PATH' &&
+            row.message === 'credentials must not rebind runner-controlled environment'
+        )
     );
     assert.throws(
       () =>
@@ -267,9 +274,17 @@ test('bare eligibility rejects bro executables and bro-specific provisioning onl
       pathValue: [cleanToolchain, broToolchain].join(delimiter),
       provisionedFiles: ['.bro/hooks/run.sh', 'bro.config.json'],
     });
-    const messages = issues.map(row => row.message).join('\n');
-    assert.match(messages, /must not expose a bro executable/);
-    assert.match(messages, /must not provision bro config, hooks, or instructions/);
+    assert.deepEqual(issues, [
+      {
+        path: '.bro/hooks/run.sh',
+        message: 'bare cells must not provision bro config, hooks, or instructions',
+      },
+      { path: 'PATH.1', message: 'bare cells must not expose a bro executable' },
+      {
+        path: 'bro.config.json',
+        message: 'bare cells must not provision bro config, hooks, or instructions',
+      },
+    ]);
   });
 });
 
@@ -340,6 +355,72 @@ function installAmbientGitHook(root: string, pawned: string): string | undefined
   return hooks;
 }
 
+function assertDetachedIndependentClone(input: {
+  source: string;
+  workspace: string;
+  revision: string;
+}): void {
+  assert.equal(existsSync(join(input.workspace, '.git', 'objects', 'info', 'alternates')), false);
+  if (process.platform !== 'win32') {
+    const objectName = `${input.revision.slice(0, 2)}/${input.revision.slice(2)}`;
+    assert.notEqual(
+      statSync(join(input.source, '.git', 'objects', objectName)).ino,
+      statSync(join(input.workspace, '.git', 'objects', objectName)).ino
+    );
+  }
+  assert.equal(readFileSync(join(input.workspace, 'file.txt'), 'utf8'), 'canonical\n');
+  const head = execFileSync('git', ['-C', input.workspace, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  assert.equal(head, input.revision);
+  const branch = execFileSync('git', ['-C', input.workspace, 'branch', '--show-current'], {
+    encoding: 'utf8',
+  }).trim();
+  assert.equal(branch, '');
+}
+
+function assertCloneRejectsOccupiedTargets(input: {
+  source: string;
+  runRoot: string;
+  revision: string;
+}): void {
+  assert.throws(() =>
+    cloneArenaWorkspace({
+      sourceDir: input.source,
+      workspaceDir: join(input.runRoot, 'other'),
+      revision: REVISION_ZERO,
+    })
+  );
+  mkdirSync(join(input.runRoot, 'occupied'));
+  assert.throws(
+    () =>
+      cloneArenaWorkspace({
+        sourceDir: input.source,
+        workspaceDir: join(input.runRoot, 'occupied'),
+        revision: input.revision,
+      }),
+    error =>
+      error instanceof ArenaIsolationError &&
+      error.issues.some(
+        row =>
+          row.path === 'workspace' &&
+          row.message === 'clone target must be absent before the independent clone is created'
+      )
+  );
+  if (process.platform !== 'win32') {
+    symlinkSync(input.source, join(input.runRoot, 'linked-target'), 'dir');
+    assert.throws(
+      () =>
+        cloneArenaWorkspace({
+          sourceDir: input.source,
+          workspaceDir: join(input.runRoot, 'linked-target'),
+          revision: input.revision,
+        }),
+      ArenaIsolationError
+    );
+  }
+}
+
 test('workspace clone is detached at the pinned revision with an independent object store', () => {
   withTemp(root => {
     const { source, revision } = initGitRepo(root);
@@ -369,23 +450,8 @@ test('workspace clone is detached at the pinned revision with an independent obj
       }
     }
     assert.equal(existsSync(pawned), false);
-    assert.equal(existsSync(join(workspace, '.git', 'objects', 'info', 'alternates')), false);
-    assert.equal(readFileSync(join(workspace, 'file.txt'), 'utf8'), 'canonical\n');
-    const head = execFileSync('git', ['-C', workspace, 'rev-parse', 'HEAD'], {
-      encoding: 'utf8',
-    }).trim();
-    assert.equal(head, revision);
-    const branch = execFileSync('git', ['-C', workspace, 'branch', '--show-current'], {
-      encoding: 'utf8',
-    }).trim();
-    assert.equal(branch, '');
-    assert.throws(() =>
-      cloneArenaWorkspace({
-        sourceDir: source,
-        workspaceDir: join(runRoot, 'other'),
-        revision: REVISION_ZERO,
-      })
-    );
+    assertDetachedIndependentClone({ source, workspace, revision });
+    assertCloneRejectsOccupiedTargets({ source, runRoot, revision });
   });
 });
 
@@ -521,6 +587,7 @@ test('treatment activation executes the fixed transparent command and validates 
       outputDir: output,
       env: { PATH: process.env.PATH ?? '' },
       timeoutMs: 5_000,
+      secrets: [],
     });
     assert.equal(activation.env.ARENA_FIXTURE, 'on');
     assert.equal(readFileSync(join(workspace, 'activated.txt'), 'utf8'), 'activated\n');
@@ -567,12 +634,18 @@ test('treatment activation executes the fixed transparent command and validates 
         outputDir: badOutput,
         env: { PATH: process.env.PATH ?? '' },
         timeoutMs: 5_000,
+        secrets: [],
       }),
       error =>
         error instanceof ArenaIsolationError &&
         error.issues.some(
           row =>
             row.path === 'workspace/ignored.txt' &&
+            row.message === 'activation write was not declared in filesWritten'
+        ) &&
+        error.issues.some(
+          row =>
+            row.path === 'home/undeclared' &&
             row.message === 'activation write was not declared in filesWritten'
         )
     );
@@ -608,6 +681,56 @@ test('treatment activation executes the fixed transparent command and validates 
         secrets: [{ name: 'HOST_SPECIFIC_TOKEN', value: 'super-secret-value' }],
       }),
       error => error instanceof ArenaIsolationError && error.code === 'arena.secret_exposure'
+    );
+
+    const gitTreatment = join(root, 'git-treatment');
+    mkdirSync(join(gitTreatment, 'bin'), { recursive: true });
+    writeFileSync(
+      join(gitTreatment, 'arena-treatment.json'),
+      readFileSync(join(treatment, 'arena-treatment.json'))
+    );
+    const gitLauncher = join(gitTreatment, 'bin', 'arena-treatment');
+    writeFileSync(
+      gitLauncher,
+      `${ACTIVATION_SCRIPT}\ngit -C "$workspace" config arena.activation mutated\n`
+    );
+    chmodSync(gitLauncher, 0o755);
+    const gitWorkspace = join(root, 'git-workspace');
+    const gitHome = join(root, 'git-home');
+    const gitOutput = join(root, 'git-activation');
+    mkdirSync(gitWorkspace);
+    execFileSync('git', ['init', '-q', gitWorkspace]);
+    execFileSync('git', [
+      '-C',
+      gitWorkspace,
+      '-c',
+      'user.name=arena-test',
+      '-c',
+      'user.email=arena@example.invalid',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'baseline',
+    ]);
+    mkdirSync(gitHome);
+    mkdirSync(gitOutput);
+    await assert.rejects(
+      activateArenaTreatment({
+        treatmentRoot: gitTreatment,
+        workspaceDir: gitWorkspace,
+        homeDir: gitHome,
+        hostKind: 'codex',
+        outputDir: gitOutput,
+        env: { PATH: process.env.PATH ?? '' },
+        timeoutMs: 5_000,
+        secrets: [],
+      }),
+      error =>
+        error instanceof ArenaIsolationError &&
+        error.issues.some(
+          row =>
+            row.path === '.git/config' && row.message === 'activation must not mutate git metadata'
+        )
     );
   });
 });

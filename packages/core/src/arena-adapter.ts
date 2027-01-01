@@ -27,13 +27,7 @@ import {
   sortedArenaWireIssues,
   zodArenaIssues,
 } from './arena-wire.ts';
-import {
-  IoFileTooLargeError,
-  ioLstatKind,
-  ioPathKind,
-  ioReadDirRaw,
-  ioReadRegularFileBytes,
-} from './io.ts';
+import { IoFileTooLargeError, ioLstatKind, ioReadDirRaw, ioReadRegularFileBytes } from './io.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 
 export const ARENA_ADAPTER_METADATA_FILE = 'arena-adapter.json';
@@ -45,6 +39,7 @@ export const ARENA_RUN_SPEC_MAX_BYTES = 256 * 1024;
 export const ARENA_RESULT_MAX_BYTES = 1024 * 1024;
 export const ARENA_EVENTS_MAX_BYTES = 16 * 1024 * 1024;
 export const ARENA_OUTPUT_SCAN_MAX_BYTES = 64 * 1024 * 1024;
+export const ARENA_OUTPUT_SCAN_MAX_ENTRIES = 20_000;
 
 /** Adapter kinds named by BRO-70 v1. The grammar accepts future kinds;
  *  this list is reporting vocabulary, not a dispatch branch. */
@@ -89,8 +84,16 @@ export const ARENA_RUN_CONTROL_ENV = Object.freeze([
   'XDG_STATE_HOME',
 ] as const);
 
+/** Environment-name equality at the process boundary. Windows treats
+ *  environment variables case-insensitively; POSIX preserves case. */
+export function arenaEnvNamesEqual(left: string, right: string): boolean {
+  return process.platform === 'win32' ? left.toUpperCase() === right.toUpperCase() : left === right;
+}
+
 export function isArenaRunControlEnvName(name: string): boolean {
-  return (ARENA_RUN_CONTROL_ENV as readonly string[]).includes(name);
+  return (ARENA_RUN_CONTROL_ENV as readonly string[]).some(control =>
+    arenaEnvNamesEqual(control, name)
+  );
 }
 
 export interface ArenaAdapterIssue {
@@ -528,7 +531,14 @@ export function parseArenaEventsJsonl(text: string): ArenaAdapterEvent[] {
 }
 
 export function readArenaAdapterEvents(path: string): ArenaAdapterEvent[] {
-  const bytes = ioReadRegularFileBytes(path, { maxBytes: ARENA_EVENTS_MAX_BYTES }).bytes;
+  let bytes: Buffer;
+  try {
+    bytes = ioReadRegularFileBytes(path, { maxBytes: ARENA_EVENTS_MAX_BYTES }).bytes;
+  } catch (error) {
+    invalid('arena.events_invalid', 'arena events', [
+      issue(path, error instanceof Error ? error.message : 'must be readable bounded evidence'),
+    ]);
+  }
   let text: string;
   try {
     text = UTF8_FATAL.decode(bytes);
@@ -612,9 +622,7 @@ function logicalSessionIssues(
     ...(eventIds.length <= 1
       ? []
       : [issue('data.sessionId', 'events must belong to exactly one logical session')]),
-    ...(result.sessionId !== null &&
-    eventIds.length > 0 &&
-    eventIds.every(sessionId => sessionId !== result.sessionId)
+    ...(result.sessionId !== null && eventIds.every(sessionId => sessionId !== result.sessionId)
       ? [issue('sessionId', 'event session ids must match the completed result session')]
       : []),
     ...(result.sessionId === null && eventIds.length > 0
@@ -827,18 +835,24 @@ function scanOneFile(input: {
   relative: string;
   secrets: readonly { name: string; value: string }[];
   maxBytes: number;
-}): ArenaSecretScan & { bytesScanned: number } {
+}): ArenaSecretScan & { bytesScanned: number; tooLarge: boolean } {
   try {
     const bytes = ioReadRegularFileBytes(input.path, { maxBytes: input.maxBytes }).bytes;
     return {
       exposedNames: uniqueSorted(scanBuffer(bytes, input.secrets)),
       issues: [],
       bytesScanned: bytes.length,
+      tooLarge: false,
     };
   } catch (error) {
-    const message =
-      error instanceof IoFileTooLargeError ? error.message : 'must be readable regular evidence';
-    return { exposedNames: [], issues: [issue(input.relative, message)], bytesScanned: 0 };
+    const tooLarge = error instanceof IoFileTooLargeError;
+    const message = tooLarge ? error.message : 'must be readable regular evidence';
+    return {
+      exposedNames: [],
+      issues: [issue(input.relative, message)],
+      bytesScanned: 0,
+      tooLarge,
+    };
   }
 }
 
@@ -855,6 +869,8 @@ interface OutputScanState {
   exposed: string[];
   issues: ArenaAdapterIssue[];
   bytesScanned: number;
+  entriesSeen: number;
+  overflowed: boolean;
   secrets: readonly { name: string; value: string }[];
 }
 
@@ -898,6 +914,7 @@ function outputEntryKind(
 
 function scanOutputFile(state: OutputScanState, input: { path: string; relative: string }): void {
   if (state.bytesScanned >= ARENA_OUTPUT_SCAN_MAX_BYTES) {
+    state.overflowed = true;
     state.issues.push(
       issue(input.relative, `output evidence exceeds ${ARENA_OUTPUT_SCAN_MAX_BYTES} scanned bytes`)
     );
@@ -912,6 +929,7 @@ function scanOutputFile(state: OutputScanState, input: { path: string; relative:
   state.bytesScanned += scan.bytesScanned;
   state.exposed.push(...scan.exposedNames);
   state.issues.push(...scan.issues);
+  if (scan.tooLarge) state.overflowed = true;
 }
 
 function invalidOutputEntryKind(kind: ReturnType<typeof ioLstatKind>): boolean {
@@ -924,6 +942,14 @@ function visitOutputEntry(
   current: { path: string; relative: string },
   row: { name: string | undefined }
 ): void {
+  state.entriesSeen += 1;
+  if (state.entriesSeen > ARENA_OUTPUT_SCAN_MAX_ENTRIES) {
+    state.overflowed = true;
+    state.issues.push(
+      issue(current.relative, `output evidence exceeds ${ARENA_OUTPUT_SCAN_MAX_ENTRIES} entries`)
+    );
+    return;
+  }
   if (row.name === undefined) {
     state.issues.push(issue(current.relative, 'output filenames must be valid UTF-8'));
     return;
@@ -957,14 +983,19 @@ export function scanArenaOutputForSecrets(input: {
     exposed: [],
     issues: [],
     bytesScanned: 0,
+    entriesSeen: 0,
+    overflowed: false,
     secrets: input.secrets,
   };
-  while (state.pending.length > 0) {
+  while ([state.pending.length > 0, !state.overflowed].every(Boolean)) {
     const current = state.pending.pop();
     if (current === undefined) break;
     const part = readOutputEntries(current);
     state.issues.push(...part.issues);
-    for (const row of part.rows) visitOutputEntry(state, current, row);
+    for (const row of part.rows) {
+      if (state.overflowed) break;
+      visitOutputEntry(state, current, row);
+    }
   }
   return { exposedNames: uniqueSorted(state.exposed), issues: sortedIssues(state.issues) };
 }
@@ -1005,7 +1036,7 @@ export interface ArenaAdapterInvocationInput {
   outputDir: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
-  secrets?: readonly { name: string; value: string }[];
+  secrets: readonly { name: string; value: string }[];
 }
 
 function invalidArenaAdapterTimeout(timeoutMs: number): boolean {
@@ -1014,9 +1045,24 @@ function invalidArenaAdapterTimeout(timeoutMs: number): boolean {
   );
 }
 
+function arenaOutputRootIssues(outputDir: string): ArenaAdapterIssue[] {
+  let kind: ReturnType<typeof ioLstatKind>;
+  try {
+    kind = ioLstatKind(outputDir);
+  } catch {
+    return [issue('output', 'output root must remain an accessible real directory')];
+  }
+  return [kind.directory, !kind.symbolicLink].every(Boolean)
+    ? []
+    : [issue('output', 'output root must be a real directory, never a link or replacement')];
+}
+
 function assertAdapterOutputPristine(outputDir: string): void {
-  if ([ioPathKind(outputDir) === 'directory', ioReadDirRaw(outputDir).length === 0].every(Boolean))
-    return;
+  const rootIssues = arenaOutputRootIssues(outputDir);
+  if (rootIssues.length > 0) {
+    invalid('arena.output_invalid', 'arena adapter output', rootIssues);
+  }
+  if (ioReadDirRaw(outputDir).length === 0) return;
   invalid('arena.output_invalid', 'arena adapter output', [
     issue('output', 'must be an existing empty directory before adapter invocation'),
   ]);
@@ -1060,11 +1106,18 @@ function adapterInvocationOutcome(input: {
   spec: ArenaRunSpec;
   wait: Awaited<ReturnType<typeof waitArenaProtocolProcess>>;
 }): ArenaAdapterInvocationResult {
-  const inspection = inspectArenaAdapterOutput(input.invocation.outputDir, input.spec);
-  const secretScan = scanArenaOutputForSecrets({
-    outputDir: input.invocation.outputDir,
-    secrets: input.invocation.secrets ?? [],
-  });
+  const rootIssues = arenaOutputRootIssues(input.invocation.outputDir);
+  const inspection =
+    rootIssues.length > 0
+      ? { result: undefined, events: [], issues: rootIssues }
+      : inspectArenaAdapterOutput(input.invocation.outputDir, input.spec);
+  const secretScan =
+    rootIssues.length > 0
+      ? { exposedNames: [], issues: [] }
+      : scanArenaOutputForSecrets({
+          outputDir: input.invocation.outputDir,
+          secrets: input.invocation.secrets,
+        });
   const secretExposure = secretScan.exposedNames.length > 0;
   const terminalClass = classifyArenaAdapterOutcome({
     exitCode: input.wait.completion.code,
@@ -1109,12 +1162,30 @@ function containsAsciiToken(bytes: Buffer, token: string): boolean {
   const needle = Buffer.from(token, 'utf8');
   let offset = bytes.indexOf(needle);
   while (offset !== -1) {
-    const before = bytes.at(offset - 1);
+    const before = offset === 0 ? undefined : bytes.at(offset - 1);
     const after = bytes.at(offset + needle.length);
     if (!asciiTokenByte(before) && !asciiTokenByte(after)) return true;
     offset = bytes.indexOf(needle, offset + 1);
   }
   return false;
+}
+
+function arenaTaskPackageShapeIssues(rows: readonly { arm: string }[]): ArenaAdapterIssue[] {
+  const present = new Set(rows.map(row => row.arm));
+  const expected = new Set<string>(ARENA_ARMS);
+  return [
+    ...duplicateArenaValues(rows.map(row => row.arm)).map(arm =>
+      issue(arm, 'a block must not contain duplicate arm packages')
+    ),
+    ...ARENA_ARMS.flatMap(arm =>
+      present.has(arm) ? [] : [issue(arm, 'a block must contain exactly one package for every arm')]
+    ),
+    ...rows.flatMap(row =>
+      expected.has(row.arm)
+        ? []
+        : [issue(row.arm, 'task package arm must be one of the frozen BRO-70 arms')]
+    ),
+  ];
 }
 
 /** Byte-level task-package comparison across the three arms in one block.
@@ -1136,5 +1207,5 @@ export function arenaTaskPackageIssues(input: {
       ? [issue('task', `task package must not disclose arm label ${arm}`)]
       : []
   );
-  return sortedIssues([...equality, ...disclosure]);
+  return sortedIssues([...arenaTaskPackageShapeIssues(input.arms), ...equality, ...disclosure]);
 }

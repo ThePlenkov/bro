@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
   ARENA_ADAPTER_METADATA_FILE,
   ARENA_EVENTS_FILE,
+  ARENA_OUTPUT_SCAN_MAX_BYTES,
   ARENA_RESULT_FILE,
   ArenaAdapterError,
   type ArenaAdapterEvent,
@@ -239,6 +248,13 @@ test('result schema keeps unknown telemetry explicit and rejects zero-like usage
 test('events validate one logical ordered session and run identity', () => {
   const result = resultFixture();
   assert.deepEqual(arenaAdapterEvidenceIssues({ result, events: validEvents() }), []);
+  const noSessionIds = validEvents().map(row => ({ ...row, data: {} }));
+  assert.match(
+    arenaAdapterEvidenceIssues({ result, events: noSessionIds })
+      .map(row => row.message)
+      .join('\n'),
+    /must match the completed result session/
+  );
   const rows = validEvents();
   assert.deepEqual(
     parseArenaEventsJsonl(rows.map(row => JSON.stringify(row)).join('\n') + '\n'),
@@ -372,6 +388,28 @@ test('secret scanning finds exact credential bytes anywhere below output', () =>
   });
 });
 
+test('output secret scanning fails closed at the byte-evidence bound', () => {
+  withTemp(root => {
+    const output = join(root, 'output');
+    mkdirSync(output);
+    const huge = join(output, 'a-huge.bin');
+    writeFileSync(huge, 'x');
+    truncateSync(huge, ARENA_OUTPUT_SCAN_MAX_BYTES + 1);
+    writeFileSync(join(output, 'z-later.log'), 'super-secret-value');
+    const scan = scanArenaOutputForSecrets({
+      outputDir: output,
+      secrets: [{ name: 'HOST_SPECIFIC_TOKEN', value: 'super-secret-value' }],
+    });
+    assert.deepEqual(scan.exposedNames, []);
+    assert.deepEqual(scan.issues, [
+      {
+        path: 'a-huge.bin',
+        message: `regular file exceeds ${ARENA_OUTPUT_SCAN_MAX_BYTES} bytes`,
+      },
+    ]);
+  });
+});
+
 test('task packages compare bytes and detect arm-label disclosure without substring false positives', () => {
   const prompt = Buffer.from('Fix the comparator and compare behavior.\n');
   const criteria = Buffer.from('{"checks":[]}\n');
@@ -397,6 +435,22 @@ test('task packages compare bytes and detect arm-label disclosure without substr
       .map(row => row.message)
       .join('\n'),
     /must not disclose arm label/
+  );
+  const leadingDisclosure = identical.map(row => ({
+    ...row,
+    prompt: Buffer.from('bare fixes the bug'),
+  }));
+  assert.match(
+    arenaTaskPackageIssues({ arms: leadingDisclosure })
+      .map(row => row.message)
+      .join('\n'),
+    /must not disclose arm label bare/
+  );
+  assert.match(
+    arenaTaskPackageIssues({ arms: identical.slice(0, 2) })
+      .map(row => row.message)
+      .join('\n'),
+    /exactly one package for every arm/
   );
 });
 
@@ -443,6 +497,7 @@ test('invokeArenaAdapter accepts completion evidence even when the launcher exit
       outputDir: join(root, 'output'),
       env: { FIXTURE_EXIT: '7' },
       timeoutMs: 30_000,
+      secrets: [],
     });
     assert.equal(outcome.exitCode, 7);
     assert.equal(outcome.timedOut, false);
@@ -474,11 +529,20 @@ setInterval(() => {}, 1000);
       outputDir: join(root, 'output'),
       env: {},
       timeoutMs: 1_000,
+      secrets: [],
     });
     assert.equal(outcome.timedOut, true);
     assert.equal(outcome.terminalClass, 'timeout');
     const childPid = Number(readFileSync(join(root, 'output', 'child.pid'), 'utf8'));
-    await new Promise(resolve => setTimeout(resolve, 50));
-    assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+    let childGone = false;
+    for (let attempt = 0; attempt < 40 && !childGone; attempt += 1) {
+      try {
+        process.kill(childPid, 0);
+      } catch {
+        childGone = true;
+      }
+      if (!childGone) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(childGone, true);
   });
 });

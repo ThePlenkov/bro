@@ -32,6 +32,8 @@ export function arenaInfrastructureExecutable(name: ArenaInfrastructureExecutabl
   return path;
 }
 
+export const ARENA_PROCESS_TIMEOUT_MAX_MS = 2_147_483_647;
+
 export interface ArenaProcessCompletion {
   code: number | null;
   error?: Error;
@@ -62,9 +64,9 @@ export function spawnArenaProtocolProcess(input: {
 }
 
 function killArenaProtocolTree(proc: ChildProcess): void {
+  const pid = proc.pid;
   if (process.platform === 'win32') {
-    const pid = proc.pid;
-    if (pid !== undefined) {
+    if (pid !== undefined && pid > 0) {
       spawnSync(arenaInfrastructureExecutable('taskkill'), ['/pid', String(pid), '/T', '/F'], {
         shell: false,
         stdio: 'ignore',
@@ -78,7 +80,15 @@ function killArenaProtocolTree(proc: ChildProcess): void {
     }
     return;
   }
-  killGroup(proc);
+  if (pid !== undefined && pid > 0) {
+    killGroup(proc);
+    return;
+  }
+  try {
+    proc.kill('SIGKILL');
+  } catch {
+    // The direct child is already gone; the missing positive pid cannot target a group.
+  }
 }
 
 export async function waitArenaProtocolProcess(input: {
@@ -86,10 +96,15 @@ export async function waitArenaProtocolProcess(input: {
   done: Promise<ArenaProcessCompletion>;
   timeoutMs: number;
 }): Promise<{ completion: ArenaProcessCompletion; timedOut: boolean }> {
+  if (input.timeoutMs > ARENA_PROCESS_TIMEOUT_MAX_MS) {
+    throw new RangeError(`arena protocol timeout exceeds ${ARENA_PROCESS_TIMEOUT_MAX_MS} ms`);
+  }
   const completionPromise = input.done.then(completion => ({ completion }));
   let timer: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<'timeout'>(resolve => {
-    timer = setTimeout(() => resolve('timeout'), input.timeoutMs);
+    timer = setTimeout(() => {
+      resolve('timeout');
+    }, input.timeoutMs);
   });
   const winner = await Promise.race([completionPromise, timeoutPromise]);
   if (timer !== undefined) clearTimeout(timer);
@@ -97,5 +112,6 @@ export async function waitArenaProtocolProcess(input: {
     killArenaProtocolTree(input.proc);
     return { completion: await input.done, timedOut: true };
   }
+  killArenaProtocolTree(input.proc);
   return { completion: winner.completion, timedOut: false };
 }

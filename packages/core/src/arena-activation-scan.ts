@@ -1,0 +1,301 @@
+/** arena-activation-scan — bounded post-activation filesystem and git-control
+ *  audits. These helpers return evidence issues only; treatment trust,
+ *  activation orchestration, and error taxonomy remain in arena-isolation. */
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { ARENA_OUTPUT_SCAN_MAX_BYTES } from './arena-adapter.ts';
+import { sortedArenaWireIssues, type ArenaWireIssue } from './arena-wire.ts';
+import { ioLstatKind, ioReadDirRaw, ioReadRegularFileBytes } from './io.ts';
+import { comparePathBytes } from './tree-manifest.ts';
+
+const ACTIVATION_TREE_SCAN_MAX_ENTRIES = 20_000;
+const ACTIVATION_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function scanIssue(input: { path: string; message: string }): ArenaWireIssue {
+  return input;
+}
+
+function activationEntryName(raw: Buffer): string | undefined {
+  try {
+    return ACTIVATION_UTF8.decode(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ArenaActivationTreeScan {
+  files: string[];
+  issues: ArenaWireIssue[];
+}
+
+interface ActivationScanState {
+  files: string[];
+  issues: ArenaWireIssue[];
+  pending: string[];
+  entriesSeen: number;
+  overflowed: boolean;
+}
+
+function scanActivationEntry(input: {
+  state: ActivationScanState;
+  label: string;
+  current: string;
+  currentPath: string;
+  entry: ReturnType<typeof ioReadDirRaw>[number];
+}): void {
+  const name = activationEntryName(input.entry.name);
+  if (name === undefined) {
+    input.state.issues.push(
+      scanIssue({
+        path: input.label,
+        message: 'activation write-tree names must be valid UTF-8',
+      })
+    );
+    return;
+  }
+  const child = input.current === '' ? name : `${input.current}/${name}`;
+  let kind: ReturnType<typeof ioLstatKind>;
+  try {
+    kind = ioLstatKind(join(input.currentPath, name));
+  } catch {
+    input.state.issues.push(
+      scanIssue({
+        path: `${input.label}/${child}`,
+        message: 'activation write-tree entry changed during audit',
+      })
+    );
+    return;
+  }
+  if (kind.directory) {
+    input.state.pending.push(child);
+  } else if (kind.regularFile) {
+    input.state.files.push(child);
+  } else {
+    input.state.issues.push(
+      scanIssue({
+        path: `${input.label}/${child}`,
+        message: 'activation writes must be regular files, never links or devices',
+      })
+    );
+  }
+}
+
+function scanActivationDirectory(input: {
+  state: ActivationScanState;
+  root: string;
+  label: string;
+  current: string;
+}): void {
+  const currentPath =
+    input.current === '' ? input.root : join(input.root, ...input.current.split('/'));
+  let entries: ReturnType<typeof ioReadDirRaw>;
+  try {
+    entries = ioReadDirRaw(currentPath);
+    entries.sort((left, right) => Buffer.compare(left.name, right.name));
+  } catch {
+    input.state.issues.push(
+      scanIssue({
+        path: input.label,
+        message: 'activation write root must remain readable',
+      })
+    );
+    return;
+  }
+  for (const entry of entries) {
+    input.state.entriesSeen += 1;
+    if (input.state.entriesSeen > ACTIVATION_TREE_SCAN_MAX_ENTRIES) {
+      input.state.overflowed = true;
+      return;
+    }
+    scanActivationEntry({ ...input, currentPath, entry });
+  }
+}
+
+/** Enumerate a treatment write tree without following links. The scan is
+ *  bounded by entry count and byte-order deterministic so repeated runs audit
+ *  the same evidence in the same order. */
+export function scanArenaActivationFiles(input: {
+  root: string;
+  label: string;
+}): ArenaActivationTreeScan {
+  const state: ActivationScanState = {
+    files: [],
+    issues: [],
+    pending: [''],
+    entriesSeen: 0,
+    overflowed: false,
+  };
+  while ([state.pending.length > 0, !state.overflowed].every(Boolean)) {
+    scanActivationDirectory({
+      state,
+      root: input.root,
+      label: input.label,
+      current: state.pending.shift() ?? '',
+    });
+  }
+  const overflowIssues = state.overflowed
+    ? [scanIssue({ path: input.label, message: 'activation write tree exceeds the audit bound' })]
+    : [];
+  const files = state.files;
+  files.sort(comparePathBytes);
+  return {
+    files,
+    issues: [...state.issues, ...overflowIssues],
+  };
+}
+
+export interface ArenaGitMetadataSnapshot {
+  rows: Map<string, string>;
+  issues: ArenaWireIssue[];
+}
+
+interface ArenaGitMetadataScanState {
+  rows: Map<string, string>;
+  issues: ArenaWireIssue[];
+  bytesScanned: number;
+}
+
+function hashGitControlFile(input: {
+  state: ArenaGitMetadataScanState;
+  path: string;
+  relativePath: string;
+}): void {
+  const { state, path, relativePath } = input;
+  if (state.bytesScanned >= ARENA_OUTPUT_SCAN_MAX_BYTES) {
+    state.issues.push(
+      scanIssue({
+        path: `.git/${relativePath}`,
+        message: 'git metadata exceeds the audit byte bound',
+      })
+    );
+    return;
+  }
+  try {
+    const bytes = ioReadRegularFileBytes(path, {
+      maxBytes: ARENA_OUTPUT_SCAN_MAX_BYTES - state.bytesScanned,
+    }).bytes;
+    state.bytesScanned += bytes.length;
+    state.rows.set(relativePath, createHash('sha256').update(bytes).digest('hex'));
+  } catch {
+    state.issues.push(
+      scanIssue({
+        path: `.git/${relativePath}`,
+        message: 'git metadata must remain readable regular files',
+      })
+    );
+  }
+}
+
+function scanGitControlDirectory(input: {
+  state: ArenaGitMetadataScanState;
+  path: string;
+  relativePath: string;
+}): void {
+  const { state, path, relativePath } = input;
+  const scan = scanArenaActivationFiles({ root: path, label: `git/${relativePath}` });
+  state.issues.push(...scan.issues);
+  for (const file of scan.files) {
+    hashGitControlFile({
+      state,
+      path: join(path, ...file.split('/')),
+      relativePath: `${relativePath}/${file}`,
+    });
+  }
+}
+
+function scanGitControlEntry(input: {
+  state: ArenaGitMetadataScanState;
+  gitDir: string;
+  name: string;
+}): void {
+  const { state, gitDir, name } = input;
+  const path = join(gitDir, name);
+  let kind: ReturnType<typeof ioLstatKind>;
+  try {
+    kind = ioLstatKind(path);
+  } catch {
+    state.issues.push(
+      scanIssue({
+        path: `.git/${name}`,
+        message: 'git metadata changed during audit',
+      })
+    );
+    return;
+  }
+  if (kind.directory) {
+    if (name !== 'objects') scanGitControlDirectory({ state, path, relativePath: name });
+  } else if (kind.regularFile) {
+    hashGitControlFile({ state, path, relativePath: name });
+  } else {
+    state.issues.push(
+      scanIssue({
+        path: `.git/${name}`,
+        message: 'git metadata must be regular files or directories',
+      })
+    );
+  }
+}
+
+/** Hash non-object git control files without following links. Object contents
+ *  are already content-addressed and pinned tree state is audited separately;
+ *  links, devices, unreadable entries, and control-file mutations are evidence
+ *  issues rather than silent audit gaps. */
+export function arenaGitMetadataSnapshot(input: { gitDir: string }): ArenaGitMetadataSnapshot {
+  const state: ArenaGitMetadataScanState = {
+    rows: new Map(),
+    issues: [],
+    bytesScanned: 0,
+  };
+  try {
+    const entries = ioReadDirRaw(input.gitDir);
+    entries.sort((left, right) => Buffer.compare(left.name, right.name));
+    for (const entry of entries) {
+      const name = activationEntryName(entry.name);
+      if (name === undefined) {
+        state.issues.push(
+          scanIssue({
+            path: '.git',
+            message: 'git metadata names must be valid UTF-8',
+          })
+        );
+      } else {
+        scanGitControlEntry({ state, gitDir: input.gitDir, name });
+      }
+    }
+  } catch {
+    state.issues.push(
+      scanIssue({ path: '.git', message: 'git metadata root must remain readable' })
+    );
+  }
+  return { rows: state.rows, issues: sortedArenaWireIssues(state.issues) };
+}
+
+function gitMetadataDifferenceIssues(
+  before: ArenaGitMetadataSnapshot,
+  after: ArenaGitMetadataSnapshot
+): ArenaWireIssue[] {
+  const paths = [...new Set([...before.rows.keys(), ...after.rows.keys()])].sort(comparePathBytes);
+  return paths.flatMap(path => {
+    const beforeHash = before.rows.get(path);
+    const afterHash = after.rows.get(path);
+    return beforeHash === afterHash
+      ? []
+      : [
+          scanIssue({
+            path: `.git/${path}`,
+            message: 'activation must not mutate git metadata',
+          }),
+        ];
+  });
+}
+
+export function arenaActivationGitMetadataIssues(
+  before: ArenaGitMetadataSnapshot,
+  after: ArenaGitMetadataSnapshot
+): ArenaWireIssue[] {
+  return sortedArenaWireIssues([
+    ...before.issues,
+    ...after.issues,
+    ...gitMetadataDifferenceIssues(before, after),
+  ]);
+}
