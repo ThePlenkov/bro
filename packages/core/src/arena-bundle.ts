@@ -8,7 +8,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type { ArtifactFetchOptions } from './artifact-context.ts';
 import { materializeRegistryArtifact } from './artifact-fetch.ts';
@@ -40,7 +40,6 @@ import {
   ioRemoveArtifactTree,
   ioRename,
   ioWriteArtifactBytes,
-  ioWriteBytesIfAbsent,
   ioWriteText,
 } from './io.ts';
 import type { ResolutionPlugin } from './resolution.ts';
@@ -49,6 +48,7 @@ import {
   hashPluginTree,
   isManifestRelativePath,
   type ManifestEntry,
+  treeHashOf,
 } from './tree-manifest.ts';
 
 export type ArenaBundleErrorCode =
@@ -106,13 +106,6 @@ export interface ArenaBundleVerification {
   manifest: ArenaExperimentManifest;
 }
 
-export interface ArenaAbortResult {
-  experimentId: string;
-  runId: string;
-  path: string;
-  alreadyAborted: boolean;
-}
-
 export interface ArenaExportResult {
   experimentId: string;
   outputPath: string;
@@ -134,11 +127,16 @@ interface CopiedArtifact {
   record: ArenaArtifactRecord;
 }
 
-const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const EXPORT_MARKER = 'bro-arena-export-v1\n';
+export const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const EXPORT_MARKER_NAME = '.bro-arena-export';
+const EXPORT_MARKER_MAX_BYTES = 256;
+const exportMarkerSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  treeHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
 const ARENA_CONFIG_MAX_BYTES = 1024 * 1024;
 const ARENA_MANIFEST_MAX_BYTES = 1024 * 1024;
-const ARENA_LEDGER_MAX_BYTES = 1024 * 1024;
+export const ARENA_LEDGER_MAX_BYTES = 1024 * 1024;
 const ROOT_ENTRIES = [
   { name: 'inputs', directory: true },
   { name: 'manifest.json', directory: false },
@@ -151,7 +149,7 @@ const INPUT_ENTRIES = [
   { name: 'treatments', directory: true },
   { name: 'verifiers', directory: true },
 ] as const;
-const terminalClassSchema = z.enum(ARENA_TERMINAL_CLASSES);
+export const terminalClassSchema = z.enum(ARENA_TERMINAL_CLASSES);
 const rfc3339Schema = z
   .string()
   .refine(
@@ -179,19 +177,22 @@ const terminalLedgerSchema = z.looseObject({
   terminalClass: terminalClassSchema,
 });
 
-const abortMarkerSchema = z.strictObject({
+export const abortMarkerSchema = z.strictObject({
   schemaVersion: z.literal(1),
+  experimentId: z
+    .string()
+    .refine(isArenaExperimentId, 'must be arena- plus sixteen lowercase hex characters'),
   runId: z.string().refine(isArenaSlug, 'must be a lowercase dashed run id'),
   terminalClass: z.literal('aborted'),
   reason: z.string().refine(value => value.trim() !== '', 'must be non-empty'),
   abortedAt: rfc3339Schema,
 });
 
-function issue(path: string, message: string): ArenaBundleIssue {
+export function issue(path: string, message: string): ArenaBundleIssue {
   return { path, message };
 }
 
-function fail(
+export function fail(
   code: ArenaBundleErrorCode,
   message: string,
   issues: readonly ArenaBundleIssue[] = []
@@ -211,7 +212,7 @@ export function defaultArenaExperimentsRoot(homeDir = homedir()): string {
   return join(homeDir, '.local', 'state', 'bro', 'arena', 'experiments');
 }
 
-function experimentsRoot(options: ArenaSetupOptions): string {
+export function experimentsRoot(options: ArenaSetupOptions): string {
   const root = options.root ?? defaultArenaExperimentsRoot(options.homeDir);
   if (!isAbsolute(root)) throw new TypeError('arena experiments root must be absolute');
   return root;
@@ -329,9 +330,11 @@ function copyVerifiedTree(input: {
   }
 }
 
-function pathContains(input: { parent: string; child: string }): boolean {
+export function pathContains(input: { parent: string; child: string }): boolean {
   const rel = relative(input.parent, input.child);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  if (rel === '') return true;
+  if (isAbsolute(rel)) return false;
+  return rel !== '..' && !rel.startsWith(`..${sep}`);
 }
 
 function assertLocalSourceOutsideStaging(input: {
@@ -341,8 +344,11 @@ function assertLocalSourceOutsideStaging(input: {
 }): void {
   const source = ioRealpath(input.sourceRoot);
   const stage = ioRealpath(input.staging);
-  if (pathContains({ parent: source, child: stage })) {
-    fail('arena.bundle_invalid', 'arena local input contains its own experiment staging root', [
+  const nested =
+    pathContains({ parent: source, child: stage }) ||
+    pathContains({ parent: stage, child: source });
+  if (nested) {
+    fail('arena.bundle_invalid', 'arena local input overlaps its own experiment staging root', [
       issue(
         input.role,
         'choose an input outside the experiments root; recursive inputs cannot freeze'
@@ -439,6 +445,7 @@ function stagingPath(input: { root: string; experimentId: string }): string {
 }
 
 function publishStaging(input: { staging: string; target: string }): boolean {
+  if (lstatKindOrNull(input.target) !== null) return false;
   try {
     ioRename(input.staging, input.target);
     return true;
@@ -594,7 +601,7 @@ interface DirEntryFact {
   file: boolean;
 }
 
-function directoryFacts(input: { path: string }): DirEntryFact[] {
+export function directoryFacts(input: { path: string }): DirEntryFact[] {
   return ioReadDirRaw(input.path)
     .map(entry => ({
       name: decodeEntryName(entry.name),
@@ -767,7 +774,7 @@ export function loadArenaExperiment(
   return verifyArenaExperimentBundle(path, { expectedExperimentId: experimentId });
 }
 
-function parseJsonObjectText(text: string): Record<string, unknown> | null {
+export function parseJsonObjectText(text: string): Record<string, unknown> | null {
   try {
     const value = JSON.parse(text) as unknown;
     return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -778,12 +785,12 @@ function parseJsonObjectText(text: string): Record<string, unknown> | null {
   }
 }
 
-function ledgerTerminalClass(row: Record<string, unknown>): string | null {
+export function ledgerTerminalClass(row: Record<string, unknown>): string | null {
   const value = row.terminalClass;
   return typeof value === 'string' ? value : null;
 }
 
-function readLedgerBytes(input: {
+export function readLedgerBytes(input: {
   ledgerPath: string;
   code: 'arena.bundle_invalid' | 'arena.export_invalid';
 }): Buffer {
@@ -799,256 +806,92 @@ function readLedgerBytes(input: {
   }
 }
 
-function existingTerminal(input: { runRoot: string }): boolean {
-  const ledgerPath = join(input.runRoot, 'ledger.json');
-  if (ioPathKind(ledgerPath) !== 'file') return false;
-  const bytes = readLedgerBytes({ ledgerPath, code: 'arena.bundle_invalid' });
-  let text: string;
+function decodeUtf8(input: { bytes: Buffer; path: string }): string {
   try {
-    text = UTF8_FATAL.decode(bytes);
-  } catch {
-    fail('arena.bundle_invalid', 'arena run ledger is not valid UTF-8', [
-      issue(ledgerPath, 'malformed run evidence is never overridden by abort'),
-    ]);
-  }
-  const row = parseJsonObjectText(text);
-  if (row === null) {
-    fail('arena.bundle_invalid', 'arena run ledger is malformed JSON', [
-      issue(ledgerPath, 'malformed run evidence is never overridden by abort'),
-    ]);
-  }
-  const terminal = ledgerTerminalClass(row);
-  if (terminal === null) return false;
-  if (!terminalClassSchema.safeParse(terminal).success) {
-    fail('arena.bundle_invalid', 'arena run ledger has no valid terminal class', [
-      issue(ledgerPath, 'malformed run evidence is never overridden by abort'),
-    ]);
-  }
-  return true;
-}
-
-function runIdValid(runId: string): boolean {
-  return isArenaSlug(runId);
-}
-
-function findRun(input: { experiment: ArenaBundleVerification; runId: string }): string {
-  if (!runIdValid(input.runId)) {
-    fail('arena.run_unknown', 'arena run id is malformed', [
-      issue(input.runId, 'must be a lowercase dashed run id'),
-    ]);
-  }
-  const runRoot = join(input.experiment.path, 'runs', input.runId);
-  if (ioPathKind(runRoot) !== 'directory' || !ioLstatKind(runRoot).directory) {
-    fail('arena.run_unknown', 'arena run does not exist as a real directory in this experiment', [
-      issue(input.runId, 'missing or non-contained run root'),
-    ]);
-  }
-  return runRoot;
-}
-
-function experimentCandidates(input: { root: string; runId: string }): ArenaBundleVerification[] {
-  if (ioPathKind(input.root) !== 'directory') return [];
-  return directoryFacts({ path: input.root }).flatMap(row => {
-    if (!row.directory || !isArenaExperimentId(row.name)) return [];
-    const runRoot = join(input.root, row.name, 'runs', input.runId);
-    return ioPathKind(runRoot) === 'directory'
-      ? [loadArenaExperiment(row.name, { root: input.root })]
-      : [];
-  });
-}
-
-/** Locate a run by the globally unique run id exposed on the command
- *  surface. A collision is loud ambiguity rather than a nondeterministic
- *  first-match choice. */
-export function locateArenaRun(
-  runId: string,
-  options: ArenaSetupOptions = {}
-): { experiment: ArenaBundleVerification; runRoot: string } {
-  if (!runIdValid(runId)) {
-    fail('arena.run_unknown', 'arena run id is malformed', [
-      issue(runId, 'must be a lowercase dashed run id'),
-    ]);
-  }
-  const root = experimentsRoot(options);
-  const matches = experimentCandidates({ root, runId }).map(experiment => ({
-    experiment,
-    runRoot: join(experiment.path, 'runs', runId),
-  }));
-  if (matches.length === 1)
-    return matches[0] as { experiment: ArenaBundleVerification; runRoot: string };
-  if (matches.length > 1) {
-    fail('arena.run_ambiguous', 'arena run id exists in multiple experiments', [
-      issue(runId, 'run ids must be unique across the experiments root'),
-    ]);
-  }
-  fail('arena.run_unknown', 'arena run does not exist', [issue(runId, 'missing run root')]);
-}
-
-function assertExistingAbortMarker(input: { path: string; runId: string }): void {
-  let row: unknown;
-  try {
-    row = JSON.parse(
-      UTF8_FATAL.decode(
-        ioReadRegularFileBytes(input.path, { maxBytes: ARENA_LEDGER_MAX_BYTES }).bytes
-      )
-    ) as unknown;
-  } catch (err) {
-    fail('arena.bundle_invalid', 'arena abort marker is malformed or oversized', [
-      issue(input.path, (err as Error).message),
-    ]);
-  }
-  const parsed = abortMarkerSchema.safeParse(row);
-  if (!parsed.success || parsed.data.runId !== input.runId) {
-    fail('arena.bundle_invalid', 'arena abort marker does not match schema v1 and its run id', [
-      issue(input.path, 'append-only markers are never overwritten or treated as interchangeable'),
-    ]);
-  }
-}
-
-interface ArenaAbortInput {
-  runId: string;
-  reason: string;
-  now?: () => Date;
-}
-
-function assertAbortMarkerContained(input: { runRoot: string; path: string }): void {
-  const control = dirname(input.path);
-  const sidecars = dirname(control);
-  for (const path of [sidecars, control]) {
-    const kind = lstatKindOrNull(path);
-    if (kind === null) continue;
-    if (!isRealDirectoryKind(kind)) {
-      fail('arena.bundle_invalid', 'arena abort control path is not a real contained directory', [
-        issue(path, 'sidecar control directories must not be symlinks or regular files'),
-      ]);
-    }
-  }
-  const contained = pathContains({
-    parent: ioRealpath(input.runRoot),
-    child: realpathWithMissingTail(control),
-  });
-  if (!contained) {
-    fail('arena.bundle_invalid', 'arena abort control path escapes its run root', [
-      issue(input.path, 'append-only intervention evidence must stay inside the run root'),
-    ]);
-  }
-}
-
-function abortInExperiment(
-  experiment: ArenaBundleVerification,
-  runRoot: string,
-  input: ArenaAbortInput
-): ArenaAbortResult {
-  if (input.reason.trim() === '') {
-    fail('arena.bundle_invalid', 'arena abort reason must be non-empty');
-  }
-  if (existingTerminal({ runRoot })) {
-    fail('arena.run_already_terminal', 'arena run already reached a terminal class', [
-      issue(input.runId, 'terminal rows are never rewritten'),
-    ]);
-  }
-  const marker = {
-    schemaVersion: 1,
-    runId: input.runId,
-    terminalClass: 'aborted',
-    reason: input.reason,
-    abortedAt: (input.now ?? (() => new Date()))().toISOString(),
-  };
-  // Intervention evidence lives below `sidecars/` so export carries it
-  // keyed by run id instead of silently dropping non-ledgered aborts.
-  const path = join(runRoot, 'sidecars', 'control', 'abort.json');
-  assertAbortMarkerContained({ runRoot, path });
-  const written = ioWriteBytesIfAbsent(
-    path,
-    Buffer.from(`${JSON.stringify(marker, null, 2)}\n`, 'utf8'),
-    0o644
-  );
-  if (!written) assertExistingAbortMarker({ path, runId: input.runId });
-  return {
-    experimentId: experiment.experimentId,
-    runId: input.runId,
-    path,
-    alreadyAborted: !written,
-  };
-}
-
-/** Record explicit operator abort as an append-only marker when the
- *  experiment id is already known. The execution plane (BRO-70.2) owns
- *  process termination; this control-plane slice makes the intervention
- *  visible without rewriting ledger data. */
-export function abortArenaRun(input: {
-  experimentId: string;
-  runId: string;
-  reason: string;
-  root?: string;
-  homeDir?: string;
-  now?: () => Date;
-}): ArenaAbortResult {
-  const experiment = loadArenaExperiment(input.experimentId, {
-    ...(input.root === undefined ? {} : { root: input.root }),
-    ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
-  });
-  return abortInExperiment(experiment, findRun({ experiment, runId: input.runId }), input);
-}
-
-/** BRO-70's exact abort surface keys aborts by run id alone. */
-export function abortArenaRunById(input: {
-  runId: string;
-  reason: string;
-  root?: string;
-  homeDir?: string;
-  now?: () => Date;
-}): ArenaAbortResult {
-  const located = locateArenaRun(input.runId, {
-    ...(input.root === undefined ? {} : { root: input.root }),
-    ...(input.homeDir === undefined ? {} : { homeDir: input.homeDir }),
-  });
-  return abortInExperiment(located.experiment, located.runRoot, input);
-}
-
-function decodeUtf8(bytes: Buffer, path: string): string {
-  try {
-    return UTF8_FATAL.decode(bytes);
+    return UTF8_FATAL.decode(input.bytes);
   } catch {
     fail('arena.export_invalid', 'arena export input is not valid UTF-8', [
-      issue(path, 'must be valid UTF-8'),
+      issue(input.path, 'must be valid UTF-8'),
     ]);
   }
 }
 
-function parseExportLedger(runRoot: string, runId: string): Record<string, unknown> | null {
-  const ledgerPath = join(runRoot, 'ledger.json');
-  if (ioPathKind(ledgerPath) !== 'file') return null;
-  const text = decodeUtf8(
-    readLedgerBytes({ ledgerPath, code: 'arena.export_invalid' }),
-    ledgerPath
-  );
+function terminalLedgerData(input: {
+  row: Record<string, unknown>;
+  ledgerPath: string;
+}): z.infer<typeof terminalLedgerSchema> {
+  const parsed = terminalLedgerSchema.safeParse(input.row);
+  if (parsed.success) return parsed.data;
+  const first = parsed.error.issues.at(0);
+  fail('arena.export_invalid', 'arena run ledger fails schema v1 validation', [
+    issue(
+      input.ledgerPath,
+      `${first?.path.join('.') ?? 'ledger'} ${first?.message ?? 'is invalid'}`
+    ),
+  ]);
+}
+
+function assertCanonicalLedger(input: { row: Record<string, unknown>; ledgerPath: string }): void {
+  try {
+    canonicalRfc8785Json(input.row as Parameters<typeof canonicalRfc8785Json>[0]);
+  } catch (err) {
+    fail('arena.export_invalid', 'arena run ledger is not RFC 8785 serializable', [
+      issue(input.ledgerPath, (err as Error).message),
+    ]);
+  }
+}
+
+function assertTerminalLedgerFacts(input: {
+  row: Record<string, unknown>;
+  parsed: z.infer<typeof terminalLedgerSchema>;
+  runId: string;
+  ledgerPath: string;
+}): void {
+  if (input.parsed.runId !== input.runId) {
+    fail('arena.export_invalid', 'arena run ledger run id does not match its run root', [
+      issue(input.ledgerPath, `expected ${input.runId}, found ${input.parsed.runId}`),
+    ]);
+  }
+  assertCanonicalLedger({ row: input.row, ledgerPath: input.ledgerPath });
+  if (
+    Date.parse(input.parsed.finishedAt.toUpperCase()) <
+    Date.parse(input.parsed.startedAt.toUpperCase())
+  ) {
+    fail('arena.export_invalid', 'arena run ledger finish precedes its start', [
+      issue(input.ledgerPath, 'finishedAt must not precede startedAt'),
+    ]);
+  }
+}
+
+function parseExportLedger(input: {
+  runRoot: string;
+  runId: string;
+}): Record<string, unknown> | null {
+  const ledgerPath = join(input.runRoot, 'ledger.json');
+  const ledgerKind = lstatKindOrNull(ledgerPath);
+  if (ledgerKind === null) return null;
+  if (!ledgerKind.regularFile || ledgerKind.symbolicLink) {
+    fail('arena.export_invalid', 'arena run ledger is not a real regular file', [
+      issue(ledgerPath, 'tampered or malformed evidence is never omitted'),
+    ]);
+  }
+  const text = decodeUtf8({
+    bytes: readLedgerBytes({ ledgerPath, code: 'arena.export_invalid' }),
+    path: ledgerPath,
+  });
   const row = parseJsonObjectText(text);
   if (row === null) {
     fail('arena.export_invalid', 'arena run ledger is not a JSON object', [
       issue(ledgerPath, 'malformed ledger'),
     ]);
   }
-  const parsed = terminalLedgerSchema.safeParse(row);
-  if (!parsed.success) {
-    const first = parsed.error.issues.at(0);
-    fail('arena.export_invalid', 'arena run ledger fails schema v1 validation', [
-      issue(ledgerPath, `${first?.path.join('.') ?? 'ledger'} ${first?.message ?? 'is invalid'}`),
-    ]);
-  }
-  if (parsed.data.runId !== runId) {
-    fail('arena.export_invalid', 'arena run ledger run id does not match its run root', [
-      issue(ledgerPath, `expected ${runId}, found ${parsed.data.runId}`),
-    ]);
-  }
-  if (
-    Date.parse(parsed.data.finishedAt.toUpperCase()) <
-    Date.parse(parsed.data.startedAt.toUpperCase())
-  ) {
-    fail('arena.export_invalid', 'arena run ledger finish precedes its start', [
-      issue(ledgerPath, 'finishedAt must not precede startedAt'),
-    ]);
-  }
+  // A ledger without a terminal class is an in-progress attempt, not a
+  // malformed terminal row. Export omits it from row evidence while still
+  // carrying its sidecars; once terminalClass exists, the full terminal
+  // schema is mandatory.
+  if (!Object.hasOwn(row, 'terminalClass')) return null;
+  const parsed = terminalLedgerData({ row, ledgerPath });
+  assertTerminalLedgerFacts({ row, parsed, runId: input.runId, ledgerPath });
   return row;
 }
 
@@ -1092,7 +935,7 @@ function collectExportRuns(experiment: ArenaBundleVerification): ArenaRunExport[
       ]);
     }
     const root = join(runsRoot, row.name);
-    const ledger = parseExportLedger(root, row.name);
+    const ledger = parseExportLedger({ runRoot: root, runId: row.name });
     countSidecarFiles(root, row.name);
     return { runId: row.name, root, row: ledger };
   });
@@ -1113,17 +956,65 @@ function copyMeasuredTree(input: { sourceRoot: string; targetRoot: string; role:
   return tree.entries.length;
 }
 
-function markerBytes(path: string): Buffer | null {
-  const marker = join(path, '.bro-arena-export');
-  return ioPathKind(marker) === 'file' ? ioReadRegularFileBytes(marker).bytes : null;
+function foreignExport(input: { path: string; detail: string }): never {
+  fail('arena.export_exists', 'arena sidecar export path is not an unchanged generated export', [
+    issue(input.path, input.detail),
+  ]);
 }
 
-function isRealDirectoryKind(kind: ReturnType<typeof ioLstatKind>): boolean {
+function exportContentHash(input: { path: string }): string {
+  try {
+    const entries = hashPluginTree(input.path).entries.filter(
+      entry => entry.path !== EXPORT_MARKER_NAME
+    );
+    return treeHashOf(entries);
+  } catch (err) {
+    foreignExport({
+      path: input.path,
+      detail: `generated tree cannot be verified: ${(err as Error).message}`,
+    });
+  }
+}
+
+function exportMarkerText(input: { treeHash: string }): string {
+  return `${JSON.stringify({ schemaVersion: 1, treeHash: input.treeHash })}\n`;
+}
+
+function readExportMarkerHash(input: { path: string }): string {
+  const marker = join(input.path, EXPORT_MARKER_NAME);
+  let text: string;
+  try {
+    const bytes = ioReadRegularFileBytes(marker, { maxBytes: EXPORT_MARKER_MAX_BYTES }).bytes;
+    text = UTF8_FATAL.decode(bytes);
+  } catch (err) {
+    foreignExport({
+      path: marker,
+      detail: `generated marker is unreadable or oversized: ${(err as Error).message}`,
+    });
+  }
+  const parsed = exportMarkerSchema.safeParse(parseJsonObjectText(text));
+  if (!parsed.success) {
+    foreignExport({ path: marker, detail: 'generated marker does not match schema v1' });
+  }
+  return parsed.data.treeHash;
+}
+
+function assertGeneratedExportTree(input: { path: string }): void {
+  const recorded = readExportMarkerHash(input);
+  if (exportContentHash(input) !== recorded) {
+    foreignExport({
+      path: input.path,
+      detail: 'generated tree content changed; refusing to delete unowned content',
+    });
+  }
+}
+
+export function isRealDirectoryKind(kind: ReturnType<typeof ioLstatKind>): boolean {
   if (kind.symbolicLink) return false;
   return kind.directory;
 }
 
-function lstatKindOrNull(path: string): ReturnType<typeof ioLstatKind> | null {
+export function lstatKindOrNull(path: string): ReturnType<typeof ioLstatKind> | null {
   try {
     return ioLstatKind(path);
   } catch (err) {
@@ -1136,11 +1027,10 @@ function lstatKindOrNull(path: string): ReturnType<typeof ioLstatKind> | null {
 function assertReplaceableSidecarRoot(path: string): void {
   const kind = lstatKindOrNull(path);
   if (kind === null) return;
-  const marker = kind.directory && !kind.symbolicLink ? markerBytes(path) : null;
-  if (marker?.equals(Buffer.from(EXPORT_MARKER, 'utf8'))) return;
-  fail('arena.export_exists', 'arena sidecar export path is not a generated arena export', [
-    issue(path, 'refusing to replace operator content'),
-  ]);
+  if (!kind.directory || kind.symbolicLink) {
+    foreignExport({ path, detail: 'refusing to replace operator content' });
+  }
+  assertGeneratedExportTree({ path });
 }
 
 function writeSidecarExport(runs: readonly ArenaRunExport[], outputRoot: string): number {
@@ -1149,7 +1039,6 @@ function writeSidecarExport(runs: readonly ArenaRunExport[], outputRoot: string)
   let count = 0;
   let published = false;
   try {
-    ioWriteText(join(staging, '.bro-arena-export'), EXPORT_MARKER);
     for (const run of runs) {
       const sidecars = realSidecarRoot({ runRoot: run.root, runId: run.runId });
       if (sidecars === null) continue;
@@ -1158,6 +1047,14 @@ function writeSidecarExport(runs: readonly ArenaRunExport[], outputRoot: string)
         targetRoot: join(staging, run.runId),
         role: `sidecars:${run.runId}`,
       });
+    }
+    const desiredHash = exportContentHash({ path: staging });
+    ioWriteText(join(staging, EXPORT_MARKER_NAME), exportMarkerText({ treeHash: desiredHash }));
+    if (
+      lstatKindOrNull(outputRoot) !== null &&
+      exportContentHash({ path: outputRoot }) === desiredHash
+    ) {
+      return count;
     }
     if (ioPathKind(outputRoot) === 'directory') ioRemoveArtifactTree(outputRoot);
     published = publishStaging({ staging, target: outputRoot });
@@ -1176,7 +1073,7 @@ function exportLine(row: Record<string, unknown>): string {
   return `${canonicalRfc8785Json(row as Parameters<typeof canonicalRfc8785Json>[0])}\n`;
 }
 
-function realpathWithMissingTail(path: string): string {
+export function realpathWithMissingTail(path: string): string {
   const missing: string[] = [];
   let cursor = path;
   while (ioPathKind(cursor) === null) {
@@ -1188,30 +1085,40 @@ function realpathWithMissingTail(path: string): string {
   return join(ioRealpath(cursor), ...missing);
 }
 
-function assertReplaceableOutput(path: string, bytes: Buffer): void {
+function outputDiffers(path: string): never {
+  fail('arena.export_exists', 'arena export output differs from the validated rows', [
+    issue(path, 'refusing to replace operator content'),
+  ]);
+}
+
+function readExistingOutput(path: string, bytes: Buffer): Buffer {
+  try {
+    return ioReadRegularFileBytes(path, { maxBytes: bytes.length }).bytes;
+  } catch (err) {
+    if (err instanceof IoFileTooLargeError) outputDiffers(path);
+    throw err;
+  }
+}
+
+function existingOutputMatches(input: {
+  path: string;
+  bytes: Buffer;
+  kind: ReturnType<typeof ioLstatKind>;
+}): boolean {
+  if (input.bytes.length === 0) return input.kind.size === 0;
+  return readExistingOutput(input.path, input.bytes).equals(input.bytes);
+}
+
+function assertReplaceableOutput(path: string, bytes: Buffer): boolean {
   const kind = lstatKindOrNull(path);
-  if (kind === null) return;
+  if (kind === null) return false;
   if (!kind.regularFile || kind.symbolicLink) {
     fail('arena.export_exists', 'arena export output path is not a regular file', [
       issue(path, 'refusing to replace operator content'),
     ]);
   }
-  let existing: Buffer;
-  try {
-    existing = ioReadRegularFileBytes(path, { maxBytes: Math.max(1, bytes.length) }).bytes;
-  } catch (err) {
-    if (err instanceof IoFileTooLargeError) {
-      fail('arena.export_exists', 'arena export output differs from the validated rows', [
-        issue(path, 'refusing to replace operator content'),
-      ]);
-    }
-    throw err;
-  }
-  if (!existing.equals(bytes)) {
-    fail('arena.export_exists', 'arena export output differs from the validated rows', [
-      issue(path, 'refusing to replace operator content'),
-    ]);
-  }
+  if (!existingOutputMatches({ path, bytes, kind })) outputDiffers(path);
+  return true;
 }
 
 /** Validate a frozen bundle and emit deterministic JSONL rows plus a
@@ -1244,12 +1151,14 @@ export function exportArenaExperiment(input: {
   const terminalRuns = runs.flatMap(run => (run.row === null ? [] : [{ row: run.row }]));
   const rowBytes = Buffer.from(terminalRuns.map(run => exportLine(run.row)).join(''), 'utf8');
   assertReplaceableSidecarRoot(sidecarRoot);
-  assertReplaceableOutput(input.outputPath, rowBytes);
+  const outputExists = assertReplaceableOutput(input.outputPath, rowBytes);
   ioEnsureParent(input.outputPath);
   const sidecarFileCount = writeSidecarExport(runs, sidecarRoot);
-  // The JSONL row file is the export's commit point: it is written only
-  // after every sidecar tree has been measured, copied, and republished.
-  ioWriteArtifactBytes(input.outputPath, rowBytes, 0o644);
+  // The JSONL row file is the export's commit point: a missing file is
+  // written only after every sidecar tree has been measured, copied, and
+  // republished. A byte-identical file is already the commit point and is
+  // left untouched rather than truncated and rewritten.
+  if (!outputExists) ioWriteArtifactBytes(input.outputPath, rowBytes, 0o644);
   return {
     experimentId: experiment.experimentId,
     outputPath: input.outputPath,

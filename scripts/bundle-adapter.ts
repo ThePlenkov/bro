@@ -18,7 +18,7 @@ const BRO_CORE = join(ROOT, 'packages/core/src/index.ts');
  *  not reference them must not inherit their validator implementation just
  *  because the core barrel re-exports them. */
 const SIDE_EFFECT_FREE_ARENA_CORE =
-  /[/\\]packages[/\\]core[/\\]src[/\\]arena-(?:manifest|bundle)\.ts$/;
+  /[/\\]packages[/\\]core[/\\]src[/\\]arena-(?:abort|bundle|manifest)\.ts$/;
 
 /** The ownership sentinel every shipped adapter carries. */
 const SENTINEL =
@@ -63,6 +63,7 @@ export async function bundleAdapter(
       },
     },
   });
+  let closed = false;
   try {
     const generated = await bundle.generate({
       format: 'esm',
@@ -74,8 +75,18 @@ export async function bundleAdapter(
     if (chunks.length !== 1 || chunk === undefined) {
       throw new Error(`adapter bundle must produce exactly one chunk, got ${chunks.length}`);
     }
-    return chunk.code;
-  } finally {
+    const code = chunk.code;
     await bundle.close();
+    closed = true;
+    return code;
+  } catch (err) {
+    if (!closed) {
+      try {
+        await bundle.close();
+      } catch {
+        // Cleanup failure must not mask the generation or first close error.
+      }
+    }
+    throw err;
   }
 }

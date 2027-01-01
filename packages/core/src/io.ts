@@ -157,10 +157,20 @@ export function ioWriteBytesIfAbsent(path: string, content: Buffer, mode: 0o644 
     throw err;
   }
   try {
-    fchmodSync(fd, mode);
-    writeFileSync(fd, content);
-  } finally {
-    closeSync(fd);
+    try {
+      fchmodSync(fd, mode);
+      writeFileSync(fd, content);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (err) {
+    try {
+      unlinkSync(path);
+    } catch {
+      // Best-effort cleanup of the file this exclusive create just made;
+      // cleanup failure must not mask the original write failure.
+    }
+    throw err;
   }
   return true;
 }

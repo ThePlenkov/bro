@@ -1,30 +1,32 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
-import { CommandError, hashPluginTree } from '@broject/core';
+import { ArenaBundleError, CommandError, hashPluginTree } from '@broject/core';
 import { runArenaCommand } from './arena.ts';
 
 let runnerServer: Server | undefined;
 let runnerServerRoot = '';
 let runnerArtifactRef: { type: 'tarball'; url: string; sha256: string } | undefined;
 
-function runnerTarball(root: string): { tarball: string; sha256: string } {
+// gzip-compressed POSIX ustar archive containing exactly `payload.txt` with
+// `arena-runner-fixture\n`; committed as data so tests need no host tar binary.
+const RUNNER_TARBALL_BASE64 =
+  'H4sIAAAAAAACAytIrMzJT0zRK6koYaAVMDAwMDAzMcEqDgZGpmjipmamJgwKBgx0AKXFJYlFDAZ0sWsQgsSi1LxE3aLSvLzUIt20zIqS0qJULoZRMApGwSgYBcMdAAAHwjG5AAgAAA==';
+
+function runnerTreeHash(root: string): string {
   const source = join(root, 'runner-source');
   mkdirSync(source, { recursive: true });
-  writeFileSync(join(source, 'payload.txt'), 'cli runner');
-  const tarball = join(root, 'runner.tgz');
-  execFileSync('tar', ['--format=ustar', '-czf', tarball, '-C', source, '.']);
-  return { tarball, sha256: hashPluginTree(source).treeHash };
+  writeFileSync(join(source, 'payload.txt'), 'arena-runner-fixture\n');
+  return hashPluginTree(source).treeHash;
 }
 
 async function startRunnerServer(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'bro-arena-cli-artifact-'));
-  const artifact = runnerTarball(root);
-  const bytes = readFileSync(artifact.tarball);
+  const treeHash = runnerTreeHash(root);
+  const bytes = Buffer.from(RUNNER_TARBALL_BASE64, 'base64');
   const server = createServer((request, response) => {
     if (request.url !== '/runner.tgz') {
       response.statusCode = 404;
@@ -45,7 +47,7 @@ async function startRunnerServer(): Promise<void> {
   runnerArtifactRef = {
     type: 'tarball',
     url: `http://127.0.0.1:${address.port}/runner.tgz`,
-    sha256: artifact.sha256,
+    sha256: treeHash,
   };
 }
 
@@ -67,40 +69,41 @@ function cliRunnerRef(): { type: 'tarball'; url: string; sha256: string } {
 before(startRunnerServer);
 after(stopRunnerServer);
 
-function treeRef(
-  root: string,
-  name: string,
-  bytes: string
-): { type: 'path'; path: string; sha256: string } {
-  const path = join(root, name);
+function treeRef(input: { root: string; name: string; bytes: string }): {
+  type: 'path';
+  path: string;
+  sha256: string;
+} {
+  const path = join(input.root, input.name);
   mkdirSync(path, { recursive: true });
-  writeFileSync(join(path, 'content'), bytes);
+  writeFileSync(join(path, 'content'), input.bytes);
   return { type: 'path', path, sha256: hashPluginTree(path).treeHash };
 }
 
-function writeArenaConfig(root: string): string {
-  const input = join(root, 'input');
-  const ref = (name: string) => treeRef(input, name, `cli-${name}`);
+function writeArenaConfig(input: { root: string }): string {
+  const artifactRoot = join(input.root, 'input');
+  const ref = (input: { name: string }) =>
+    treeRef({ root: artifactRoot, name: input.name, bytes: `cli-${input.name}` });
   const config = {
     schemaVersion: 1,
     seed: 'cli-surface-seed',
     runner: { version: 'cli-runner-v1', artifact: cliRunnerRef() },
-    corpus: { id: 'cli-corpus', artifact: ref('corpus') },
+    corpus: { id: 'cli-corpus', artifact: ref({ name: 'corpus' }) },
     agentEnvironments: [
       {
         id: 'cli-env',
         adapterKind: 'cli-local',
         adapterImplementation: 'cli-adapter-v1',
         modelPin: 'cli-model-v1',
-        adapter: ref('adapter'),
+        adapter: ref({ name: 'adapter' }),
       },
     ],
     treatments: [
       { arm: 'bare', artifact: null },
-      { arm: 'core-only', artifact: ref('core') },
-      { arm: 'plugin-under-test', artifact: ref('plugin') },
+      { arm: 'core-only', artifact: ref({ name: 'core' }) },
+      { arm: 'plugin-under-test', artifact: ref({ name: 'plugin' }) },
     ],
-    verifiers: [{ id: 'cli-verifier', artifact: ref('verifier') }],
+    verifiers: [{ id: 'cli-verifier', artifact: ref({ name: 'verifier' }) }],
     hostImage: 'cli-host@sha256:test',
     processToolchain: { entries: [{ name: 'tool', version: '1.0.0', path: 'bin/tool' }] },
     networkPolicy: { mode: 'offline', enforcement: 'cli-test', allowlist: [] },
@@ -115,15 +118,15 @@ function writeArenaConfig(root: string): string {
       minimumValidRuns: 3,
     },
   };
-  const path = join(root, 'experiment.json');
+  const path = join(input.root, 'experiment.json');
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
   return path;
 }
 
-function terminalLedger(runId: string): Record<string, unknown> {
+function terminalLedger(input: { runId: string }): Record<string, unknown> {
   return {
     schemaVersion: 1,
-    runId,
+    runId: input.runId,
     cellId: 'cli-cell',
     arm: 'bare',
     repeat: 1,
@@ -135,24 +138,64 @@ function terminalLedger(runId: string): Record<string, unknown> {
   };
 }
 
-async function withArenaFixture<T>(fn: (root: string) => Promise<T>): Promise<T> {
+async function withArenaFixture<T>(fn: (input: { root: string }) => Promise<T>): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), 'bro-arena-cli-'));
   try {
-    return await fn(root);
+    return await fn({ root });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-async function withHome<T>(home: string, fn: () => Promise<T>): Promise<T> {
+async function withHome<T>(input: { home: string; fn: () => Promise<T> }): Promise<T> {
   const previous = process.env.HOME;
-  process.env.HOME = home;
+  process.env.HOME = input.home;
   try {
-    return await fn();
+    return await input.fn();
   } finally {
     if (previous === undefined) delete process.env.HOME;
     else process.env.HOME = previous;
   }
+}
+
+function writeTerminalRun(input: { runRoot: string; runId: string }): void {
+  mkdirSync(join(input.runRoot, 'sidecars'), { recursive: true });
+  writeFileSync(
+    join(input.runRoot, 'ledger.json'),
+    JSON.stringify(terminalLedger({ runId: input.runId }))
+  );
+  writeFileSync(join(input.runRoot, 'sidecars', 'artifact.txt'), 'sidecar\n');
+}
+
+function assertAbortMarker(input: {
+  runRoot: string;
+  experimentId: string;
+  runId: string;
+  reason: string;
+}): void {
+  const path = join(input.runRoot, 'sidecars', 'control', 'abort.json');
+  const marker = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  assert.equal(marker.schemaVersion, 1);
+  assert.equal(marker.experimentId, input.experimentId);
+  assert.equal(marker.runId, input.runId);
+  assert.equal(marker.terminalClass, 'aborted');
+  assert.equal(marker.reason, input.reason);
+  assert.equal(typeof marker.abortedAt, 'string');
+}
+
+async function assertAbortRefusals(input: { runRoot: string; experiments: string }): Promise<void> {
+  await assert.rejects(
+    () =>
+      runArenaCommand(['abort', 'run-cli', '--reason', 'too late', '--root', input.experiments]),
+    (error: unknown) =>
+      error instanceof ArenaBundleError && error.code === 'arena.run_already_terminal'
+  );
+  assert.equal(existsSync(join(input.runRoot, 'sidecars', 'control', 'abort.json')), false);
+  await assert.rejects(
+    () =>
+      runArenaCommand(['abort', 'run-missing', '--reason', 'stop', '--root', input.experiments]),
+    (error: unknown) => error instanceof ArenaBundleError && error.code === 'arena.run_unknown'
+  );
 }
 
 async function captureStdout(fn: () => Promise<void>): Promise<string[]> {
@@ -177,6 +220,8 @@ test('arena surface rejects malformed invocations as usage errors', async () => 
     ['abort', 'run-a'],
     ['setup', 'config.json', '--unknown'],
     ['setup', 'config.json', '--reason', 'wrong-command'],
+    ['abort', 'run-a', '--reason', ''],
+    ['run', 'arena-0123456789abcdef', '--json'],
   ]) {
     await assert.rejects(
       () => runArenaCommand(argv),
@@ -186,12 +231,14 @@ test('arena surface rejects malformed invocations as usage errors', async () => 
 });
 
 test('arena setup/run/export/abort exercise the frozen control surface', async () => {
-  await withArenaFixture(async root => {
-    const config = writeArenaConfig(root);
+  await withArenaFixture(async ({ root }) => {
+    const config = writeArenaConfig({ root });
     const experiments = join(root, 'experiments');
-    const setupLines = await withHome(join(root, 'home'), () =>
-      captureStdout(() => runArenaCommand(['setup', config, '--root', experiments, '--json']))
-    );
+    const setupLines = await withHome({
+      home: join(root, 'home'),
+      fn: () =>
+        captureStdout(() => runArenaCommand(['setup', config, '--root', experiments, '--json'])),
+    });
     const setup = JSON.parse(setupLines.join('\n')) as {
       experimentId: string;
       path: string;
@@ -202,13 +249,14 @@ test('arena setup/run/export/abort exercise the frozen control surface', async (
 
     await assert.rejects(
       () => runArenaCommand(['run', setup.experimentId, '--root', experiments]),
-      /No measurement rows were fabricated/
+      (error: unknown) =>
+        error instanceof CommandError &&
+        error.code === 1 &&
+        error.message.includes('No measurement rows were fabricated')
     );
 
     const runRoot = join(setup.path, 'runs', 'run-cli');
-    mkdirSync(join(runRoot, 'sidecars'), { recursive: true });
-    writeFileSync(join(runRoot, 'ledger.json'), JSON.stringify(terminalLedger('run-cli')));
-    writeFileSync(join(runRoot, 'sidecars', 'artifact.txt'), 'sidecar\n');
+    writeTerminalRun({ runRoot, runId: 'run-cli' });
     const output = join(root, 'rows.jsonl');
     const exportLines = await captureStdout(() =>
       runArenaCommand(['export', setup.experimentId, output, '--root', experiments])
@@ -221,12 +269,12 @@ test('arena setup/run/export/abort exercise the frozen control surface', async (
       runArenaCommand(['abort', 'run-stop', '--reason', 'operator stop', '--root', experiments])
     );
     assert.equal(abortLines.at(0), 'run: run-stop');
-    assert.equal(
-      readFileSync(
-        join(setup.path, 'runs', 'run-stop', 'sidecars', 'control', 'abort.json'),
-        'utf8'
-      ).includes('operator stop'),
-      true
-    );
+    assertAbortMarker({
+      runRoot: join(setup.path, 'runs', 'run-stop'),
+      experimentId: setup.experimentId,
+      runId: 'run-stop',
+      reason: 'operator stop',
+    });
+    await assertAbortRefusals({ runRoot, experiments });
   });
 });

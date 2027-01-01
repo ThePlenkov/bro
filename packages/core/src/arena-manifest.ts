@@ -190,13 +190,15 @@ export const arenaExperimentConfigSchema = z.strictObject({
   environmentClass: textSchema,
   timeoutMs: z.number().int().positive(),
   repetitionsPerCell: z.number().int().min(3),
-  randomization: randomizationSchema.default({ algorithm: ARENA_RANDOMIZATION_ALGORITHM }),
-  retryRule: retryRuleSchema.default({
+  randomization: randomizationSchema.default(() => ({
+    algorithm: ARENA_RANDOMIZATION_ALGORITHM as typeof ARENA_RANDOMIZATION_ALGORITHM,
+  })),
+  retryRule: retryRuleSchema.default(() => ({
     automatic: false,
     maxCount: 0,
     retryableClasses: [],
-    costAttribution: 'new-attempt',
-  }),
+    costAttribution: 'new-attempt' as const,
+  })),
   stopCondition: textSchema,
   analysisPlan: analysisPlanSchema,
 });
@@ -285,33 +287,37 @@ function duplicateValues(values: readonly string[]): string[] {
   return [...duplicates].sort(comparePathBytes);
 }
 
+function treatmentArmIssues(
+  treatments: readonly { arm: ArenaArm; artifact: unknown }[],
+  byArm: ReadonlyMap<ArenaArm, number>,
+  arm: ArenaArm
+): ArenaIssue[] {
+  const index = byArm.get(arm);
+  if (index === undefined) return [issue('treatments', `missing required arm ${arm}`)];
+  const artifact = treatments.at(index)?.artifact;
+  const hasArtifact = artifact !== null && artifact !== undefined;
+  if (arm === 'bare' && hasArtifact) {
+    return [issue(`treatments.${index}.artifact`, 'bare must use the null treatment')];
+  }
+  if (arm !== 'bare' && !hasArtifact) {
+    return [issue(`treatments.${index}.artifact`, `${arm} requires a treatment image`)];
+  }
+  return [];
+}
+
 function treatmentIssues(
   treatments: readonly { arm: ArenaArm; artifact: unknown }[]
 ): ArenaIssue[] {
-  const issues: ArenaIssue[] = [];
   const byArm = new Map<ArenaArm, number>();
   treatments.forEach((row, index) => {
     byArm.set(row.arm, index);
   });
-  for (const arm of ARENA_ARMS) {
-    const index = byArm.get(arm);
-    if (index === undefined) {
-      issues.push(issue('treatments', `missing required arm ${arm}`));
-      continue;
-    }
-    const artifact = treatments.at(index)?.artifact;
-    const hasArtifact = artifact !== null && artifact !== undefined;
-    if (arm === 'bare' && hasArtifact) {
-      issues.push(issue(`treatments.${index}.artifact`, 'bare must use the null treatment'));
-    }
-    if (arm !== 'bare' && !hasArtifact) {
-      issues.push(issue(`treatments.${index}.artifact`, `${arm} requires a treatment image`));
-    }
-  }
-  for (const arm of duplicateValues(treatments.map(row => row.arm))) {
-    issues.push(issue('treatments', `duplicate arm ${arm}`));
-  }
-  return issues;
+  return [
+    ...ARENA_ARMS.flatMap(arm => treatmentArmIssues(treatments, byArm, arm)),
+    ...duplicateValues(treatments.map(row => row.arm)).map(arm =>
+      issue('treatments', `duplicate arm ${arm}`)
+    ),
+  ];
 }
 
 function networkIssues(policy: ArenaNetworkPolicy): ArenaIssue[] {
@@ -548,6 +554,9 @@ export function parseArenaExperimentManifest(value: unknown): ArenaExperimentMan
     ...duplicateValues(parsed.data.verifiers.map(row => row.id)).map(id =>
       issue('verifiers', `duplicate verifier id ${id}`)
     ),
+    ...duplicateValues(parsed.data.processToolchain.entries.map(row => row.name)).map(name =>
+      issue('processToolchain.entries', `duplicate toolchain entry ${name}`)
+    ),
     ...(parsed.data.timeoutMs >= ARENA_AGENT_TIMEOUT_MS
       ? [
           issue(
@@ -681,11 +690,18 @@ function compareUtf16CodeUnits(left: string, right: string): number {
   return left < right ? -1 : 1;
 }
 
+function canonicalString(value: string): string {
+  if (!wellFormedString(value)) {
+    throw new TypeError('RFC 8785 strings must be well-formed Unicode');
+  }
+  return JSON.stringify(value);
+}
+
 function canonicalScalar(value: JsonLike): string | undefined {
   if (value === null) return 'null';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (typeof value === 'number') return canonicalNumber(value);
-  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'string') return canonicalString(value);
   return undefined;
 }
 
@@ -696,7 +712,7 @@ function canonicalArray(value: readonly JsonLike[]): string {
 function canonicalObject(value: { [key: string]: JsonLike }): string {
   const entries = Object.entries(value)
     .sort(([left], [right]) => compareUtf16CodeUnits(left, right))
-    .map(([key, item]) => `${JSON.stringify(key)}:${canonicalRfc8785Json(item)}`);
+    .map(([key, item]) => `${canonicalString(key)}:${canonicalRfc8785Json(item)}`);
   return `{${entries.join(',')}}`;
 }
 

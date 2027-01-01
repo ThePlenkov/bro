@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import {
   ARENA_AGENT_TIMEOUT_MS,
+  type ArenaExperimentConfig,
+  ArenaManifestError,
   arenaAgentSlot,
   arenaExperimentId,
   canonicalRfc8785Json,
@@ -16,7 +18,6 @@ import {
   validateSlotContract,
   verifyArenaExperimentBundle,
 } from './index.ts';
-import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { hashPluginTree } from './tree-manifest.ts';
 import {
@@ -35,19 +36,22 @@ let runnerServer: Server | undefined;
 let runnerServerRoot = '';
 let runnerArtifactRef: { type: 'tarball'; url: string; sha256: string } | undefined;
 
-function makeRunnerTarball(input: { root: string }): { tarball: string; sha256: string } {
-  const source = join(input.root, 'runner-source');
+// gzip-compressed POSIX ustar archive containing exactly `payload.txt` with
+// `arena-runner-fixture\n`; committed as data so tests need no host tar binary.
+const RUNNER_TARBALL_BASE64 =
+  'H4sIAAAAAAACAytIrMzJT0zRK6koYaAVMDAwMDAzMcEqDgZGpmjipmamJgwKBgx0AKXFJYlFDAZ0sWsQgsSi1LxE3aLSvLzUIt20zIqS0qJULoZRMApGwSgYBcMdAAAHwjG5AAgAAA==';
+
+function runnerTreeHash(root: string): string {
+  const source = join(root, 'runner-source');
   mkdirSync(source, { recursive: true });
-  writeFileSync(join(source, 'payload.txt'), 'runner');
-  const tarball = join(input.root, 'runner.tgz');
-  execFileSync('tar', ['--format=ustar', '-czf', tarball, '-C', source, '.']);
-  return { tarball, sha256: hashPluginTree(source).treeHash };
+  writeFileSync(join(source, 'payload.txt'), 'arena-runner-fixture\n');
+  return hashPluginTree(source).treeHash;
 }
 
 async function startRunnerArtifactServer(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'bro-arena-runner-artifact-'));
-  const artifact = makeRunnerTarball({ root });
-  const bytes = readFileSync(artifact.tarball);
+  const treeHash = runnerTreeHash(root);
+  const bytes = Buffer.from(RUNNER_TARBALL_BASE64, 'base64');
   const server = createServer((request, response) => {
     if (request.url !== '/runner.tgz') {
       response.statusCode = 404;
@@ -71,7 +75,7 @@ async function startRunnerArtifactServer(): Promise<void> {
   runnerArtifactRef = {
     type: 'tarball',
     url: `http://127.0.0.1:${address.port}/runner.tgz`,
-    sha256: artifact.sha256,
+    sha256: treeHash,
   };
 }
 
@@ -175,6 +179,86 @@ function fixtureConfig(input: { root: string }) {
   } as const;
 }
 
+type FixtureConfig = ReturnType<typeof fixtureConfig>;
+type MutableArenaExperimentConfig = Omit<ArenaExperimentConfig, 'randomization' | 'retryRule'> &
+  Partial<Pick<ArenaExperimentConfig, 'randomization' | 'retryRule'>>;
+
+function mutateFixtureConfig(
+  base: FixtureConfig,
+  fn: (config: MutableArenaExperimentConfig) => void
+): MutableArenaExperimentConfig {
+  const config = structuredClone(base) as unknown as MutableArenaExperimentConfig;
+  fn(config);
+  return config;
+}
+
+function identityNetworkRows(base: FixtureConfig): {
+  path: string;
+  message: RegExp;
+  config: MutableArenaExperimentConfig;
+}[] {
+  return [
+    {
+      path: 'agentEnvironments',
+      message: /duplicate environment id/,
+      config: mutateFixtureConfig(base, config => {
+        config.agentEnvironments.push({ ...config.agentEnvironments[0] });
+      }),
+    },
+    {
+      path: 'verifiers',
+      message: /duplicate verifier id/,
+      config: mutateFixtureConfig(base, config => {
+        config.verifiers.push({ ...config.verifiers[0] });
+      }),
+    },
+    {
+      path: 'processToolchain.entries',
+      message: /duplicate toolchain entry/,
+      config: mutateFixtureConfig(base, config => {
+        config.processToolchain.entries.push({ ...config.processToolchain.entries[0] });
+      }),
+    },
+    {
+      path: 'networkPolicy.allowlist',
+      message: /requires at least one frozen host/,
+      config: mutateFixtureConfig(base, config => {
+        config.networkPolicy = { mode: 'allowlist', enforcement: 'test-proxy', allowlist: [] };
+      }),
+    },
+    {
+      path: 'networkPolicy.allowlist',
+      message: /must be empty unless mode is allowlist/,
+      config: mutateFixtureConfig(base, config => {
+        config.networkPolicy.allowlist = ['artifacts.example.com'];
+      }),
+    },
+  ];
+}
+
+function repetitionRows(base: FixtureConfig): {
+  path: string;
+  message: RegExp;
+  config: MutableArenaExperimentConfig;
+}[] {
+  return [
+    {
+      path: 'repetitionsPerCell',
+      message: /repetitionsPerCell/,
+      config: mutateFixtureConfig(base, config => {
+        config.repetitionsPerCell = 2;
+      }),
+    },
+    {
+      path: 'analysisPlan.minimumValidRuns',
+      message: /must not exceed repetitionsPerCell/,
+      config: mutateFixtureConfig(base, config => {
+        config.analysisPlan.minimumValidRuns = config.repetitionsPerCell + 1;
+      }),
+    },
+  ];
+}
+
 function terminalLedger(input: { runId: string; terminalClass?: string }): Record<string, unknown> {
   const terminalClass = input.terminalClass ?? 'completed';
   const { runId } = input;
@@ -229,6 +313,22 @@ async function fixtureHarness(input: { root: string }): Promise<{
   };
 }
 
+function assertConfigInvalid(input: { config: unknown; path: string; message: RegExp }): void {
+  assert.throws(
+    () => parseArenaExperimentConfig(input.config),
+    (error: unknown) => {
+      if (!(error instanceof ArenaManifestError)) return false;
+      assert.equal(error.code, 'arena.config_invalid');
+      assert.equal(
+        error.issues.some(row => row.path === input.path),
+        true
+      );
+      assert.match(error.message, input.message);
+      return true;
+    }
+  );
+}
+
 test('arena.agent slot is the exact BRO-70 command contract', () => {
   assert.deepEqual(arenaAgentSlot, {
     id: '@broject/arena.agent',
@@ -250,14 +350,21 @@ test('config validation accepts the frozen shape and applies frozen defaults', (
       retryableClasses: [],
       costAttribution: 'new-attempt',
     });
+    config.retryRule.retryableClasses.push('completed');
+    const reparsed = parseArenaExperimentConfig(fixtureConfig({ root: root }));
+    assert.deepEqual(reparsed.retryRule.retryableClasses, []);
   });
 });
 
-test('config validation rejects missing arms, secret-like URLs, and ceiling timeouts', () => {
+test('config validation rejects missing arms and unsafe artifact transports', () => {
   withTemp(root => {
     const base = fixtureConfig({ root: root });
     const missingArm = { ...base, treatments: base.treatments.filter(row => row.arm !== 'bare') };
-    assert.throws(() => parseArenaExperimentConfig(missingArm), /missing required arm bare/);
+    assertConfigInvalid({
+      config: missingArm,
+      path: 'treatments',
+      message: /missing required arm bare/,
+    });
 
     const secretUrl = structuredClone(base) as Record<string, unknown>;
     const runner = secretUrl.runner as { artifact: Record<string, unknown> };
@@ -266,7 +373,11 @@ test('config validation rejects missing arms, secret-like URLs, and ceiling time
       url: 'https://artifacts.example.com/runner.tar.gz?token=opaque',
       sha256: (base.runner.artifact as { sha256: string }).sha256,
     };
-    assert.throws(() => parseArenaExperimentConfig(secretUrl), /secret-like keys/);
+    assertConfigInvalid({
+      config: secretUrl,
+      path: 'runner.artifact',
+      message: /secret-like keys/,
+    });
 
     const localRunner = structuredClone(base) as { runner: { artifact: unknown } };
     localRunner.runner.artifact = artifact({
@@ -274,7 +385,11 @@ test('config validation rejects missing arms, secret-like URLs, and ceiling time
       name: 'local-runner',
       text: 'not a control-plane artifact',
     });
-    assert.throws(() => parseArenaExperimentConfig(localRunner), /exact immutable tarball or git/);
+    assertConfigInvalid({
+      config: localRunner,
+      path: 'runner.artifact',
+      message: /exact immutable tarball or git/,
+    });
 
     const mutableGit = structuredClone(base) as Record<string, unknown>;
     (mutableGit.runner as { artifact: Record<string, unknown> }).artifact = {
@@ -283,19 +398,68 @@ test('config validation rejects missing arms, secret-like URLs, and ceiling time
       ref: 'main',
       sha256: (base.runner.artifact as { sha256: string }).sha256,
     };
-    assert.throws(() => parseArenaExperimentConfig(mutableGit), /full lowercase commit SHA/);
+    assertConfigInvalid({
+      config: mutableGit,
+      path: 'runner.artifact.ref',
+      message: /full lowercase commit SHA/,
+    });
+  });
+});
 
+test('manifest and timeout validation pin structured rejection facts', () => {
+  withTemp(root => {
+    const base = fixtureConfig({ root: root });
     const manifest = structuredClone(
       createArenaExperimentManifest(parseArenaExperimentConfig(base))
     ) as { runner: { source?: unknown } };
     delete manifest.runner.source;
-    assert.throws(() => parseArenaExperimentManifest(manifest), /exact immutable remote artifact/);
+    assert.throws(
+      () => parseArenaExperimentManifest(manifest),
+      (error: unknown) =>
+        error instanceof ArenaManifestError &&
+        error.code === 'arena.manifest_invalid' &&
+        error.message.includes('exact immutable remote artifact')
+    );
+
+    const duplicateTools = structuredClone(
+      createArenaExperimentManifest(parseArenaExperimentConfig(base))
+    );
+    duplicateTools.processToolchain.entries.push({ ...duplicateTools.processToolchain.entries[0] });
+    assert.throws(
+      () => parseArenaExperimentManifest(duplicateTools),
+      (error: unknown) =>
+        error instanceof ArenaManifestError &&
+        error.code === 'arena.manifest_invalid' &&
+        error.issues.some(
+          row =>
+            row.path === 'processToolchain.entries' && row.message.includes('duplicate toolchain')
+        )
+    );
 
     const ceiling = { ...base, timeoutMs: ARENA_AGENT_TIMEOUT_MS };
-    assert.throws(
-      () => parseArenaExperimentConfig(ceiling),
-      /shorter than the arena.agent ceiling/
-    );
+    assertConfigInvalid({
+      config: ceiling,
+      path: 'timeoutMs',
+      message: /shorter than the arena.agent ceiling/,
+    });
+  });
+});
+
+test('config validation covers identity, network, repetition, and git-pin boundaries', () => {
+  withTemp(root => {
+    const base = fixtureConfig({ root: root });
+    for (const row of [...identityNetworkRows(base), ...repetitionRows(base)]) {
+      assertConfigInvalid(row);
+    }
+    const validGit = mutateFixtureConfig(base, config => {
+      config.runner.artifact = {
+        type: 'git',
+        url: 'https://example.com/runner.git',
+        ref: 'a'.repeat(40),
+        sha256: config.runner.artifact.sha256,
+      };
+    });
+    assert.doesNotThrow(() => parseArenaExperimentConfig(validGit));
   });
 });
 
@@ -376,6 +540,8 @@ test('RFC 8785 serialization is exact and deterministic', () => {
     '{"a":{"y":"x","z":1},"b":[true,null]}'
   );
   assert.equal(canonicalRfc8785Json({ n: 1e30 }), '{"n":1e+30}');
+  assert.throws(() => canonicalRfc8785Json('\ud800'), /well-formed Unicode/);
+  assert.throws(() => canonicalRfc8785Json({ '\udc00': 1 }), /well-formed Unicode/);
 });
 
 test('setup materializes an immutable verified bundle and is idempotent', async () => {
@@ -388,7 +554,7 @@ test('setup materializes an immutable verified bundle and is idempotent', async 
     assert.deepEqual(verifyArenaExperimentBundle(result.path).manifest, result.manifest);
     assert.equal(
       readFileSync(join(result.path, 'inputs', 'runner', 'payload.txt'), 'utf8'),
-      'runner'
+      'arena-runner-fixture\n'
     );
     assert.equal(
       readFileSync(join(result.path, 'inputs', 'treatments', 'core-only', 'payload.txt'), 'utf8'),
@@ -440,6 +606,11 @@ test('export emits byte-ordered rows and sidecars deterministically', async () =
     const again = exportRows({ experimentId: result.experimentId, outputPath, experiments });
     assert.equal(again.rowCount, 2);
     assert.equal(readFileSync(outputPath, 'utf8'), `${lines.join('\n')}\n`);
+    writeFileSync(join(exported.sidecarRoot, 'run-a', 'operator-added.txt'), 'operator\n');
+    assert.throws(
+      () => exportRows({ experimentId: result.experimentId, outputPath, experiments }),
+      /generated tree content changed/
+    );
   });
 });
 
@@ -465,6 +636,15 @@ test('export rejects bundle mutation paths and foreign output instead of rewriti
       () => exportRows({ experimentId: result.experimentId, outputPath, experiments }),
       /refusing to replace operator content/
     );
+    assert.throws(
+      () =>
+        exportRows({
+          experimentId: result.experimentId,
+          outputPath: join(result.path, '..dot-prefix', 'rows.jsonl'),
+          experiments,
+        }),
+      /must not mutate its experiment bundle/
+    );
   });
 });
 
@@ -486,6 +666,33 @@ test('export rejects a malformed terminal ledger rather than laundering it as ev
           experiments,
         }),
       /schema v1 validation/
+    );
+    writeLedger({
+      experimentPath: result.path,
+      runId: 'run-a',
+      row: { ...terminalLedger({ runId: 'run-a' }), brokerNote: '\ud800' },
+    });
+    assert.throws(
+      () =>
+        exportRows({
+          experimentId: result.experimentId,
+          outputPath: join(root, 'unicode-export.jsonl'),
+          experiments,
+        }),
+      /not RFC 8785 serializable/
+    );
+    const linkedLedger = join(root, 'linked-ledger.json');
+    writeFileSync(linkedLedger, JSON.stringify(terminalLedger({ runId: 'run-a' })));
+    rmSync(join(result.path, 'runs', 'run-a', 'ledger.json'));
+    symlinkSync(linkedLedger, join(result.path, 'runs', 'run-a', 'ledger.json'));
+    assert.throws(
+      () =>
+        exportRows({
+          experimentId: result.experimentId,
+          outputPath: join(root, 'symlink-ledger-export.jsonl'),
+          experiments,
+        }),
+      /not a real regular file/
     );
   });
 });
@@ -516,6 +723,12 @@ test('abort records an append-only exported marker and rejects corrupt markers',
       experiments,
     });
     assert.equal(abortExport.rowCount, 0);
+    const emptyAgain = exportRows({
+      experimentId: result.experimentId,
+      outputPath: join(root, 'abort-export.jsonl'),
+      experiments,
+    });
+    assert.equal(emptyAgain.rowCount, 0);
     assert.equal(
       readFileSync(
         join(abortExport.sidecarRoot, 'run-c', 'control', 'abort.json'),
@@ -531,11 +744,49 @@ test('abort records an append-only exported marker and rejects corrupt markers',
   });
 });
 
+function assertNonStringTerminalRefusal(input: {
+  experimentPath: string;
+  runId: string;
+  experiments: string;
+}): void {
+  writeLedger({
+    experimentPath: input.experimentPath,
+    runId: input.runId,
+    row: { schemaVersion: 1, runId: input.runId, terminalClass: 1 },
+  });
+  assert.throws(
+    () => abortArenaRunById({ runId: input.runId, reason: 'stop', root: input.experiments }),
+    /no valid terminal class/
+  );
+}
+
+function assertSymlinkedLedgerRefusal(input: {
+  experimentPath: string;
+  root: string;
+  runId: string;
+  experiments: string;
+}): void {
+  const runRoot = join(input.experimentPath, 'runs', input.runId);
+  mkdirSync(runRoot, { recursive: true });
+  const outsideLedger = join(input.root, `${input.runId}-outside.json`);
+  writeFileSync(outsideLedger, JSON.stringify(terminalLedger({ runId: input.runId })));
+  symlinkSync(outsideLedger, join(runRoot, 'ledger.json'));
+  assert.throws(
+    () => abortArenaRunById({ runId: input.runId, reason: 'stop', root: input.experiments }),
+    /not a real regular file/
+  );
+}
+
 test('abort accepts in-progress ledgers and never overrides terminal rows', async () => {
   await withTempAsync(async root => {
     const { inputRoot, experiments, setup } = await fixtureHarness({ root });
     const result = await setup(fixtureConfig({ root: inputRoot }));
     mkdirSync(join(result.path, 'runs', 'run-live'), { recursive: true });
+    assertNonStringTerminalRefusal({
+      experimentPath: result.path,
+      runId: 'run-live',
+      experiments,
+    });
     writeLedger({
       experimentPath: result.path,
       runId: 'run-live',
@@ -557,6 +808,21 @@ test('abort accepts in-progress ledgers and never overrides terminal rows', asyn
       () => abortArenaRunById({ runId: 'run-d', reason: 'too late', root: experiments }),
       /already reached a terminal class/
     );
+    const exported = exportRows({
+      experimentId: result.experimentId,
+      outputPath: join(root, 'mixed-export.jsonl'),
+      experiments,
+    });
+    assert.equal(exported.rowCount, 1);
+    assert.equal(exported.incompleteRunCount, 1);
+    assert.equal(existsSync(join(exported.sidecarRoot, 'run-live', 'control', 'abort.json')), true);
+
+    assertSymlinkedLedgerRefusal({
+      experimentPath: result.path,
+      root,
+      runId: 'run-ledger-link',
+      experiments,
+    });
   });
 });
 
@@ -601,6 +867,21 @@ test('export rejects malformed run root names even when no ledger exists', async
         }),
       /not a valid run id/
     );
+  });
+});
+
+test('abort by run id refuses a symlinked run root instead of following it outside', async () => {
+  await withTempAsync(async root => {
+    const { inputRoot, experiments, setup } = await fixtureHarness({ root });
+    const result = await setup(fixtureConfig({ root: inputRoot }));
+    const outside = join(root, 'linked-run-root');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(result.path, 'runs', 'run-root-link'), 'dir');
+    assert.throws(
+      () => abortArenaRunById({ runId: 'run-root-link', reason: 'stop', root: experiments }),
+      /run root is not a real contained directory/
+    );
+    assert.equal(existsSync(join(outside, 'sidecars', 'control', 'abort.json')), false);
   });
 });
 
