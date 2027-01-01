@@ -42,6 +42,7 @@ import {
   createServerEndpointsProjection,
   SERVER_ENDPOINTS_PROJECTION_KEY,
 } from './server-endpoints.ts';
+import { createMcpToolsProjection, MCP_TOOLS_PROJECTION_KEY } from './mcp-tools.ts';
 import { SKILL_INDEX_PROJECTION_KEY } from './skills-lifecycle.ts';
 import { resolveSkillLifecycle } from './skills-resolution.ts';
 import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
@@ -1110,6 +1111,7 @@ interface ConfiguredSlotResolution {
   hooks: BroLock['hooks'];
   implementationsDisabled: ResolutionSummary['implementationsDisabled'];
   serverEndpoints: ReturnType<typeof createServerEndpointsProjection>;
+  mcpTools: ReturnType<typeof createMcpToolsProjection>;
 }
 
 function resolveConfiguredSlots(
@@ -1132,11 +1134,10 @@ function resolveConfiguredSlots(
     }
     implementationsDisabled.push(...work.disabled.map(row => ({ slot: work.id, ...row })));
   }
-  const serverEndpoints = createServerEndpointsProjection(
-    works.map(work => work.contract),
-    slots
-  );
-  return { slots, hooks, implementationsDisabled, serverEndpoints };
+  const contracts = works.map(work => work.contract);
+  const serverEndpoints = createServerEndpointsProjection(contracts, slots);
+  const mcpTools = createMcpToolsProjection(contracts, slots);
+  return { slots, hooks, implementationsDisabled, serverEndpoints, mcpTools };
 }
 
 function lockedPluginRows(verified: VerifiedPlugin[]): BroLock['plugins'] {
@@ -1190,9 +1191,10 @@ function populateResolvedLock(parts: ResolvedLockParts): BroLock {
     [SKILL_INDEX_PROJECTION_KEY]: skills.projection,
     [STATIC_PRIORITY_PROJECTION_KEY]: staticPriorityProjectionOutput(inheritedProjections),
     [DECISION_POLICY_PROJECTION_KEY]: decisionPolicyProjectionOutput(inheritedProjections),
-    // Endpoint rows are regenerated from this resolution's filled slots;
-    // inherited input is never law — it could smuggle an unfilled route.
+    // Endpoint/tool rows are regenerated from this resolution's filled slots;
+    // inherited input is never law — it could smuggle an unfilled route or tool.
     [SERVER_ENDPOINTS_PROJECTION_KEY]: resolvedSlots.serverEndpoints,
+    [MCP_TOOLS_PROJECTION_KEY]: resolvedSlots.mcpTools,
   };
   return lock;
 }

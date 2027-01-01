@@ -628,6 +628,25 @@ export type {
   SkillIndexProjection,
 } from './skills-lifecycle.ts';
 export {
+  createMcpToolsProjection,
+  MCP_FACADE_INPUT_SCHEMA,
+  MCP_PROTOCOL_VERSION,
+  MCP_TOOLS_PROJECTION_KEY,
+  MCP_TOOLS_SCHEMA,
+  MCP_V1_TRANSPORTS,
+  mcpToolName,
+  mcpToolsFromLock,
+  McpToolsProjectionError,
+  parseMcpToolsProjection,
+  verifyMcpToolsProjection,
+} from './mcp-tools.ts';
+export type {
+  McpToolIssue,
+  McpToolShape,
+  McpToolsProjection,
+  ProjectedMcpTool,
+} from './mcp-tools.ts';
+export {
   createServerEndpointsProjection,
   parseServerEndpointsProjection,
   SERVER_ENDPOINT_ROUTE_PREFIX,
@@ -697,7 +716,7 @@ export {
   writeDistilledApproval,
 } from './skills-distill.ts';
 export type {
-  ApprovedDistilledStore,
+  ApprovedDistilledStore as ApprovedDistilledStoreFile,
   DistillComparisonArtifact,
   DistillConvergeOptions,
   DistillConvergeOutcome,
@@ -722,6 +741,7 @@ export type {
   SlotContract,
   SlotContractIssue,
   SlotMode,
+  SlotMcpDeclaration,
   TrustTier,
 } from './slot-contract.ts';
 export {

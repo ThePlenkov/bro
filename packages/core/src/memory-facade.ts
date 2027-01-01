@@ -157,6 +157,7 @@ export const MEMORY_QUERY_SLOT_CONTRACT: QuerySlotContract = Object.freeze({
   ]) as unknown as QuerySlotContract['supportedModes'],
   merge: 'tagged-union',
   timeoutMs: MEMORY_QUERY_TIMEOUT_MS,
+  mcp: Object.freeze({ description: 'Query durable memory records across resolved providers.' }),
   onError: 'fail-open-with-provenance',
 });
 

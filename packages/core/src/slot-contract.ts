@@ -24,6 +24,16 @@ export type TrustTier = 'core' | 'verified' | 'org' | 'local' | 'untrusted' | 'd
 export type MergeStrategy = 'tagged-union' | 'first-non-empty' | 'concat-dedupe';
 export type SlotMode = 'single' | 'multi';
 
+export interface SlotMcpDeclaration {
+  /** Command slots are agent-exposed only when the facade explicitly marks
+   *  them safe. Queries are read/resource-like by shape and do not use this
+   *  bit; leaving it absent on a command closes the MCP write surface. */
+  readonly agentSafe?: boolean;
+  /** Facade-owned tool prose. Plugin implementation prose never enters the
+   *  MCP projection. */
+  readonly description?: string;
+}
+
 export interface BaseSlotContract {
   /** dotted, lowercase, e.g. "search.provider" — or qualified
    *  `@<ns>/<unqualified-id>` (namespace grammar owned by BRO-65). */
@@ -36,6 +46,9 @@ export interface BaseSlotContract {
   /** older contract majors this facade still honors — the explicit
    *  concretization of "shim N-1 within reason". */
   shimMajors?: number[];
+  /** Facade declaration consumed by BRO-73's setup-time MCP projection.
+   *  This is declarative metadata only; it never activates a plugin. */
+  mcp?: SlotMcpDeclaration;
 }
 
 export interface CommandSlotContract extends BaseSlotContract {
@@ -137,6 +150,15 @@ const isNonEmptyListOf = (v: unknown, allowed: readonly string[]): boolean =>
 const isOneOf = (v: unknown, allowed: readonly string[]): boolean =>
   typeof v === 'string' && allowed.includes(v);
 
+const validMcpDeclaration = (v: unknown): boolean => {
+  if (!isPlainObject(v)) return false;
+  const keysOk = Object.keys(v).every(key => ['agentSafe', 'description'].includes(key));
+  const agentSafeOk = v.agentSafe === undefined || typeof v.agentSafe === 'boolean';
+  const descriptionOk =
+    v.description === undefined || (typeof v.description === 'string' && v.description.length > 0);
+  return keysOk && agentSafeOk && descriptionOk;
+};
+
 interface ContractRule {
   path: string;
   message: string;
@@ -170,6 +192,19 @@ const BASE_RULES: ContractRule[] = [
   ),
   rule('timeoutMs', 'must be a positive finite hard bound', c =>
     isPositiveFiniteNumber(c.timeoutMs)
+  ),
+  rule('mcp', 'must declare only boolean agentSafe and non-empty description', c =>
+    c.mcp === undefined ? true : validMcpDeclaration(c.mcp)
+  ),
+  rule(
+    'mcp.agentSafe',
+    'is meaningful only on command slot contracts',
+    c => c.shape === 'command' || !isPlainObject(c.mcp) || c.mcp.agentSafe === undefined
+  ),
+  rule(
+    'mcp',
+    'is meaningful only on command and query slot contracts',
+    c => c.shape === 'command' || c.shape === 'query' || c.mcp === undefined
   ),
 ];
 

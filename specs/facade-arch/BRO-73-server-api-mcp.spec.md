@@ -106,6 +106,56 @@ facade namespace; tool descriptions come from facade declarations, not
 per-plugin prose. Trust tiers apply unchanged — a tool projected from an
 untrusted-tier implementation must not be mounted.
 
+The MCP projection lives at key `"bro-73.mcpTools"` and has schema
+`"bro-73.mcpTools.v1"`:
+
+```ts
+interface McpToolsProjection {
+  schema: "bro-73.mcpTools.v1";
+  protocolVersion: "2025-11-25";
+  transports: ["stdio"];
+  tools: {
+    slot: string;              // canonical lockfile slot id
+    shape: "command" | "query";
+    name: string;              // bro_ prefix; @ becomes an extra _, / and . become _
+    description: string;       // facade declaration, never plugin prose
+    inputSchema: object;       // canonical BRO-71 op-envelope schema
+    timeoutMs: number;         // copied from the slot contract at setup
+  }[];
+}
+```
+
+Rows are unique and sorted by UTF-8 byte order of `slot`. A row exists for
+a filled query slot, and for a filled command slot only when its facade
+contract explicitly carries `mcp.agentSafe: true` (BRO-63). Event slots,
+unfilled slots, and unmarked command slots never have rows. The v1
+protocol version is exactly MCP `2025-11-25`. If a client offers an older
+dialect, the server answers with the locked v1 version rather than silently
+downgrading the projection; MCP-standard client negotiation then decides
+whether the client can continue. That boundary never rederives or alters the
+locked tool rows. Stdio is the only v1 transport.
+Streamable HTTP/SSE belongs to the server transport after auth and session
+semantics settle, and mesh is coordination rather than an MCP transport.
+
+A missing facade description uses BRO-63's deterministic fallback,
+`Invoke <slot> (<shape>).`; it is never plugin prose or runtime invention.
+Tool names are deterministic and injective for the BRO-63/BRO-65 grammar:
+`task.query` becomes `bro_task_query`, and `@broject/task.query` becomes
+`bro__broject_task_query`. Underscore is outside slot id and registry
+namespace alphabets, so the separator rewrite cannot merge distinct slots.
+The input schema is deliberately only the BRO-71 invocation envelope — an
+object with string discriminator `op`. Slot-specific payload typing remains
+TypeScript contract law and is not copied into `bro.lock` (BRO-63); the MCP
+skeleton must not invent a parallel runtime schema system. Runtime joins
+`slot` back to the lockfile slot table, verifies that it is filled, and
+omits the tool with explicit provenance if any active implementation is
+`untrusted`. As with server endpoints, startup reads the lockfile once;
+restart after `bro setup` is the only reload boundary. A missing default
+lockfile is the zero-plugin surface; an explicitly operator-selected lock
+path that does not exist is an input error rather than a fake empty surface.
+Until facade invocation lands, a projected `tools/call` answers a loud
+`mcp.execution_unimplemented` tool result rather than pretending success.
+
 ## Open points
 
 - Which command slots are agent-safe for MCP, and rate/timeout mapping

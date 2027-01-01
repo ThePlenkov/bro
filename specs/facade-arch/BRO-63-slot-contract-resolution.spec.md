@@ -40,6 +40,10 @@ interface BaseSlotContract {
   semver: string;                         // contract version, e.g. "2.1.0"
   supportedModes: ("single" | "multi")[];
   shimMajors?: number[];                  // older contract majors this facade still honors
+  mcp?: {                                 // BRO-73 projection declaration, never activation policy
+    agentSafe?: boolean;                  // command slots only: explicit agent-exposure safety mark
+    description?: string;                 // facade-owned tool prose
+  };
 }
 
 export interface CommandSlotContract extends BaseSlotContract {
@@ -88,6 +92,15 @@ Normative field semantics:
   reason" — the facade lists the exact older majors it honors instead of an
   open-ended promise. **Bet:** an explicit list beats a mandate that every
   facade shim forever.
+- `mcp` is declarative facade metadata consumed by BRO-73 at setup time. It
+  is not a fourth slot shape, not plugin prose, and not activation policy:
+  it never changes which implementations fill a slot. Query slots are
+  read/resource-like MCP tools by shape. A command slot is MCP-eligible only
+  when its facade explicitly sets `mcp.agentSafe: true`; absent or false
+  keeps the command write surface closed. Event slots never project directly,
+  so `mcp` is invalid there even as inert metadata. `description` should be
+  facade-owned prose, but omission has one deterministic setup-time fallback so
+  independent implementations cannot diverge: `Invoke <slot> (<shape>).`
 
 Command slots in `multi` mode mean fan-out: all active implementations
 execute in `active` order and per-implementation outcomes (ok / error /

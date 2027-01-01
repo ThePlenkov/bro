@@ -39,14 +39,24 @@ const CONFIG_FREE_STARTUP_COMMANDS: ReadonlySet<string | undefined> = new Set([
   'trust',
 ]);
 
+const nestedCommandIs = (argv: string[], command: string, subcommand: string): boolean =>
+  argv.at(0) === command && argv.at(1) === subcommand;
+
+const projectedMcpStartup = (argv: string[]): boolean =>
+  (argv.at(0) === 'mcp' || nestedCommandIs(argv, 'fleet', 'mcp')) && argv.includes('--facade');
+
+/** Bootstrap-boundary predicates as data: adding a config-free surface adds
+ *  one row rather than compounding one boolean expression. */
+const CONFIG_FREE_STARTUP_PREDICATES: readonly ((argv: string[]) => boolean)[] = [
+  argv => CONFIG_FREE_STARTUP_COMMANDS.has(argv.at(0)),
+  argv => nestedCommandIs(argv, 'fleet', 'server'),
+  projectedMcpStartup,
+  argv => nestedCommandIs(argv, 'self', 'skills'),
+  argv => argv.at(0) === 'setup' && argv.includes('--facade-lock'),
+];
+
 function configFreeStartup(argv: string[]): boolean {
-  const cmd = argv.at(0);
-  return (
-    CONFIG_FREE_STARTUP_COMMANDS.has(cmd) ||
-    (cmd === 'fleet' && argv.at(1) === 'server') ||
-    (cmd === 'self' && argv.at(1) === 'skills') ||
-    (cmd === 'setup' && argv.includes('--facade-lock'))
-  );
+  return CONFIG_FREE_STARTUP_PREDICATES.some(predicate => predicate(argv));
 }
 
 function commandTelemetryRepoKey(cwd: string): string | undefined {
@@ -163,7 +173,9 @@ const cli = defineCommand({
     // hostile config, so startup must not execute config to reach it.
     // `bro skills` and `bro server` are lockfile-only runtime surfaces;
     // server startup in particular must not execute unrelated config plugins
-    // before it can mount `bro.lock`. The facade-lock setup path is the same
+    // before it can mount `bro.lock`. `bro mcp --facade` is the same MCP
+    // projection boundary; omitting `--facade` keeps legacy config behavior.
+    // The facade-lock setup path is the same
     // bootstrap boundary; legacy setup keeps its existing config behavior
     // during migration.
     if (!configFreeStartup(argv)) {

@@ -8,8 +8,19 @@ description: "Use when an MCP-capable client (Windsurf, Zed, Goose, Gemini CLI, 
 
 **All mechanics live in the `bro` CLI.** This skill is policy only.
 
-`bro fleet mcp` serves the plane catalog (`specs/bro-9rls.1.md`) over stdio MCP.
+`bro fleet mcp` serves the legacy plane catalog (`specs/bro-9rls.1.md`) over stdio MCP.
 One server reaches every MCP-capable client — no per-client adapter.
+
+**Two MCP surfaces coexist explicitly.** Plain `bro fleet mcp` is the legacy
+live-plane transport documented below: it reads bro config, enumerates plane
+descriptors, and applies live capability gates. `bro fleet mcp --facade` is
+the BRO-73 facade-architecture skeleton: it reads exactly one `bro.lock`,
+mounts the setup-generated `bro-73.mcpTools` projection, and never consults
+plane config at runtime. The facade surface is not a replacement yet —
+projected `tools/call` returns the loud `mcp.execution_unimplemented` tool
+error until facade invocation lands. Do not describe plane tools as lockfile
+projections or facade tools as plane-backed; that distinction is the
+migration boundary.
 Tools are generated from the plane descriptors, never hand-maintained:
 `bro_<plane>_list` and `bro_<plane>_get` on every plane, plus one tool
 per declared named read (`bro_work_ready`, `bro_queue_next`,
@@ -78,6 +89,8 @@ Point the client's MCP config at it like any stdio server:
 
 ## Debug surface
 
-| Command                 | What it does                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| `bro fleet mcp --tools` | prints the generated `tools/list` payload for this repo (same capability gating a client sees) and exits |
+- `bro fleet mcp --tools` prints the generated legacy plane `tools/list`
+  payload for this repo (same capability gating a client sees) and exits.
+- `bro fleet mcp --facade --tools` prints the locked facade projection,
+  protocol version, stdio transport list, mounted tools, and trust
+  exclusions without starting the server.

@@ -13,6 +13,14 @@ import type { BroLock } from './bro-lock.ts';
 import { SetupResolutionError } from './setup-error.ts';
 import type { CommandSlotContract, QuerySlotContract, SlotContract } from './slot-contract.ts';
 import { isSlotId } from './slot-contract.ts';
+import {
+  byteOrderedUniqueSlotIssues,
+  isProjectionObject,
+  projectionIssue,
+  unknownProjectionKeys,
+  validProjectionTimeout,
+  type ProjectionIssue,
+} from './projection-validation.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 
 export const SERVER_ENDPOINTS_PROJECTION_KEY = 'bro-73.serverEndpoints';
@@ -41,10 +49,7 @@ export interface ServerEndpointsProjection {
   endpoints: ProjectedServerEndpoint[];
 }
 
-export interface ServerEndpointIssue {
-  path: string;
-  message: string;
-}
+export type ServerEndpointIssue = ProjectionIssue;
 
 export class ServerEndpointsProjectionError extends SetupResolutionError {
   readonly issues: readonly ServerEndpointIssue[];
@@ -67,12 +72,9 @@ type ProjectableContract = CommandSlotContract | QuerySlotContract;
 const ENDPOINT_KEYS = ['slot', 'shape', 'method', 'path', 'timeoutMs'] as const;
 const PROJECTION_KEYS = ['schema', 'endpoints'] as const;
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isObject = isProjectionObject;
 
-function issue(path: string, message: string): ServerEndpointIssue {
-  return { path, message };
-}
+const issue = projectionIssue;
 
 function isProjectable(contract: SlotContract): contract is ProjectableContract {
   return contract.shape === 'command' || contract.shape === 'query';
@@ -119,21 +121,7 @@ export function createServerEndpointsProjection(
   }) as ServerEndpointsProjection;
 }
 
-function unknownKeys(
-  value: Record<string, unknown>,
-  allowed: readonly string[],
-  path: string
-): ServerEndpointIssue[] {
-  const known = new Set(allowed);
-  return Object.keys(value)
-    .filter(key => !known.has(key))
-    .sort(comparePathBytes)
-    .map(key => issue(path === '' ? key : `${path}.${key}`, 'field is not part of the projection'));
-}
-
-function validTimeout(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0;
-}
+const validTimeout = validProjectionTimeout;
 
 function expectedEndpointMethod(shape: unknown): ServerEndpointMethod | undefined {
   if (shape === 'command') return 'POST';
@@ -170,24 +158,14 @@ function endpointScalarIssues(
 function endpointIssues(value: unknown, index: number): ServerEndpointIssue[] {
   const path = `endpoints[${index}]`;
   if (!isObject(value)) return [issue(path, 'must be an object')];
-  return [...unknownKeys(value, ENDPOINT_KEYS, path), ...endpointScalarIssues(value, path)];
+  return [
+    ...unknownProjectionKeys(value, ENDPOINT_KEYS, path),
+    ...endpointScalarIssues(value, path),
+  ];
 }
 
-function endpointOrderingIssues(endpoints: unknown[]): ServerEndpointIssue[] {
-  const issues: ServerEndpointIssue[] = [];
-  let previousValidSlot: string | undefined;
-  for (const [index, endpoint] of endpoints.entries()) {
-    const slot =
-      isObject(endpoint) && typeof endpoint.slot === 'string' ? endpoint.slot : undefined;
-    if (slot === undefined) continue;
-    if (previousValidSlot !== undefined && comparePathBytes(previousValidSlot, slot) >= 0) {
-      issues.push(
-        issue(`endpoints[${index}].slot`, 'endpoints must be unique and sorted by slot bytes')
-      );
-    }
-    previousValidSlot = slot;
-  }
-  return issues;
+function endpointOrderingIssues(rows: unknown[]): ServerEndpointIssue[] {
+  return byteOrderedUniqueSlotIssues(rows, 'endpoints');
 }
 
 /** Structural and canonical validation of the server endpoint projection.
@@ -198,7 +176,7 @@ export function verifyServerEndpointsProjection(value: unknown): ServerEndpointI
   const endpoints = value.endpoints;
   const endpointRows = Array.isArray(endpoints) ? endpoints : [];
   return [
-    ...unknownKeys(value, PROJECTION_KEYS, ''),
+    ...unknownProjectionKeys(value, PROJECTION_KEYS, ''),
     ...(value.schema === SERVER_ENDPOINTS_SCHEMA
       ? []
       : [issue('schema', `must be ${SERVER_ENDPOINTS_SCHEMA}`)]),
