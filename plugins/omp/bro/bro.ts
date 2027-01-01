@@ -10773,6 +10773,45 @@ const AUDIT_QUERY_SLOT_CONTRACT = Object.freeze({
 });
 /** The complete audit-facade slot declaration, in spec-table order. */
 const AUDIT_SLOT_CONTRACTS = Object.freeze([AUDIT_QUERY_SLOT_CONTRACT]);
+new TextDecoder("utf-8", { ignoreBOM: true });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
+Object.freeze([
+	{
+		slot: "task.command",
+		semver: "^1"
+	},
+	{
+		slot: "task.query",
+		semver: "^1"
+	},
+	{
+		slot: "project.query",
+		semver: "^1"
+	},
+	{
+		slot: "coordinate.command",
+		semver: "^1"
+	},
+	{
+		slot: "workflow.command",
+		semver: "^1"
+	},
+	{
+		slot: "memory.write",
+		semver: "^1"
+	},
+	{
+		slot: "memory.query",
+		semver: "^1"
+	},
+	{
+		slot: "audit.query",
+		semver: "^1"
+	}
+]);
 [...Object.freeze([
 	"info",
 	"warn",
@@ -11103,11 +11142,6 @@ new Map([
 	...MEMORY_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
 	...AUDIT_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
 ]);
-new TextDecoder("utf-8", { ignoreBOM: true });
-new TextDecoder("utf-8", {
-	fatal: true,
-	ignoreBOM: true
-});
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause

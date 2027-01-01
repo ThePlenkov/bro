@@ -979,6 +979,15 @@ export type {
   AuditQueryOp,
 } from './audit-facade.ts';
 export {
+  BD_BACKEND_ID,
+  BD_BACKEND_IMPLEMENTATION_FACTS,
+  BD_BACKEND_IMPLEMENTATION_SEMVER,
+  BD_BACKEND_PLUGIN_REF,
+  bdBackendResolutionPlugin,
+  createBdBackend,
+} from './bd-backend.ts';
+export type { BdBackendImplementations, CreateBdBackendOptions } from './bd-backend.ts';
+export {
   ADVISORY_SEVERITIES,
   canonicalizeStaticPriorityRows,
   createStaticPriorityProjection,
