@@ -317,6 +317,12 @@ test('bare eligibility rejects bro executables and bro-specific provisioning onl
       fileName: 'bro.exe',
       pathExtensions: ['.CPL'],
     });
+    assertWindowsBareExecutable({
+      root,
+      directoryName: 'pif-toolchain',
+      fileName: 'bro.pif',
+      pathExtensions: ['.PIF'],
+    });
   });
 });
 
