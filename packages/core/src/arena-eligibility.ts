@@ -1,7 +1,7 @@
 /** arena-eligibility — pure arm/network eligibility law. Host enforcement and
  *  typed failure boundaries stay with the isolation orchestrator; these
  *  predicates only report evidence issues. */
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { sortedArenaWireIssues, type ArenaWireIssue } from './arena-wire.ts';
 import { ioPathKind } from './io.ts';
 
@@ -41,7 +41,8 @@ function normalizedWindowsPathExtension(input: { readonly extension: string }): 
 function windowsBroExecutableNames(input: {
   readonly pathExtensions?: readonly string[];
 }): string[] {
-  const extensions = input.pathExtensions ?? defaultWindowsPathExtensions();
+  const effectiveExtensions = input.pathExtensions ?? defaultWindowsPathExtensions();
+  const extensions = ['.com', '.exe', '.bat', '.cmd', ...effectiveExtensions];
   return [
     ...new Set([
       'bro',
@@ -59,12 +60,16 @@ function broExecutableNames(input: {
   return input.platform === 'win32' ? windowsBroExecutableNames(input) : ['bro'];
 }
 
+function arenaPathDelimiter(input: { readonly platform: NodeJS.Platform }): string {
+  return input.platform === 'win32' ? ';' : ':';
+}
+
 function broExecutableIssues(input: {
   readonly pathValue: string;
   readonly platform: NodeJS.Platform;
   readonly pathExtensions?: readonly string[];
 }): ArenaEligibilityIssue[] {
-  return input.pathValue.split(delimiter).flatMap((dir, index) =>
+  return input.pathValue.split(arenaPathDelimiter(input)).flatMap((dir, index) =>
     broExecutableNames(input).flatMap(name =>
       ioPathKind(join(dir, name)) === 'file'
         ? [

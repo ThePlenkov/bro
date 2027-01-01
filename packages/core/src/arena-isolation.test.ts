@@ -256,6 +256,26 @@ test('network eligibility requires explicit host support for the frozen enforcem
   assert.match(issues[0]?.message ?? '', /does not support frozen enforcement/);
 });
 
+function assertWindowsBareExecutable(input: {
+  root: string;
+  directoryName: string;
+  fileName: string;
+  pathExtensions: readonly string[];
+}): void {
+  const toolchain = join(input.root, input.directoryName);
+  mkdirSync(toolchain);
+  writeFileSync(join(toolchain, input.fileName), '');
+  assert.deepEqual(
+    arenaBareEligibilityIssues({
+      pathValue: `missing;${toolchain}`,
+      provisionedFiles: [],
+      platform: 'win32',
+      pathExtensions: input.pathExtensions,
+    }),
+    [{ path: 'PATH.1', message: 'bare cells must not expose a bro executable' }]
+  );
+}
+
 test('bare eligibility rejects bro executables and bro-specific provisioning only', () => {
   withTemp(root => {
     const cleanToolchain = join(root, 'clean');
@@ -285,18 +305,18 @@ test('bare eligibility rejects bro executables and bro-specific provisioning onl
         message: 'bare cells must not provision bro config, hooks, or instructions',
       },
     ]);
-    const comToolchain = join(root, 'com-toolchain');
-    mkdirSync(comToolchain);
-    writeFileSync(join(comToolchain, 'bro.com'), '');
-    assert.deepEqual(
-      arenaBareEligibilityIssues({
-        pathValue: comToolchain,
-        provisionedFiles: [],
-        platform: 'win32',
-        pathExtensions: ['.COM'],
-      }),
-      [{ path: 'PATH.0', message: 'bare cells must not expose a bro executable' }]
-    );
+    assertWindowsBareExecutable({
+      root,
+      directoryName: 'com-toolchain',
+      fileName: 'bro.com',
+      pathExtensions: ['.COM'],
+    });
+    assertWindowsBareExecutable({
+      root,
+      directoryName: 'exe-toolchain',
+      fileName: 'bro.exe',
+      pathExtensions: ['.CPL'],
+    });
   });
 });
 
