@@ -20,7 +20,7 @@ const RUN_CONTRACT: CliSubContract = {
     '--root <dir>': 'experiments root',
   },
   exits: {
-    1: 'verified bundle, but execution refused until BRO-70.2/.3 implement the isolated runner',
+    1: 'verified bundle, but execution refused until BRO-70.3 wires the repetition executor',
     2: 'usage',
   },
 };
@@ -53,7 +53,7 @@ const ABORT_CONTRACT: CliSubContract = {
  *  hotspot on declaration count — a new command belongs in its own
  *  module, the array only collects. */
 export const arenaPlugin = definePlugin({
-  // No `skill` yet: arena execution requires the BRO-70.2/.3 slices;
+  // No `skill` yet: arena execution requires the BRO-70.3 executor;
   // this command already owns the frozen setup/export/abort surface.
   name: 'arena',
   group: 'self',

@@ -22,6 +22,14 @@
     "./registry-sources": {
       "types": "./dist/registry-sources.d.ts",
       "default": "./dist/registry-sources.js"
+    },
+    "./arena-adapter": {
+      "types": "./dist/arena-adapter.d.ts",
+      "default": "./dist/arena-adapter.js"
+    },
+    "./arena-isolation": {
+      "types": "./dist/arena-isolation.d.ts",
+      "default": "./dist/arena-isolation.js"
     }
   },
   "scripts": {

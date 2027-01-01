@@ -76,6 +76,13 @@ export function ioEnsureDirectory(path: string): void {
   mkdirSync(path, { recursive: true });
 }
 
+/** Create one operator-owned directory exactly once. Unlike recursive
+ *  ensure, EEXIST remains an error so append-only run roots cannot be
+ *  silently reused or rewritten by a second preparation. */
+export function ioCreateExclusiveDirectory(path: string): void {
+  mkdirSync(path);
+}
+
 /** Ensure an operator-owned private state directory has exactly the requested
  *  private mode. Recursive creation applies the mode to newly created
  *  components; chmod then repairs a pre-existing broader directory because
