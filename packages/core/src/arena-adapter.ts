@@ -971,6 +971,18 @@ function visitOutputEntry(
   }
 }
 
+function scanOutputDirectory(
+  state: OutputScanState,
+  current: { path: string; relative: string }
+): void {
+  const part = readOutputEntries(current);
+  state.issues.push(...part.issues);
+  for (const row of part.rows) {
+    if (state.overflowed) return;
+    visitOutputEntry(state, current, row);
+  }
+}
+
 /** Scan every regular file under output for exact credential bytes. This is
  *  a measurement-integrity backstop, not a substitute for the adapter's
  *  redaction duty; any hit makes the attempt infrastructure-invalid. */
@@ -990,12 +1002,7 @@ export function scanArenaOutputForSecrets(input: {
   while ([state.pending.length > 0, !state.overflowed].every(Boolean)) {
     const current = state.pending.pop();
     if (current === undefined) break;
-    const part = readOutputEntries(current);
-    state.issues.push(...part.issues);
-    for (const row of part.rows) {
-      if (state.overflowed) break;
-      visitOutputEntry(state, current, row);
-    }
+    scanOutputDirectory(state, current);
   }
   return { exposedNames: uniqueSorted(state.exposed), issues: sortedIssues(state.issues) };
 }

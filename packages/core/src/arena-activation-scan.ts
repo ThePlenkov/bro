@@ -28,12 +28,24 @@ export interface ArenaActivationTreeScan {
   issues: ArenaWireIssue[];
 }
 
+export interface ArenaActivationScanBudget {
+  entriesSeen: number;
+  overflowed: boolean;
+}
+
 interface ActivationScanState {
   files: string[];
   issues: ArenaWireIssue[];
   pending: string[];
-  entriesSeen: number;
-  overflowed: boolean;
+  budget: ArenaActivationScanBudget;
+}
+
+function consumeActivationScanEntry(budget: ArenaActivationScanBudget): boolean {
+  if (budget.overflowed) return false;
+  budget.entriesSeen += 1;
+  if (budget.entriesSeen <= ACTIVATION_TREE_SCAN_MAX_ENTRIES) return true;
+  budget.overflowed = true;
+  return false;
 }
 
 function scanActivationEntry(input: {
@@ -102,13 +114,68 @@ function scanActivationDirectory(input: {
     return;
   }
   for (const entry of entries) {
-    input.state.entriesSeen += 1;
-    if (input.state.entriesSeen > ACTIVATION_TREE_SCAN_MAX_ENTRIES) {
-      input.state.overflowed = true;
-      return;
-    }
+    if (!consumeActivationScanEntry(input.state.budget)) return;
     scanActivationEntry({ ...input, currentPath, entry });
   }
+}
+
+function activationScanRootIssues(input: { root: string; label: string }): ArenaWireIssue[] {
+  let rootKind: ReturnType<typeof ioLstatKind>;
+  try {
+    rootKind = ioLstatKind(input.root);
+  } catch {
+    return [
+      scanIssue({
+        path: input.label,
+        message: 'activation write root must remain inspectable without following links',
+      }),
+    ];
+  }
+  return rootKind.directory
+    ? []
+    : [
+        scanIssue({
+          path: input.label,
+          message: 'activation write root must be a real directory, never a link or replacement',
+        }),
+      ];
+}
+
+function scanPendingActivationDirectories(input: {
+  state: ActivationScanState;
+  root: string;
+  label: string;
+}): void {
+  while ([input.state.pending.length > 0, !input.state.budget.overflowed].every(Boolean)) {
+    scanActivationDirectory({
+      state: input.state,
+      root: input.root,
+      label: input.label,
+      current: input.state.pending.shift() ?? '',
+    });
+  }
+}
+
+function activationScanResult(input: {
+  state: ActivationScanState;
+  label: string;
+  ownsBudget: boolean;
+}): ArenaActivationTreeScan {
+  const overflowIssues =
+    input.ownsBudget && input.state.budget.overflowed
+      ? [
+          scanIssue({
+            path: input.label,
+            message: 'activation write tree exceeds the audit bound',
+          }),
+        ]
+      : [];
+  const files = input.state.files;
+  files.sort(comparePathBytes);
+  return {
+    files,
+    issues: [...input.state.issues, ...overflowIssues],
+  };
 }
 
 /** Enumerate a treatment write tree without following links. The scan is
@@ -117,31 +184,23 @@ function scanActivationDirectory(input: {
 export function scanArenaActivationFiles(input: {
   root: string;
   label: string;
+  scanBudget?: ArenaActivationScanBudget;
 }): ArenaActivationTreeScan {
+  const rootIssues = activationScanRootIssues(input);
+  if (rootIssues.length > 0) return { files: [], issues: rootIssues };
+  const budget = input.scanBudget ?? { entriesSeen: 0, overflowed: false };
   const state: ActivationScanState = {
     files: [],
     issues: [],
     pending: [''],
-    entriesSeen: 0,
-    overflowed: false,
+    budget,
   };
-  while ([state.pending.length > 0, !state.overflowed].every(Boolean)) {
-    scanActivationDirectory({
-      state,
-      root: input.root,
-      label: input.label,
-      current: state.pending.shift() ?? '',
-    });
-  }
-  const overflowIssues = state.overflowed
-    ? [scanIssue({ path: input.label, message: 'activation write tree exceeds the audit bound' })]
-    : [];
-  const files = state.files;
-  files.sort(comparePathBytes);
-  return {
-    files,
-    issues: [...state.issues, ...overflowIssues],
-  };
+  scanPendingActivationDirectories({ state, root: input.root, label: input.label });
+  return activationScanResult({
+    state,
+    label: input.label,
+    ownsBudget: input.scanBudget === undefined,
+  });
 }
 
 export interface ArenaGitMetadataSnapshot {
@@ -153,6 +212,7 @@ interface ArenaGitMetadataScanState {
   rows: Map<string, string>;
   issues: ArenaWireIssue[];
   bytesScanned: number;
+  scanBudget: ArenaActivationScanBudget;
 }
 
 function hashGitControlFile(input: {
@@ -192,7 +252,12 @@ function scanGitControlDirectory(input: {
   relativePath: string;
 }): void {
   const { state, path, relativePath } = input;
-  const scan = scanArenaActivationFiles({ root: path, label: `git/${relativePath}` });
+  if (state.scanBudget.overflowed) return;
+  const scan = scanArenaActivationFiles({
+    root: path,
+    label: `.git/${relativePath}`,
+    scanBudget: state.scanBudget,
+  });
   state.issues.push(...scan.issues);
   for (const file of scan.files) {
     hashGitControlFile({
@@ -209,6 +274,7 @@ function scanGitControlEntry(input: {
   name: string;
 }): void {
   const { state, gitDir, name } = input;
+  if (state.scanBudget.overflowed) return;
   const path = join(gitDir, name);
   let kind: ReturnType<typeof ioLstatKind>;
   try {
@@ -240,16 +306,21 @@ function scanGitControlEntry(input: {
  *  are already content-addressed and pinned tree state is audited separately;
  *  links, devices, unreadable entries, and control-file mutations are evidence
  *  issues rather than silent audit gaps. */
-export function arenaGitMetadataSnapshot(input: { gitDir: string }): ArenaGitMetadataSnapshot {
+export function arenaGitMetadataSnapshot(input: {
+  gitDir: string;
+  scanBudget?: ArenaActivationScanBudget;
+}): ArenaGitMetadataSnapshot {
   const state: ArenaGitMetadataScanState = {
     rows: new Map(),
     issues: [],
     bytesScanned: 0,
+    scanBudget: input.scanBudget ?? { entriesSeen: 0, overflowed: false },
   };
   try {
     const entries = ioReadDirRaw(input.gitDir);
     entries.sort((left, right) => Buffer.compare(left.name, right.name));
     for (const entry of entries) {
+      if (!consumeActivationScanEntry(state.scanBudget)) break;
       const name = activationEntryName(entry.name);
       if (name === undefined) {
         state.issues.push(
@@ -267,7 +338,10 @@ export function arenaGitMetadataSnapshot(input: { gitDir: string }): ArenaGitMet
       scanIssue({ path: '.git', message: 'git metadata root must remain readable' })
     );
   }
-  return { rows: state.rows, issues: sortedArenaWireIssues(state.issues) };
+  const overflowIssues = state.scanBudget.overflowed
+    ? [scanIssue({ path: '.git', message: 'git metadata exceeds the audit entry bound' })]
+    : [];
+  return { rows: state.rows, issues: sortedArenaWireIssues([...state.issues, ...overflowIssues]) };
 }
 
 function gitMetadataDifferenceIssues(

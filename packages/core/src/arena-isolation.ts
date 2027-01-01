@@ -16,6 +16,8 @@ import {
   arenaGitMetadataSnapshot,
   scanArenaActivationFiles,
 } from './arena-activation-scan.ts';
+import { arenaActivationEnvIssues } from './arena-activation-env.ts';
+import { arenaBareEligibilityIssues, arenaNetworkEligibilityIssues } from './arena-eligibility.ts';
 import {
   type ArenaRunSpec,
   arenaEnvNamesEqual,
@@ -56,6 +58,12 @@ import {
   ioWriteBytesIfAbsent,
 } from './io.ts';
 import { comparePathBytes } from './tree-manifest.ts';
+
+export { arenaActivationEnvIssues } from './arena-activation-env.ts';
+export {
+  arenaBareEligibilityIssues,
+  arenaNetworkEligibilityIssues,
+} from './arena-eligibility.ts';
 
 export const ARENA_TREATMENT_METADATA_FILE = 'arena-treatment.json';
 export const ARENA_TREATMENT_LAUNCHER = 'bin/arena-treatment';
@@ -217,70 +225,6 @@ export const arenaTreatmentActivationSchema = z.strictObject({
   diagnostics: z.array(textSchema),
 });
 export type ArenaTreatmentActivation = z.output<typeof arenaTreatmentActivationSchema>;
-
-function secretLikeEnvName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return (
-    ['secret', 'token', 'password', 'credential', 'api_key', 'apikey'].some(part =>
-      lower.includes(part)
-    ) || lower.endsWith('_key')
-  );
-}
-
-function activationPathValueIssues(value: string): ArenaIsolationIssue[] {
-  return value
-    .split(delimiter)
-    .flatMap((entry, index) =>
-      entry !== '' && isAbsolute(entry) && !entry.includes('\0')
-        ? []
-        : [
-            issue(
-              `env.PATH.${index}`,
-              'activation PATH entries must be absolute, empty-free, and NUL-free'
-            ),
-          ]
-    );
-}
-
-function activationEnvGrammarIssue(name: string): ArenaIsolationIssue[] {
-  return isArenaCredentialEnvName(name)
-    ? []
-    : [issue(`env.${name}`, 'environment names must use POSIX variable grammar')];
-}
-
-function activationEnvControlIssue(name: string): ArenaIsolationIssue[] {
-  return isArenaCredentialEnvName(name) &&
-    isArenaRunControlEnvName(name) &&
-    !arenaEnvNamesEqual(name, 'PATH')
-    ? [issue(`env.${name}`, 'treatments may not rebind isolation or toolchain variables')]
-    : [];
-}
-
-function activationEnvSecretIssue(name: string): ArenaIsolationIssue[] {
-  return isArenaCredentialEnvName(name) && secretLikeEnvName(name)
-    ? [issue(`env.${name}`, 'activation env must not carry secret-like credentials')]
-    : [];
-}
-
-function activationEnvValueIssue(name: string, value: string): ArenaIsolationIssue[] {
-  return value.includes('\0')
-    ? [issue(`env.${name}`, 'environment values must not contain NUL bytes')]
-    : [];
-}
-
-function activationEnvEntryIssues(name: string, value: string): ArenaIsolationIssue[] {
-  return [
-    ...activationEnvGrammarIssue(name),
-    ...activationEnvControlIssue(name),
-    ...activationEnvSecretIssue(name),
-    ...activationEnvValueIssue(name, value),
-    ...(arenaEnvNamesEqual(name, 'PATH') ? activationPathValueIssues(value) : []),
-  ];
-}
-
-export function arenaActivationEnvIssues(env: Record<string, string>): ArenaIsolationIssue[] {
-  return Object.entries(env).flatMap(([name, value]) => activationEnvEntryIssues(name, value));
-}
 
 export function arenaTreatmentActivationIssues(
   activation: ArenaTreatmentActivation
@@ -822,72 +766,12 @@ export function arenaAdapterSecrets(input: {
   });
 }
 
-function broLikeProvisionedPath(path: string): boolean {
-  return path.split(/[\\/]/).some(segment => {
-    const lower = segment.toLowerCase();
-    return (
-      lower === 'bro' || lower === '.bro' || lower === 'bro.lock' || lower.startsWith('bro.config.')
-    );
-  });
-}
-
-function broExecutableIssues(pathValue: string): ArenaIsolationIssue[] {
-  const names = process.platform === 'win32' ? ['bro.exe', 'bro.cmd', 'bro.bat', 'bro'] : ['bro'];
-  return pathValue
-    .split(delimiter)
-    .flatMap((dir, index) =>
-      names.flatMap(name =>
-        ioPathKind(join(dir, name)) === 'file'
-          ? [issue(`PATH.${index}`, 'bare cells must not expose a bro executable')]
-          : []
-      )
-    );
-}
-
-/** Eligibility law unique to the bare arm. `provisionedFiles` are files the
- *  runner/host integration is about to provision; repository content already
- *  inside the canonical checkout is task input and is not mislabeled as
- *  provisioning. */
-export function arenaBareEligibilityIssues(input: {
-  pathValue: string;
-  provisionedFiles: readonly string[];
-}): ArenaIsolationIssue[] {
-  return sortedIssues([
-    ...broExecutableIssues(input.pathValue),
-    ...input.provisionedFiles.flatMap(path =>
-      broLikeProvisionedPath(path)
-        ? [issue(path, 'bare cells must not provision bro config, hooks, or instructions')]
-        : []
-    ),
-  ]);
-}
-
 export function assertArenaBareEligible(input: {
   pathValue: string;
   provisionedFiles: readonly string[];
 }): void {
   const issues = arenaBareEligibilityIssues(input);
   if (issues.length > 0) invalid('arena.bare_ineligible', 'bare arena cell', issues);
-}
-
-/** Network enforcement is host-provided, but eligibility is part of the
- *  isolation contract: a frozen offline/allowlist/open policy may enter a
- *  cell only when the runner image explicitly supports the enforcement
- *  mechanism named by the manifest. The host mechanism itself is outside
- *  this portable core module; pretending support here would be measurement
- *  fraud. */
-export function arenaNetworkEligibilityIssues(input: {
-  policy: { mode: 'offline' | 'allowlist' | 'open'; enforcement: string };
-  supportedEnforcements: readonly string[];
-}): ArenaIsolationIssue[] {
-  return input.supportedEnforcements.includes(input.policy.enforcement)
-    ? []
-    : [
-        issue(
-          'networkPolicy.enforcement',
-          `host image does not support frozen enforcement ${input.policy.enforcement}`
-        ),
-      ];
 }
 
 export function assertArenaNetworkEligible(input: {
