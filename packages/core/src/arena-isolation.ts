@@ -575,18 +575,15 @@ function platformEssentialEnvironment(parentEnv: NodeJS.ProcessEnv): NodeJS.Proc
  *  keeps exact-name semantics. */
 function mergeEnvironmentLayers(...layers: readonly NodeJS.ProcessEnv[]): NodeJS.ProcessEnv {
   if (process.platform !== 'win32') return Object.assign({}, ...layers);
-  const merged: NodeJS.ProcessEnv = {};
-  const spellingByLower = new Map<string, string>();
+  // Map-keyed accumulation (never dynamic object keys): later layers replace
+  // earlier spellings case-insensitively, newest spelling wins the casing.
+  const byLower = new Map<string, readonly [string, string | undefined]>();
   for (const layer of layers) {
     for (const [name, value] of Object.entries(layer)) {
-      const lower = name.toLowerCase();
-      const prior = spellingByLower.get(lower);
-      if (prior !== undefined && prior !== name) delete merged[prior];
-      spellingByLower.set(lower, name);
-      merged[name] = value;
+      byLower.set(name.toLowerCase(), [name, value] as const);
     }
   }
-  return merged;
+  return Object.fromEntries([...byLower.values()]);
 }
 
 function sortedEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
