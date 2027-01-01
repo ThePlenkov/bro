@@ -324,6 +324,19 @@ test('evidence rejects secondary sessions and intervention completion laundering
   );
 });
 
+test('valid timeout results classify as timeout; invalid ones degrade to infrastructure', () => {
+  const timeoutInspection = { result: resultFixture('timeout'), events: validEvents(), issues: [] };
+  assert.equal(
+    classifyArenaAdapterOutcome({ exitCode: 0, timedOut: false, inspection: timeoutInspection }),
+    'timeout'
+  );
+  const invalidTimeout = { ...timeoutInspection, issues: [{ path: 'events', message: 'missing' }] };
+  assert.equal(
+    classifyArenaAdapterOutcome({ exitCode: 0, timedOut: false, inspection: invalidTimeout }),
+    'infrastructure_error'
+  );
+});
+
 test('outcome classification treats exit status as infrastructure-only', () => {
   const inspection = { result: resultFixture(), events: validEvents(), issues: [] };
   assert.equal(

@@ -27,6 +27,7 @@ import {
   cloneArenaWorkspace,
   copyArenaTaskPackage,
   createArenaRunLayout,
+  mergeEnvironmentLayers,
   parseArenaTreatmentActivation,
   parseArenaTreatmentMetadata,
   prepareArenaAdapterRun,
@@ -771,4 +772,18 @@ test('treatment activation executes the fixed transparent command and validates 
         )
     );
   });
+});
+
+test('mergeEnvironmentLayers folds win32 case-insensitively and keeps posix exact names', () => {
+  const win = mergeEnvironmentLayers('win32', { PATH: '/base' }, { Path: '/treatment' });
+  assert.deepEqual(Object.keys(win), ['Path']);
+  assert.equal(win.Path, '/treatment');
+  const posix = mergeEnvironmentLayers('linux', { PATH: '/base' }, { Path: '/treatment' });
+  assert.equal(posix.PATH, '/base');
+  assert.equal(posix.Path, '/treatment');
+  // `__proto__` is a valid environment name and must survive as a genuine
+  // entry — object-literal accumulation would route it to the prototype setter.
+  const input = Object.fromEntries([['__proto__', 'x']]) as NodeJS.ProcessEnv;
+  const merged = mergeEnvironmentLayers('linux', input);
+  assert.equal(Object.getOwnPropertyDescriptor(merged, '__proto__')?.value, 'x');
 });

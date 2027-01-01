@@ -573,17 +573,21 @@ function platformEssentialEnvironment(parentEnv: NodeJS.ProcessEnv): NodeJS.Proc
  *  layer must REPLACE an earlier `PATH`, or Node passes only the first
  *  spelling to the child and the later layer silently vanishes. POSIX
  *  keeps exact-name semantics. */
-function mergeEnvironmentLayers(...layers: readonly NodeJS.ProcessEnv[]): NodeJS.ProcessEnv {
-  if (process.platform !== 'win32') return Object.assign({}, ...layers);
-  // Map-keyed accumulation (never dynamic object keys): later layers replace
-  // earlier spellings case-insensitively, newest spelling wins the casing.
-  const byLower = new Map<string, readonly [string, string | undefined]>();
+export function mergeEnvironmentLayers(
+  platform: NodeJS.Platform,
+  ...layers: readonly NodeJS.ProcessEnv[]
+): NodeJS.ProcessEnv {
+  // One Map-keyed path for both platforms (never dynamic object keys, so
+  // `__proto__` survives as a genuine entry). Windows keys fold
+  // case-insensitively — newest spelling wins the casing; POSIX keys are exact.
+  const folded = platform === 'win32';
+  const byKey = new Map<string, readonly [string, string | undefined]>();
   for (const layer of layers) {
     for (const [name, value] of Object.entries(layer)) {
-      byLower.set(name.toLowerCase(), [name, value] as const);
+      byKey.set(folded ? name.toLowerCase() : name, [name, value] as const);
     }
   }
-  return Object.fromEntries([...byLower.values()]);
+  return Object.fromEntries(byKey.values());
 }
 
 function sortedEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -760,6 +764,7 @@ export function buildArenaRunEnvironment(input: ArenaRunEnvironmentInput): NodeJ
   }
   return sortedEnvironment(
     mergeEnvironmentLayers(
+      process.platform,
       baseEnvironment({
         homeDir: input.homeDir,
         xdgStateDir: input.xdgStateDir,
