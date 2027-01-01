@@ -11,10 +11,6 @@ interface ArenaEligibilityPathInput {
   readonly path: string;
 }
 
-interface ArenaEligibilityPathValueInput {
-  readonly pathValue: string;
-}
-
 interface ArenaEligibilityIssueInput {
   readonly path: string;
   readonly message: string;
@@ -33,10 +29,43 @@ function broLikeProvisionedPath(input: ArenaEligibilityPathInput): boolean {
   });
 }
 
-function broExecutableIssues(input: ArenaEligibilityPathValueInput): ArenaEligibilityIssue[] {
-  const names = process.platform === 'win32' ? ['bro.exe', 'bro.cmd', 'bro.bat', 'bro'] : ['bro'];
+function defaultWindowsPathExtensions(): string[] {
+  return (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';');
+}
+
+function normalizedWindowsPathExtension(input: { readonly extension: string }): string {
+  const lower = input.extension.toLowerCase();
+  return lower.startsWith('.') ? lower : `.${lower}`;
+}
+
+function windowsBroExecutableNames(input: {
+  readonly pathExtensions?: readonly string[];
+}): string[] {
+  const extensions = input.pathExtensions ?? defaultWindowsPathExtensions();
+  return [
+    ...new Set([
+      'bro',
+      ...extensions.flatMap(extension =>
+        extension === '' ? [] : [`bro${normalizedWindowsPathExtension({ extension })}`]
+      ),
+    ]),
+  ];
+}
+
+function broExecutableNames(input: {
+  readonly platform: NodeJS.Platform;
+  readonly pathExtensions?: readonly string[];
+}): string[] {
+  return input.platform === 'win32' ? windowsBroExecutableNames(input) : ['bro'];
+}
+
+function broExecutableIssues(input: {
+  readonly pathValue: string;
+  readonly platform: NodeJS.Platform;
+  readonly pathExtensions?: readonly string[];
+}): ArenaEligibilityIssue[] {
   return input.pathValue.split(delimiter).flatMap((dir, index) =>
-    names.flatMap(name =>
+    broExecutableNames(input).flatMap(name =>
       ioPathKind(join(dir, name)) === 'file'
         ? [
             issue({
@@ -56,9 +85,15 @@ function broExecutableIssues(input: ArenaEligibilityPathValueInput): ArenaEligib
 export function arenaBareEligibilityIssues(input: {
   pathValue: string;
   provisionedFiles: readonly string[];
+  platform?: NodeJS.Platform;
+  pathExtensions?: readonly string[];
 }): ArenaEligibilityIssue[] {
   return sortedArenaWireIssues([
-    ...broExecutableIssues({ pathValue: input.pathValue }),
+    ...broExecutableIssues({
+      pathValue: input.pathValue,
+      platform: input.platform ?? process.platform,
+      pathExtensions: input.pathExtensions,
+    }),
     ...input.provisionedFiles.flatMap(path =>
       broLikeProvisionedPath({ path })
         ? [

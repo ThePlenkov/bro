@@ -285,6 +285,18 @@ test('bare eligibility rejects bro executables and bro-specific provisioning onl
         message: 'bare cells must not provision bro config, hooks, or instructions',
       },
     ]);
+    const comToolchain = join(root, 'com-toolchain');
+    mkdirSync(comToolchain);
+    writeFileSync(join(comToolchain, 'bro.com'), '');
+    assert.deepEqual(
+      arenaBareEligibilityIssues({
+        pathValue: comToolchain,
+        provisionedFiles: [],
+        platform: 'win32',
+        pathExtensions: ['.COM'],
+      }),
+      [{ path: 'PATH.0', message: 'bare cells must not expose a bro executable' }]
+    );
   });
 });
 
