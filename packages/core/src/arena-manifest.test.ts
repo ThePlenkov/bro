@@ -17,6 +17,7 @@ import {
   readArenaExperimentConfigFile,
   setupArenaExperiment,
   abortArenaRunById,
+  arenaExportLockPath,
   exportArenaExperiment,
   validateSlotContract,
   verifyArenaExperimentBundle,
@@ -625,17 +626,28 @@ test('export publication is serialized across processes by the output lock', asy
     const result = await setup(fixtureConfig({ root: inputRoot }));
     writeOrderedTerminalRuns({ experimentPath: result.path });
     const outputPath = join(root, 'arena-export.jsonl');
-    const lockPath = `${outputPath}.lock`;
+    const lockPath = arenaExportLockPath(outputPath);
+    const readyPath = join(root, 'arena-lock-ready');
     const script = join(root, 'hold-arena-lock.ts');
     writeFileSync(
       script,
-      `import { acquireFileLock } from ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), 'filelock.ts'))}\n` +
+      `import { writeFileSync } from 'node:fs'\n` +
+        `import { acquireFileLock } from ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), 'filelock.ts'))}\n` +
         `acquireFileLock(${JSON.stringify(lockPath)})\n` +
-        `setTimeout(() => process.exit(0), 10000)\n`
+        `writeFileSync(${JSON.stringify(readyPath)}, 'held')\n` +
+        `setTimeout(() => process.exit(0), 3000)\n`
     );
-    const child = spawn('npx', ['tsx', script], { stdio: 'ignore' });
+    const child = spawn('npx', ['tsx', script], { stdio: 'ignore', detached: true });
     try {
-      await new Promise(resolveWait => setTimeout(resolveWait, 1500));
+      // Wait for the child's explicit readiness signal instead of a fixed
+      // delay — a slow `npx tsx` start must never race the assertion.
+      const deadline = Date.now() + 30000;
+      while (!existsSync(readyPath)) {
+        if (Date.now() > deadline) throw new Error('child never signaled lock acquisition');
+        if (child.exitCode !== null)
+          throw new Error(`child exited before signaling (code ${child.exitCode})`);
+        await new Promise(resolveWait => setTimeout(resolveWait, 50));
+      }
       assert.throws(
         () =>
           exportArenaExperiment({
@@ -647,7 +659,18 @@ test('export publication is serialized across processes by the output lock', asy
         (error: unknown) => error instanceof LockTimeout
       );
     } finally {
-      child.kill();
+      // Kill the whole detached group — npx orphans its tsx grandchild on a
+      // plain kill, and a surviving holder would poison later tests.
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill();
+      }
+      await new Promise(resolveExit => {
+        if (child.exitCode !== null) return resolveExit(null);
+        child.once('exit', resolveExit);
+        setTimeout(resolveExit, 5000);
+      });
     }
     const exported = exportRows({ experimentId: result.experimentId, outputPath, experiments });
     assert.equal(exported.rowCount, 2);

@@ -765,6 +765,7 @@ export type {
 } from './arena-manifest.ts';
 export {
   ArenaBundleError,
+  arenaExportLockPath,
   defaultArenaExperimentsRoot,
   exportArenaExperiment,
   loadArenaExperiment,

@@ -204,8 +204,8 @@ function abortInExperiment(
   runRoot: string,
   input: ArenaAbortInput
 ): ArenaAbortResult {
-  if (input.reason.trim() === '') {
-    fail('arena.bundle_invalid', 'arena abort reason must be non-empty');
+  if (typeof input.reason !== 'string' || input.reason.trim() === '') {
+    fail('arena.bundle_invalid', 'arena abort reason must be a non-empty string');
   }
   if (existingTerminal({ runRoot })) {
     fail('arena.run_already_terminal', 'arena run already reached a terminal class', [

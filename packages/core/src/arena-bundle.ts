@@ -1122,6 +1122,14 @@ function assertReplaceableOutput(path: string, bytes: Buffer): boolean {
   return true;
 }
 
+/** The export lock lives in an arena-owned namespace directory beside the
+ *  output — never as `<output>.lock` in the operator's own directory, where
+ *  a pre-existing operator file could be mistaken for abandoned lock
+ *  contents. */
+export function arenaExportLockPath(outputPath: string): string {
+  return join(dirname(outputPath), '.bro-arena-locks', `${basename(outputPath)}.lock`);
+}
+
 /** Locked publication: replaceability checks and writes share one export
  *  lock so concurrent exporters cannot interleave rows with foreign sidecars.
  *  The JSONL row file is the commit point: written only after every sidecar
@@ -1174,8 +1182,10 @@ export function exportArenaExperiment(input: {
   // Replaceability checks and publication share one cross-process lock:
   // two exporters targeting the same output must never both pass the
   // absence checks and interleave rows with another export's sidecars.
+  const lockPath = arenaExportLockPath(input.outputPath);
+  ioEnsureDirectory(dirname(lockPath));
   const sidecarFileCount = withFileLock(
-    `${input.outputPath}.lock`,
+    lockPath,
     () => publishArenaExport(input.outputPath, sidecarRoot, rowBytes, runs),
     {
       label: 'arena export publication lock',
