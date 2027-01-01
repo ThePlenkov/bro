@@ -18,7 +18,7 @@ const BRO_CORE = join(ROOT, 'packages/core/src/index.ts');
  *  not reference them must not inherit their validator implementation just
  *  because the core barrel re-exports them. */
 const SIDE_EFFECT_FREE_ARENA_CORE =
-  /[/\\]packages[/\\]core[/\\]src[/\\]arena-(?:abort|bundle|manifest)\.ts$/;
+  /[/\\]packages[/\\]core[/\\]src[/\\]arena-(?:abort|bundle|cell-summary|manifest|repetition|scoring)\.ts$/;
 
 /** The ownership sentinel every shipped adapter carries. */
 const SENTINEL =
