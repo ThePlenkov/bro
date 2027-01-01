@@ -936,6 +936,21 @@ export type {
   StaticPriorityTableProjection,
 } from './priority-table.ts';
 export {
+  APPROVAL_STORE_SCHEMA,
+  defaultApprovalStorePath,
+  grantApproval,
+  isSha256Hex,
+  readApprovalStore,
+  serializeApprovalStore,
+  validRfc3339,
+} from './approval-store.ts';
+export type {
+  ApprovalRecord,
+  ApprovedDistilledStore,
+  GrantApprovalInput,
+  GrantApprovalResult,
+} from './approval-store.ts';
+export {
   defaultBroLockPath,
   emitBroLockResolution,
   resolveBroLock,

@@ -117,7 +117,11 @@ function emitJsonValue(value: unknown, depth: number): string | undefined {
   return JSON.stringify(value);
 }
 
-function canonicalJson(value: unknown): string {
+/** Canonical JSON emission shared with every byte-ordered artifact in the
+ *  trust family: byte-sorted keys at every depth — including integer-like
+ *  keys, which JavaScript object order would otherwise reorder — two-space
+ *  indent, no trailing newline. */
+export function canonicalJson(value: unknown): string {
   return emitJsonValue(value, 0) ?? 'null';
 }
 
