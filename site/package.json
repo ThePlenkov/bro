@@ -34,7 +34,7 @@
     "zod": "^4.6.6",
     "seroval": "^1.8.4",
     "seroval-plugins": "^1.8.1",
-    "inline-style-parser": "0.2.11",
+    "inline-style-parser": "0.2.12",
     "nanoid": "6.0.2"
   }
 }
