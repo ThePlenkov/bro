@@ -41,9 +41,112 @@ export const ARENA_TERMINAL_CLASSES = Object.freeze([
 ] as const);
 export type ArenaTerminalClass = (typeof ARENA_TERMINAL_CLASSES)[number];
 
+/** Outcome provenance classes owned by the BRO-70 repetition protocol. */
+export const ARENA_SCORE_GROUNDINGS = Object.freeze([
+  'verification',
+  'judge',
+  'protocol-timeout',
+  'none',
+] as const);
+export type ArenaScoreGrounding = (typeof ARENA_SCORE_GROUNDINGS)[number];
+
+const TERMINAL_GROUNDING_RULES: Readonly<
+  Record<ArenaTerminalClass, { allowed: readonly ArenaScoreGrounding[]; problem: string }>
+> = Object.freeze({
+  completed: {
+    allowed: ['verification', 'judge'],
+    problem: 'completed requires verification or judge grounding',
+  },
+  timeout: {
+    allowed: ['protocol-timeout'],
+    problem: 'timeout requires protocol-timeout grounding',
+  },
+  aborted: {
+    allowed: ['none'],
+    problem: 'invalid noncompletions have no outcome grounding',
+  },
+  infrastructure_error: {
+    allowed: ['none'],
+    problem: 'invalid noncompletions have no outcome grounding',
+  },
+  interrupted_infrastructure_error: {
+    allowed: ['none'],
+    problem: 'invalid noncompletions have no outcome grounding',
+  },
+  verification_infrastructure_error: {
+    allowed: ['none'],
+    problem: 'invalid noncompletions have no outcome grounding',
+  },
+});
+
+/** Validate outcome-provenance coherence independent of where the row was
+ *  stored. This is the single anti-laundering rule shared by run scoring,
+ *  ledger export, and per-cell summaries. */
+export function arenaTerminalGroundingProblem(input: {
+  terminalClass: ArenaTerminalClass;
+  grounding?: ArenaScoreGrounding;
+  verificationGrounded?: boolean;
+}): string | null {
+  if (input.grounding === undefined || input.verificationGrounded === undefined) {
+    return 'terminal rows require exact grounding provenance';
+  }
+  if (input.verificationGrounded !== (input.grounding === 'verification')) {
+    return 'verificationGrounded must be true exactly when grounding is verification';
+  }
+  const rule = TERMINAL_GROUNDING_RULES[input.terminalClass];
+  return rule.allowed.includes(input.grounding) ? null : rule.problem;
+}
+
 export interface ArenaIssue {
   path: string;
   message: string;
+}
+
+interface Rfc3339InstantParts {
+  epochMillisecond: number;
+  fractionDigits: string;
+}
+
+function validRfc3339(input: { text: string }): boolean {
+  return z.iso.datetime({ offset: true }).safeParse(input.text.toUpperCase()).success;
+}
+
+function rfc3339ZoneStart(input: { text: string }): number {
+  const { text } = input;
+  if (text.endsWith('Z')) return text.length - 1;
+  const signs = [text.indexOf('+', 17), text.indexOf('-', 17)].filter(index => index >= 0);
+  const zoneStart = Math.min(...signs);
+  if (!Number.isFinite(zoneStart)) throw new TypeError('RFC 3339 timestamp is missing its zone');
+  return zoneStart;
+}
+
+function rfc3339InstantParts(input: { text: string }): Rfc3339InstantParts {
+  const text = input.text.toUpperCase();
+  if (!validRfc3339(input)) throw new TypeError('invalid RFC 3339 timestamp');
+  const zoneStart = rfc3339ZoneStart({ text });
+  const fractionDigits = text.at(19) === '.' ? text.slice(20, zoneStart) : '';
+  const secondText = text.slice(0, 19);
+  const epochMillisecond = Date.parse(`${secondText}${text.slice(zoneStart)}`);
+  if (!Number.isFinite(epochMillisecond)) throw new TypeError('invalid RFC 3339 instant');
+  return { epochMillisecond, fractionDigits };
+}
+
+/** Compare two RFC 3339 instants without losing sub-millisecond precision.
+ *  `Date.parse` alone truncates fractional seconds to milliseconds, which is
+ *  lossy for verifier ledger ordering. The second-precision epoch is compared
+ *  first; equal seconds compare fraction decimal strings right-padded to the
+ *  same width, exactly as positive fractions of that second. */
+export function compareRfc3339Instants(input: { left: string; right: string }): number {
+  const leftParts = rfc3339InstantParts({ text: input.left });
+  const rightParts = rfc3339InstantParts({ text: input.right });
+  if (leftParts.epochMillisecond !== rightParts.epochMillisecond) {
+    return leftParts.epochMillisecond < rightParts.epochMillisecond ? -1 : 1;
+  }
+  const width = Math.max(leftParts.fractionDigits.length, rightParts.fractionDigits.length);
+  return comparePathBytes(
+    leftParts.fractionDigits.padEnd(width, '0'),
+    rightParts.fractionDigits.padEnd(width, '0')
+  );
 }
 
 export type ArenaManifestErrorCode = 'arena.config_invalid' | 'arena.manifest_invalid';
@@ -357,6 +460,47 @@ function numericCrossIssues(config: ArenaExperimentConfig): ArenaIssue[] {
   return issues;
 }
 
+const RETRY_RULE_CHECKS: readonly {
+  applies: (rule: ArenaRetryRule) => boolean;
+  path: string;
+  message: string;
+}[] = Object.freeze([
+  {
+    applies: rule => !rule.automatic && rule.maxCount !== 0,
+    path: 'retryRule.maxCount',
+    message: 'must be zero when automatic retry is off',
+  },
+  {
+    applies: rule => !rule.automatic && rule.retryableClasses.length !== 0,
+    path: 'retryRule.retryableClasses',
+    message: 'must be empty when automatic retry is off',
+  },
+  {
+    applies: rule => rule.automatic && rule.maxCount === 0,
+    path: 'retryRule.maxCount',
+    message: 'automatic retry requires a frozen positive maximum count',
+  },
+  {
+    applies: rule => rule.automatic && rule.retryableClasses.length === 0,
+    path: 'retryRule.retryableClasses',
+    message: 'automatic retry requires frozen retryable classes',
+  },
+]);
+
+/** A retry policy is either fully absent/off or fully frozen. Partial rows
+ *  would let a runner invent retry behavior after seeing results. */
+export function arenaRetryRuleIssues(rule: ArenaRetryRule): ArenaIssue[] {
+  const duplicateClasses = duplicateValues(rule.retryableClasses);
+  return [
+    ...RETRY_RULE_CHECKS.filter(check => check.applies(rule)).map(check =>
+      issue(check.path, check.message)
+    ),
+    ...duplicateClasses.map(value =>
+      issue('retryRule.retryableClasses', `duplicate retryable class ${value}`)
+    ),
+  ];
+}
+
 function artifactRefs(config: ArenaExperimentConfig): { path: string; ref: ArenaArtifactRef }[] {
   return [
     { path: 'runner.artifact', ref: config.runner.artifact },
@@ -424,6 +568,7 @@ export function arenaExperimentConfigIssues(config: ArenaExperimentConfig): Aren
     ...networkIssues(config.networkPolicy),
     ...identityIssues(config),
     ...numericCrossIssues(config),
+    ...arenaRetryRuleIssues(config.retryRule),
     ...transportIssues(config),
   ].sort(compareIssues);
 }
@@ -568,6 +713,7 @@ export function parseArenaExperimentManifest(value: unknown): ArenaExperimentMan
     ...(parsed.data.analysisPlan.minimumValidRuns > parsed.data.repetitionsPerCell
       ? [issue('analysisPlan.minimumValidRuns', 'must not exceed repetitionsPerCell')]
       : []),
+    ...arenaRetryRuleIssues(parsed.data.retryRule),
     ...manifestPathIssues(parsed.data),
     ...manifestDerivedIssues(parsed.data),
     ...manifestTransportIssues(parsed.data),

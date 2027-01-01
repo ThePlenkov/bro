@@ -23,7 +23,7 @@ import {
   verifyArenaExperimentBundle,
 } from './index.ts';
 import { createServer, type Server } from 'node:http';
-import { acquireFileLock, LockTimeout } from './filelock.ts';
+import { LockTimeout } from './filelock.ts';
 import { hashPluginTree } from './tree-manifest.ts';
 import {
   existsSync,
@@ -261,11 +261,53 @@ function repetitionRows(base: FixtureConfig): {
         config.analysisPlan.minimumValidRuns = config.repetitionsPerCell + 1;
       }),
     },
+    {
+      path: 'retryRule.maxCount',
+      message: /must be zero when automatic retry is off/,
+      config: mutateFixtureConfig(base, config => {
+        config.retryRule = {
+          automatic: false,
+          maxCount: 1,
+          retryableClasses: [],
+          costAttribution: 'new-attempt',
+        };
+      }),
+    },
+    {
+      path: 'retryRule.retryableClasses',
+      message: /automatic retry requires frozen retryable classes/,
+      config: mutateFixtureConfig(base, config => {
+        config.retryRule = {
+          automatic: true,
+          maxCount: 1,
+          retryableClasses: [],
+          costAttribution: 'new-attempt',
+        };
+      }),
+    },
+    {
+      path: 'retryRule.retryableClasses',
+      message: /duplicate retryable class/,
+      config: mutateFixtureConfig(base, config => {
+        config.retryRule = {
+          automatic: true,
+          maxCount: 1,
+          retryableClasses: ['infrastructure_error', 'infrastructure_error'],
+          costAttribution: 'new-attempt',
+        };
+      }),
+    },
   ];
 }
 
 function terminalLedger(input: { runId: string; terminalClass?: string }): Record<string, unknown> {
   const terminalClass = input.terminalClass ?? 'completed';
+  const grounding =
+    terminalClass === 'completed'
+      ? 'verification'
+      : terminalClass === 'timeout'
+        ? 'protocol-timeout'
+        : 'none';
   const { runId } = input;
   return {
     schemaVersion: 1,
@@ -278,8 +320,48 @@ function terminalLedger(input: { runId: string; terminalClass?: string }): Recor
     finishedAt: '2027-01-01T00:01:00Z',
     artifactRefs: { runner: 'sha256:fixture' },
     terminalClass,
+    ...(terminalClass === 'completed' ? { outcome: 'pass' } : {}),
+    ...(terminalClass === 'timeout' ? { outcome: 'fail' } : {}),
+    verificationGrounded: grounding === 'verification',
+    grounding,
   };
 }
+
+const TERMINAL_INVARIANT_ROWS = [
+  {
+    name: 'completed-without-verified-outcome',
+    row: (({ outcome: _outcome, ...rest }) => rest)(terminalLedger({ runId: 'run-a' })),
+    message: /completed requires the exact verification- or judge-produced outcome/,
+  },
+  {
+    name: 'completed-with-null-outcome',
+    row: { ...terminalLedger({ runId: 'run-a' }), outcome: null },
+    message: /completed requires the exact verification- or judge-produced outcome/,
+  },
+  {
+    name: 'timeout-pass',
+    row: { ...terminalLedger({ runId: 'run-a', terminalClass: 'timeout' }), outcome: 'pass' },
+    message: /timeout must be scored fail without verification/,
+  },
+  {
+    name: 'infrastructure-with-outcome',
+    row: {
+      ...terminalLedger({ runId: 'run-a', terminalClass: 'infrastructure_error' }),
+      outcome: 'fail',
+    },
+    message: /invalid noncompletions and cannot carry an outcome/,
+  },
+  {
+    name: 'judge-laundered-as-verification',
+    row: { ...terminalLedger({ runId: 'run-a' }), grounding: 'judge' },
+    message: /verificationGrounded must be true exactly when grounding is verification/,
+  },
+  {
+    name: 'missing-grounding-provenance',
+    row: (({ grounding: _grounding, ...rest }) => rest)(terminalLedger({ runId: 'run-a' })),
+    message: /terminal rows require exact grounding provenance/,
+  },
+];
 
 function withTemp<T>(fn: (root: string) => T): T {
   const root = mkdtempSync(join(tmpdir(), 'bro-arena-manifest-'));
@@ -465,6 +547,15 @@ test('config validation covers identity, network, repetition, and git-pin bounda
       };
     });
     assert.doesNotThrow(() => parseArenaExperimentConfig(validGit));
+    const validRetry = mutateFixtureConfig(base, config => {
+      config.retryRule = {
+        automatic: true,
+        maxCount: 1,
+        retryableClasses: ['infrastructure_error'],
+        costAttribution: 'new-attempt',
+      };
+    });
+    assert.doesNotThrow(() => parseArenaExperimentConfig(validRetry));
   });
 });
 
@@ -551,7 +642,7 @@ test('RFC 8785 serialization is exact and deterministic', () => {
 
 test('setup materializes an immutable verified bundle and is idempotent', async () => {
   await withTempAsync(async root => {
-    const { inputRoot, experiments, setup } = await fixtureHarness({ root });
+    const { inputRoot, setup } = await fixtureHarness({ root });
     const config = fixtureConfig({ root: inputRoot });
     const result = await setup(config);
     assert.equal(result.materialized, true);
@@ -775,6 +866,71 @@ test('export rejects a malformed terminal ledger rather than laundering it as ev
         }),
       /not a real regular file/
     );
+  });
+});
+
+function assertTerminalLedgerExportsOnce(input: {
+  experimentPath: string;
+  experimentId: string;
+  experiments: string;
+  root: string;
+  row: unknown;
+  outputName: string;
+}): void {
+  writeLedger({ experimentPath: input.experimentPath, runId: 'run-a', row: input.row });
+  assert.equal(
+    exportRows({
+      experimentId: input.experimentId,
+      outputPath: join(input.root, input.outputName),
+      experiments: input.experiments,
+    }).rowCount,
+    1
+  );
+}
+
+test('export enforces the terminal-class outcome invariant instead of laundering self-report', async () => {
+  await withTempAsync(async root => {
+    const { inputRoot, experiments, setup } = await fixtureHarness({ root });
+    const result = await setup(fixtureConfig({ root: inputRoot }));
+    mkdirSync(join(result.path, 'runs', 'run-a'), { recursive: true });
+    for (const [index, row] of TERMINAL_INVARIANT_ROWS.entries()) {
+      writeLedger({ experimentPath: result.path, runId: 'run-a', row: row.row });
+      assert.throws(
+        () =>
+          exportRows({
+            experimentId: result.experimentId,
+            outputPath: join(root, `outcome-${index}.jsonl`),
+            experiments,
+          }),
+        row.message,
+        row.name
+      );
+    }
+
+    assertTerminalLedgerExportsOnce({
+      experimentPath: result.path,
+      experimentId: result.experimentId,
+      experiments,
+      root,
+      row: {
+        ...terminalLedger({ runId: 'run-a' }),
+        grounding: 'judge',
+        verificationGrounded: false,
+      },
+      outputName: 'outcome-valid-judge.jsonl',
+    });
+
+    assertTerminalLedgerExportsOnce({
+      experimentPath: result.path,
+      experimentId: result.experimentId,
+      experiments,
+      root,
+      row: {
+        ...terminalLedger({ runId: 'run-a', terminalClass: 'infrastructure_error' }),
+        outcome: null,
+      },
+      outputName: 'outcome-null-noncompletion.jsonl',
+    });
   });
 });
 

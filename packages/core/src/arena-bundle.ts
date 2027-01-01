@@ -17,10 +17,14 @@ import {
   type ArenaArtifactRef,
   type ArenaExperimentConfig,
   type ArenaExperimentManifest,
+  type ArenaTerminalClass,
   ARENA_ARMS,
+  ARENA_SCORE_GROUNDINGS,
   ARENA_TERMINAL_CLASSES,
   arenaExperimentId,
+  arenaTerminalGroundingProblem,
   canonicalRfc8785Json,
+  compareRfc3339Instants,
   createArenaExperimentManifest,
   isArenaExperimentId,
   isArenaSlug,
@@ -159,10 +163,11 @@ const rfc3339Schema = z
   );
 
 /** Terminal ledger v1 as BRO-70 names it. The object is deliberately loose
- *  after these owned keys: BRO-20 owns outcome and metric fields, so arena
- *  passes them through without redefining them, while identity, ordering,
- *  timing, artifact provenance, and terminal class remain validation
- *  requirements rather than optional prose. */
+ *  after these owned keys: BRO-20 owns metric definitions, while BRO-70 owns
+ *  the terminal-class/outcome invariant validated here. Identity, ordering,
+ *  timing, artifact provenance, exact categorical outcome/grounding
+ *  provenance, and terminal class are requirements rather than optional
+ *  prose. */
 const terminalLedgerSchema = z.looseObject({
   schemaVersion: z.literal(1),
   runId: z.string().refine(isArenaSlug, 'must be a lowercase dashed run id'),
@@ -176,6 +181,9 @@ const terminalLedgerSchema = z.looseObject({
     .record(z.string(), z.unknown())
     .refine(value => Object.keys(value).length > 0, 'must name at least one artifact reference'),
   terminalClass: terminalClassSchema,
+  outcome: z.enum(['pass', 'partial', 'fail']).nullable().optional(),
+  verificationGrounded: z.boolean().optional(),
+  grounding: z.enum(ARENA_SCORE_GROUNDINGS).optional(),
 });
 
 export const abortMarkerSchema = z.strictObject({
@@ -842,12 +850,47 @@ function assertCanonicalLedger(input: { row: Record<string, unknown>; ledgerPath
   }
 }
 
+function outcomeCapableTerminal(terminalClass: ArenaTerminalClass): boolean {
+  return terminalClass === 'completed' || terminalClass === 'timeout';
+}
+
+function noncompletionCarriesOutcome(parsed: z.infer<typeof terminalLedgerSchema>): boolean {
+  return (
+    parsed.outcome !== undefined &&
+    parsed.outcome !== null &&
+    !outcomeCapableTerminal(parsed.terminalClass)
+  );
+}
+
+function outcomeAbsent(outcome: 'pass' | 'partial' | 'fail' | null | undefined): boolean {
+  return outcome === undefined || outcome === null;
+}
+
+function terminalOutcomeProblem(parsed: z.infer<typeof terminalLedgerSchema>): string | null {
+  if (parsed.terminalClass === 'completed' && outcomeAbsent(parsed.outcome)) {
+    return 'completed requires the exact verification- or judge-produced outcome';
+  }
+  if (parsed.terminalClass === 'timeout' && parsed.outcome !== 'fail') {
+    return 'timeout must be scored fail without verification';
+  }
+  if (noncompletionCarriesOutcome(parsed)) {
+    return 'aborted and infrastructure-error terminal classes are invalid noncompletions and cannot carry an outcome';
+  }
+  return arenaTerminalGroundingProblem(parsed);
+}
+
 function assertTerminalLedgerFacts(input: {
   row: Record<string, unknown>;
   parsed: z.infer<typeof terminalLedgerSchema>;
   runId: string;
   ledgerPath: string;
 }): void {
+  const outcomeProblem = terminalOutcomeProblem(input.parsed);
+  if (outcomeProblem !== null) {
+    fail('arena.export_invalid', 'arena run ledger terminal class and outcome disagree', [
+      issue(input.ledgerPath, outcomeProblem),
+    ]);
+  }
   if (input.parsed.runId !== input.runId) {
     fail('arena.export_invalid', 'arena run ledger run id does not match its run root', [
       issue(input.ledgerPath, `expected ${input.runId}, found ${input.parsed.runId}`),
@@ -855,8 +898,10 @@ function assertTerminalLedgerFacts(input: {
   }
   assertCanonicalLedger({ row: input.row, ledgerPath: input.ledgerPath });
   if (
-    Date.parse(input.parsed.finishedAt.toUpperCase()) <
-    Date.parse(input.parsed.startedAt.toUpperCase())
+    compareRfc3339Instants({
+      left: input.parsed.finishedAt,
+      right: input.parsed.startedAt,
+    }) < 0
   ) {
     fail('arena.export_invalid', 'arena run ledger finish precedes its start', [
       issue(input.ledgerPath, 'finishedAt must not precede startedAt'),

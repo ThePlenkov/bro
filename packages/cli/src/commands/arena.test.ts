@@ -135,6 +135,9 @@ function terminalLedger(input: { runId: string }): Record<string, unknown> {
     finishedAt: '2027-01-01T00:01:00Z',
     artifactRefs: { runner: 'sha256:cli-fixture' },
     terminalClass: 'completed',
+    outcome: 'pass',
+    verificationGrounded: true,
+    grounding: 'verification',
   };
 }
 
