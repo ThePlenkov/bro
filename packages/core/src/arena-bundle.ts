@@ -1133,7 +1133,11 @@ export function arenaExportLockPath(outputPath: string): string {
   // controlled text, so it is sanitized and the canonical path digested —
   // no external string reaches the lock filename raw.
   const canonical = realpathWithMissingTail(outputPath);
-  const safeBase = basename(canonical).replace(/[^A-Za-z0-9._-]/g, '_');
+  // Bounded: basename can reach the 255-byte component limit on its own,
+  // and appending the digest must never push the lock name past it.
+  const safeBase = basename(canonical)
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(0, 100);
   const digest = createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 16);
   return join(dirname(canonical), '.bro-arena-locks', `${safeBase}-${digest}.lock`);
 }
