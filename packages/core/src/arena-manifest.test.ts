@@ -636,9 +636,15 @@ async function awaitLockReady(child: ReturnType<typeof spawn>, readyPath: string
 /** Kill the whole detached group — npx orphans its tsx grandchild on a
  *  plain kill, and a surviving holder would poison later tests. */
 async function killChildGroup(child: ReturnType<typeof spawn>): Promise<void> {
-  try {
-    process.kill(-(child.pid ?? 0), 'SIGKILL');
-  } catch {
+  // A failed spawn yields no pid — and `-0` would signal OUR OWN process
+  // group, killing the test runner. Group-kill only with a real pid.
+  if (typeof child.pid === 'number' && child.pid > 0) {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      child.kill();
+    }
+  } else {
     child.kill();
   }
   await new Promise(resolveExit => {

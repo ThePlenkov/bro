@@ -1127,7 +1127,11 @@ function assertReplaceableOutput(path: string, bytes: Buffer): boolean {
  *  a pre-existing operator file could be mistaken for abandoned lock
  *  contents. */
 export function arenaExportLockPath(outputPath: string): string {
-  return join(dirname(outputPath), '.bro-arena-locks', `${basename(outputPath)}.lock`);
+  // Canonicalize before deriving: symlink/`..` aliases of the same output
+  // must serialize on one lock, or exporters using different spellings of
+  // the same path race on rows and sidecars.
+  const canonical = realpathWithMissingTail(outputPath);
+  return join(dirname(canonical), '.bro-arena-locks', `${basename(canonical)}.lock`);
 }
 
 /** Locked publication: replaceability checks and writes share one export
