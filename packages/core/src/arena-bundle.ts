@@ -1195,7 +1195,18 @@ export function exportArenaExperiment(input: {
   // two exporters targeting the same output must never both pass the
   // absence checks and interleave rows with another export's sidecars.
   const lockPath = arenaExportLockPath(input.outputPath);
-  ioEnsureDirectory(dirname(lockPath));
+  // The namespace dir is appended after canonicalization, so it is never
+  // covered by the output realpath: a pre-existing symlinked `.bro-arena-locks`
+  // would redirect lock writes anywhere — including into the frozen bundle.
+  // Only a real directory (or absence) is acceptable.
+  const lockDir = dirname(lockPath);
+  const lockDirKind = lstatKindOrNull(lockDir);
+  if (lockDirKind !== null && !isRealDirectoryKind(lockDirKind)) {
+    fail('arena.export_invalid', 'arena export lock namespace is not a real directory', [
+      issue(lockDir, 'remove the foreign lock namespace; arena never follows it'),
+    ]);
+  }
+  ioEnsureDirectory(lockDir);
   const sidecarFileCount = withFileLock(
     lockPath,
     () => publishArenaExport(input.outputPath, sidecarRoot, rowBytes, runs),
