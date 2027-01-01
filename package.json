@@ -70,7 +70,7 @@
     "axios": "^1.20.0",
     "babel-plugin-module-resolver": {
       "glob": "^15.0.0",
-      "minimatch": "11.0.31"
+      "minimatch": "11.0.33"
     },
     "body-parser": {
       ".": "^2.4.0",
@@ -97,7 +97,7 @@
     "seroval-plugins": "^1.8.1",
     "glob": "^15.0.0",
     "@opencode/util": {
-      "minimatch": "11.0.31",
+      "minimatch": "11.0.33",
       "glob": "^15.0.0"
     },
     "cross-spawn": "^8.0.0",
@@ -107,7 +107,7 @@
     "nx": {
       "yargs": "file:../../vendor/yargs-compat"
     },
-    "minimatch": "11.0.31",
+    "minimatch": "11.0.33",
     "ws": "8.23.4",
     "yaml": "2.9.1",
     "highlight.js": "11.13.0",
@@ -115,7 +115,7 @@
       "marked": "18.4.5"
     },
     "@earendil-works/pi-coding-agent": {
-      "minimatch": "11.0.31",
+      "minimatch": "11.0.33",
       "yaml": "2.9.1"
     }
   },
