@@ -620,6 +620,34 @@ test('export emits byte-ordered rows and sidecars deterministically', async () =
   });
 });
 
+/** Wait for the child's explicit readiness signal instead of a fixed delay
+ *  — a slow `npx tsx` start must never race the assertion. */
+async function awaitLockReady(child: ReturnType<typeof spawn>, readyPath: string): Promise<void> {
+  const deadline = Date.now() + 30000;
+  while (!existsSync(readyPath)) {
+    if (Date.now() > deadline) throw new Error('child never signaled lock acquisition');
+    if (child.exitCode !== null) {
+      throw new Error(`child exited before signaling (code ${child.exitCode})`);
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 50));
+  }
+}
+
+/** Kill the whole detached group — npx orphans its tsx grandchild on a
+ *  plain kill, and a surviving holder would poison later tests. */
+async function killChildGroup(child: ReturnType<typeof spawn>): Promise<void> {
+  try {
+    process.kill(-(child.pid ?? 0), 'SIGKILL');
+  } catch {
+    child.kill();
+  }
+  await new Promise(resolveExit => {
+    if (child.exitCode !== null) return resolveExit(null);
+    child.once('exit', resolveExit);
+    setTimeout(resolveExit, 5000);
+  });
+}
+
 test('export publication is serialized across processes by the output lock', async () => {
   await withTempAsync(async root => {
     const { inputRoot, experiments, setup } = await fixtureHarness({ root });
@@ -639,15 +667,7 @@ test('export publication is serialized across processes by the output lock', asy
     );
     const child = spawn('npx', ['tsx', script], { stdio: 'ignore', detached: true });
     try {
-      // Wait for the child's explicit readiness signal instead of a fixed
-      // delay — a slow `npx tsx` start must never race the assertion.
-      const deadline = Date.now() + 30000;
-      while (!existsSync(readyPath)) {
-        if (Date.now() > deadline) throw new Error('child never signaled lock acquisition');
-        if (child.exitCode !== null)
-          throw new Error(`child exited before signaling (code ${child.exitCode})`);
-        await new Promise(resolveWait => setTimeout(resolveWait, 50));
-      }
+      await awaitLockReady(child, readyPath);
       assert.throws(
         () =>
           exportArenaExperiment({
@@ -659,18 +679,7 @@ test('export publication is serialized across processes by the output lock', asy
         (error: unknown) => error instanceof LockTimeout
       );
     } finally {
-      // Kill the whole detached group — npx orphans its tsx grandchild on a
-      // plain kill, and a surviving holder would poison later tests.
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch {
-        child.kill();
-      }
-      await new Promise(resolveExit => {
-        if (child.exitCode !== null) return resolveExit(null);
-        child.once('exit', resolveExit);
-        setTimeout(resolveExit, 5000);
-      });
+      await killChildGroup(child);
     }
     const exported = exportRows({ experimentId: result.experimentId, outputPath, experiments });
     assert.equal(exported.rowCount, 2);
