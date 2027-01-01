@@ -568,6 +568,27 @@ function platformEssentialEnvironment(parentEnv: NodeJS.ProcessEnv): NodeJS.Proc
   return Object.fromEntries(entries);
 }
 
+/** Layered environment merge that respects platform key semantics. On
+ *  Windows environment names are case-insensitive: a `Path` in a later
+ *  layer must REPLACE an earlier `PATH`, or Node passes only the first
+ *  spelling to the child and the later layer silently vanishes. POSIX
+ *  keeps exact-name semantics. */
+function mergeEnvironmentLayers(...layers: readonly NodeJS.ProcessEnv[]): NodeJS.ProcessEnv {
+  if (process.platform !== 'win32') return Object.assign({}, ...layers);
+  const merged: NodeJS.ProcessEnv = {};
+  const spellingByLower = new Map<string, string>();
+  for (const layer of layers) {
+    for (const [name, value] of Object.entries(layer)) {
+      const lower = name.toLowerCase();
+      const prior = spellingByLower.get(lower);
+      if (prior !== undefined && prior !== name) delete merged[prior];
+      spellingByLower.set(lower, name);
+      merged[name] = value;
+    }
+  }
+  return merged;
+}
+
 function sortedEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const entries = Object.entries(env)
     .flatMap(([name, value]) => (typeof value === 'string' ? [[name, value] as const] : []))
@@ -740,19 +761,21 @@ export function buildArenaRunEnvironment(input: ArenaRunEnvironmentInput): NodeJ
   if (activationIssues.length > 0) {
     invalid('arena.activation_invalid', 'arena treatment activation environment', activationIssues);
   }
-  return sortedEnvironment({
-    ...baseEnvironment({
-      homeDir: input.homeDir,
-      xdgStateDir: input.xdgStateDir,
-      xdgConfigDir: input.xdgConfigDir,
-      xdgCacheDir: input.xdgCacheDir,
-      tmpDir: input.tmpDir,
-      pathValue: input.toolchainPaths.join(delimiter),
-    }),
-    ...platformEssentialEnvironment(parentEnv),
-    ...copyDeclaredCredentials({ credentialEnv: input.credentialEnv, parentEnv }),
-    ...activationEnv,
-  });
+  return sortedEnvironment(
+    mergeEnvironmentLayers(
+      baseEnvironment({
+        homeDir: input.homeDir,
+        xdgStateDir: input.xdgStateDir,
+        xdgConfigDir: input.xdgConfigDir,
+        xdgCacheDir: input.xdgCacheDir,
+        tmpDir: input.tmpDir,
+        pathValue: input.toolchainPaths.join(delimiter),
+      }),
+      platformEssentialEnvironment(parentEnv),
+      copyDeclaredCredentials({ credentialEnv: input.credentialEnv, parentEnv }),
+      activationEnv
+    )
+  );
 }
 
 export function arenaAdapterSecrets(input: {

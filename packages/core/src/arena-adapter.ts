@@ -799,6 +799,10 @@ export function classifyArenaAdapterOutcome(input: ArenaAdapterOutcomeInput): Ar
   if (input.timedOut) return 'timeout';
   if (input.secretExposure === true) return 'infrastructure_error';
   if (hasTerminalEvidence(input.inspection, 'completed')) return 'completed';
+  // A valid result with terminalStatus 'timeout' is a valid failed
+  // repetition per the result schema — scoring counts it. Only a missing
+  // or invalid timeout result degrades to infrastructure_error.
+  if (hasTerminalEvidence(input.inspection, 'timeout')) return 'timeout';
   const aborted = [input.exitCode === 0, hasTerminalEvidence(input.inspection, 'aborted')].every(
     Boolean
   );
