@@ -137,7 +137,10 @@ const plain = (s: string): string =>
   s.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\s+/g, ' ').trim();
 
 const SIGNATURE_OVERRIDES: ReadonlyMap<string, string> = new Map([
-  ['skills', 'bro skills [--dormant] [--json]; bro skills show ID; bro skills sync|list'],
+  [
+    'skills',
+    'bro skills [--dormant] [--json]; bro skills show ID; bro skills distill observe|document ID|wrap ID|converge HASH; bro skills approve HASH; bro skills sync|list',
+  ],
 ]);
 
 const REFERENCE_NOTES: ReadonlyMap<string, string[]> = new Map([
@@ -146,6 +149,7 @@ const REFERENCE_NOTES: ReadonlyMap<string, string[]> = new Map([
     [
       'Bare `bro skills` lists active locked catalog rows; `--dormant` lists dormant rows with machine-readable reason codes.',
       '`bro skills list` is the legacy declared ↔ locked ↔ installed dependency reconcile, not the lifecycle catalog. `ID` is the required skill identifier for `show`.',
+      'Distillation is local-only: `observe`, `document`, `wrap`, and `converge` write inspectable machine state; `approve HASH` is interactive and records only the exact artifact tree hash.',
     ],
   ],
 ]);

@@ -3,7 +3,7 @@
  *  XDG state mailbox outside a repo, and empty text is a usage error. */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { git, initRepo, inside, runCli } from './testrepo.ts';
@@ -49,7 +49,7 @@ describe('bro notify', () => {
       const r = runCli(['notify'], { cwd: dir, env: { XDG_STATE_HOME: join(dir, 'xdg') } });
       assert.equal(r.code, 2);
       assert.match(r.stderr, /usage: bro notify/);
-      assert.equal(readdirSync(join(dir, 'xdg')).length, 0);
+      assert.equal(existsSync(join(dir, 'xdg', 'bro', 'notify')), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -98,7 +98,7 @@ describe('bro notify', () => {
       });
       assert.equal(r.code, 2);
       assert.match(r.stderr, /--kind must be one of/);
-      assert.equal(readdirSync(join(dir, 'xdg')).length, 0);
+      assert.equal(existsSync(join(dir, 'xdg', 'bro', 'notify')), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -164,7 +164,7 @@ describe('bro notify', () => {
       });
       assert.equal(r.code, 2);
       assert.match(r.stderr, /unknown option --knd/);
-      assert.equal(readdirSync(join(dir, 'xdg')).length, 0);
+      assert.equal(existsSync(join(dir, 'xdg', 'bro', 'notify')), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

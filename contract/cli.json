@@ -1260,7 +1260,7 @@
     "skills": {
       "name": "skills",
       "group": "self",
-      "summary": "Locked skill catalog plus legacy agent-skill deps [show|sync|list]",
+      "summary": "Locked skill catalog plus legacy agent-skill deps [show|distill|approve|sync|list]",
       "spellings": [
         "skills",
         "self skills"
@@ -1290,6 +1290,55 @@
             "exits": {
               "0": "exact verified instruction bytes written to stdout",
               "1": "unknown, dormant, quarantined, or integrity-mismatched id",
+              "2": "usage"
+            }
+          },
+          "distill": {
+            "flags": {
+              "--root <dir>": "run root — its lockfile supplies active/dormant comparison artifacts",
+              "--json": "stage result as JSON"
+            },
+            "subs": {
+              "observe": {
+                "exits": {
+                  "0": "candidate records written; zero candidates is success",
+                  "1": "local telemetry scan failed",
+                  "2": "usage"
+                }
+              },
+              "document": {
+                "exits": {
+                  "0": "draft instructions and descriptor written",
+                  "1": "candidate missing or invalid",
+                  "2": "usage"
+                }
+              },
+              "wrap": {
+                "exits": {
+                  "0": "exact-hash artifact written under quarantine",
+                  "1": "draft rejected or artifact write failed",
+                  "2": "usage"
+                }
+              },
+              "converge": {
+                "exits": {
+                  "0": "exactly one review outcome bundle written",
+                  "1": "artifact or comparison invalid",
+                  "2": "usage"
+                }
+              }
+            },
+            "exits": {
+              "2": "usage"
+            }
+          },
+          "approve": {
+            "flags": {
+              "--root <dir>": "run root"
+            },
+            "exits": {
+              "0": "exact artifact hash approved after affirmative interactive confirmation",
+              "1": "non-interactive approval forbidden, review missing, or operator declined",
               "2": "usage"
             }
           },

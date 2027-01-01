@@ -979,7 +979,7 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'skills',
     group: 'self',
-    summary: 'Locked skill catalog plus legacy agent-skill deps [show|sync|list]',
+    summary: 'Locked skill catalog plus legacy agent-skill deps [show|distill|approve|sync|list]',
     run: runSkillsCommand,
     skill: 'skills',
     configKey: 'skills',

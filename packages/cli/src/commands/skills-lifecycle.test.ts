@@ -177,13 +177,17 @@ async function invokeSkills(
   args: string[]
 ): Promise<{ code: number; out: string[]; err: string[] }> {
   const prior = process.exitCode;
+  const priorState = process.env.XDG_STATE_HOME;
   process.exitCode = undefined;
+  process.env.XDG_STATE_HOME = tmpDir('bro69-cli-state-');
   try {
     const captured = await capture(async () => {
-      runSkillsCommand(args);
+      await runSkillsCommand(args);
     });
     return { ...captured, code: process.exitCode ?? captured.code };
   } finally {
+    if (priorState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = priorState;
     process.exitCode = prior;
   }
 }
@@ -213,18 +217,22 @@ test('bro skills prints the lazy active index and filtered JSON projection', asy
 
 function invokeShowBytes(args: string[]): { code: number; stdout: Buffer } {
   const priorExitCode = process.exitCode;
+  const priorState = process.env.XDG_STATE_HOME;
   const priorWrite = process.stdout.write;
   const chunks: Buffer[] = [];
   process.exitCode = undefined;
+  process.env.XDG_STATE_HOME = tmpDir('bro69-cli-state-');
   process.stdout.write = ((chunk: string | Uint8Array) => {
     chunks.push(Buffer.from(chunk));
     return true;
   }) as typeof process.stdout.write;
   try {
-    runSkillsCommand(args);
+    void runSkillsCommand(args);
     return { code: process.exitCode ?? 0, stdout: Buffer.concat(chunks) };
   } finally {
     process.stdout.write = priorWrite;
+    if (priorState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = priorState;
     process.exitCode = priorExitCode;
   }
 }

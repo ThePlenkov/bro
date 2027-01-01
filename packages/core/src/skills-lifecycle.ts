@@ -109,6 +109,7 @@ interface SemverApi {
   valid(version: string): string | null;
   validRange(range: string): string | null;
   satisfies(version: string, range: string): boolean;
+  compare(left: string, right: string): number;
 }
 
 /* Keep the proven semver implementation out of host-adapter bundles. The
@@ -126,6 +127,7 @@ function semver(): SemverApi {
     valid: load('semver/functions/valid.js'),
     validRange: load('semver/ranges/valid.js'),
     satisfies: load('semver/functions/satisfies.js'),
+    compare: load('semver/functions/compare.js'),
   };
   return cachedSemver;
 }
@@ -134,6 +136,13 @@ function utf8Fatal(): TextDecoder {
   if (cachedUtf8Fatal !== undefined) return cachedUtf8Fatal;
   cachedUtf8Fatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   return cachedUtf8Fatal;
+}
+
+/** Compare two descriptor versions with the same semver implementation used
+ *  for activation ranges. The lazy loader keeps this out of adapter bundles
+ *  *  until lifecycle/convergence evidence actually needs ordering. */
+export function compareSkillVersions(left: string, right: string): number {
+  return semver().compare(left, right);
 }
 
 function validVersion(version: string): boolean {
@@ -688,7 +697,7 @@ function instructionFileExists(
   let current = source.artifactLocator;
   for (const [index, segment] of segments.entries()) {
     const wanted = Buffer.from(segment, 'utf8');
-    let entries;
+    let entries: ReturnType<typeof ioReadDirRaw>;
     try {
       entries = ioReadDirRaw(current);
     } catch {

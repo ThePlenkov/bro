@@ -13,7 +13,15 @@
  * group) is reachable both ways.
  */
 import { type CommandPlugin, defineCommand, runCommand } from '@broject/command';
+import {
+  canonicalSkillTelemetryRepoKey,
+  emitSkillTelemetryEvent,
+  skillTelemetryOutcomeForExit,
+  skillTelemetryRepositoryRoot,
+  sessionIdFromEnv,
+} from '@broject/core';
 import { otelSpan, setAmbient } from '@broject/providers';
+import { broCommandSpelling } from './command-spelling.ts';
 import { journalCommand } from './commands/hooks.ts';
 import { registerTelegramSink } from './commands/sinks-telegram.ts';
 import { dispatchFatal } from './dispatch-error.ts';
@@ -39,6 +47,69 @@ function configFreeStartup(argv: string[]): boolean {
     (cmd === 'self' && argv.at(1) === 'skills') ||
     (cmd === 'setup' && argv.includes('--facade-lock'))
   );
+}
+
+function commandTelemetryRepoKey(cwd: string): string | undefined {
+  const root = skillTelemetryRepositoryRoot(cwd);
+  if (root === null) return undefined;
+  try {
+    return canonicalSkillTelemetryRepoKey(root);
+  } catch {
+    return undefined;
+  }
+}
+
+const META_COMMANDS: ReadonlySet<string | undefined> = new Set([
+  undefined,
+  '--version',
+  '-v',
+  '--help',
+  '-h',
+]);
+
+function emitObservedCommand(input: {
+  argv: string[];
+  startedAt: number;
+  exitCode: number;
+  repoKey: string | undefined;
+}): void {
+  const session = sessionIdFromEnv();
+  emitSkillTelemetryEvent({
+    event: 'command_observed',
+    command: broCommandSpelling(input.argv),
+    outcome: skillTelemetryOutcomeForExit({ exitCode: input.exitCode }),
+    durationMs: Date.now() - input.startedAt,
+    ...(input.repoKey === undefined ? {} : { repoKey: input.repoKey }),
+    ...(session === undefined ? {} : { sessionId: session }),
+  });
+}
+
+function positionalNoise(argv: string[]): string | undefined {
+  const token = argv.at(1);
+  if (typeof token !== 'string') return undefined;
+  return /^[a-z-]+$/.test(token) ? token : undefined;
+}
+
+function registerCommandTelemetry(argv: string[]): void {
+  // command telemetry: plugins end via process.exit() — the exit event is
+  // the only site that sees every path and its code. Meta commands skip.
+  const cmd = argv[0];
+  if (META_COMMANDS.has(cmd)) return;
+  const startedAt = Date.now();
+  // bro.cmd span: ambient parent for everything the command opens (hook
+  // probes, acp turns, spawned workers); endDetached on exit because plugins
+  // terminate via process.exit() where in-flight fetch dies.
+  const cmdSpan = otelSpan(`bro.cmd ${cmd}`, { cmd: cmd as string }, { startMs: startedAt });
+  setAmbient(cmdSpan.ctx);
+  const repoKey = commandTelemetryRepoKey(process.cwd());
+  process.on('exit', code => {
+    journalCommand(cmd as string, Date.now() - startedAt, code, positionalNoise(argv));
+    emitObservedCommand({ argv, startedAt, exitCode: code, repoKey });
+    cmdSpan.endDetached(
+      { 'cmd.exit_code': code, 'cmd.duration_ms': Date.now() - startedAt },
+      code === 0 ? 'ok' : 'error'
+    );
+  });
 }
 
 const EXAMPLES = [
@@ -79,30 +150,7 @@ const cli = defineCommand({
     // shape; core dispatches to whoever registered (bro-mq1t2)
     registerTelegramSink();
 
-    // command telemetry: plugins end via process.exit() — the exit event
-    // is the only site that sees every path and its code. Meta commands
-    // and BRO_TELEMETRY=0 skip; see journalCommand for the cheap contract
-    const cmd = argv[0];
-    const t0 = Date.now();
-    const META_CMDS = new Set([undefined, '--version', '-v', '--help', '-h']);
-    if (!META_CMDS.has(cmd)) {
-      // bro.cmd span: ambient parent for everything the command opens
-      // (hook probes, acp turns, spawned workers); endDetached on exit —
-      // plugins terminate via process.exit() where in-flight fetch dies,
-      // so the completed span rides out on a detached node child.
-      const cmdSpan = otelSpan(`bro.cmd ${cmd}`, { cmd: cmd as string }, { startMs: t0 });
-      setAmbient(cmdSpan.ctx);
-      process.on('exit', code => {
-        // only an alphabetic second token is a subcommand — a positional
-        // (a PR number, a bead id, free text) is noise, not latency shape
-        const sub = typeof argv[1] === 'string' && /^[a-z-]+$/.test(argv[1]) ? argv[1] : undefined;
-        journalCommand(cmd as string, Date.now() - t0, code, sub);
-        cmdSpan.endDetached(
-          { 'cmd.exit_code': code, 'cmd.duration_ms': Date.now() - t0 },
-          code === 0 ? 'ok' : 'error'
-        );
-      });
-    }
+    registerCommandTelemetry(argv);
 
     // config `plugins` join the registry before help/dispatch — a listed
     // external command must be dispatchable, and it should show in --help.

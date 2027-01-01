@@ -645,6 +645,73 @@ export type {
   ServerEndpointShape,
   ServerEndpointsProjection,
 } from './server-endpoints.ts';
+export {
+  appendSkillTelemetryEvent,
+  canonicalSkillTelemetryRepoKey,
+  defaultSkillTelemetryPath,
+  defaultSkillTelemetrySaltPath,
+  emitSkillTelemetryEvent,
+  keyedSkillTelemetryRepoKey,
+  loadSkillTelemetrySalt,
+  readSkillTelemetryEvents,
+  SKILL_TELEMETRY_EVENTS,
+  SKILL_TELEMETRY_OUTCOMES,
+  SKILL_TELEMETRY_SCHEMA,
+  skillTelemetryOutcomeForExit,
+  skillTelemetryRepoKey,
+  skillTelemetryRepositoryRoot,
+  validRfc3339Timestamp,
+  validSkillTelemetryEvent,
+} from './skills-telemetry.ts';
+export type {
+  SkillTelemetryEvent,
+  SkillTelemetryEventInput,
+  SkillTelemetryEventName,
+  SkillTelemetryOutcome,
+  SkillTelemetryPaths,
+  SkillTelemetryWriteResult,
+} from './skills-telemetry.ts';
+export {
+  APPROVED_DISTILLED_SCHEMA,
+  defaultApprovedDistilledPath,
+  defaultDistillStateDir,
+  defaultSkillsStateDir,
+  dedupeDistillComparisons,
+  DISTILL_ARTIFACT_PROVENANCE_SCHEMA,
+  DISTILL_CANDIDATE_SCHEMA,
+  DISTILL_DRAFT_SCHEMA,
+  DISTILL_GENERATOR_VERSION,
+  DISTILL_MIN_SEQUENCE_LENGTH,
+  DISTILL_MIN_SESSIONS,
+  DISTILL_REVIEW_SCHEMA,
+  DISTILL_WINDOW_DAYS,
+  observeSkillCandidates,
+  readApprovedDistilledStore,
+  readDistillReviewBundle,
+  runDistillConverge,
+  runDistillDocument,
+  runDistillObserve,
+  runDistillWrap,
+  SkillDistillError,
+  validDistillCandidate,
+  writeDistilledApproval,
+} from './skills-distill.ts';
+export type {
+  ApprovedDistilledStore,
+  DistillComparisonArtifact,
+  DistillConvergeOptions,
+  DistillConvergeOutcome,
+  DistillObserveOptions,
+  DistillReview,
+  DistillStageOptions,
+  DistilledApprovalRecord,
+  SkillDistillCandidate,
+  SkillDistillWindow,
+  WrappedDistilledArtifact,
+  WriteDistilledApprovalOptions,
+} from './skills-distill.ts';
+export { canonicalJsonBytes } from './canonical-json.ts';
+export type { CanonicalJsonValue } from './canonical-json.ts';
 export { isSlotId, validateSlotContract } from './slot-contract.ts';
 export type {
   BaseSlotContract,

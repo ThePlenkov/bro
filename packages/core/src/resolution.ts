@@ -564,11 +564,11 @@ function applyTierGate(
     warnings.push({
       code: 'trust.distilled_quarantined',
       severity: 'warning',
-      message: `${plugin.ref} is quarantined pending review — run bro distill review ${plugin.treeHash}`,
+      message: `${plugin.ref} is quarantined pending review — run bro skills approve ${plugin.treeHash}`,
       plugin: plugin.ref,
       details: {
         treeHash: plugin.treeHash,
-        reviewCommand: `bro distill review ${plugin.treeHash}`,
+        reviewCommand: `bro skills approve ${plugin.treeHash}`,
       },
     });
   }
