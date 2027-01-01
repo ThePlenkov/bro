@@ -1122,6 +1122,25 @@ function assertReplaceableOutput(path: string, bytes: Buffer): boolean {
   return true;
 }
 
+/** Locked publication: replaceability checks and writes share one export
+ *  lock so concurrent exporters cannot interleave rows with foreign sidecars.
+ *  The JSONL row file is the commit point: written only after every sidecar
+ *  tree has been measured, copied, and republished; a byte-identical file
+ *  already is the commit point and is left untouched. */
+function publishArenaExport(
+  outputPath: string,
+  sidecarRoot: string,
+  rowBytes: Buffer,
+  runs: readonly ArenaRunExport[]
+): number {
+  assertReplaceableSidecarRoot(sidecarRoot);
+  const outputExists = assertReplaceableOutput(outputPath, rowBytes);
+  ioEnsureParent(outputPath);
+  const written = writeSidecarExport(runs, sidecarRoot);
+  if (!outputExists) ioWriteArtifactBytes(outputPath, rowBytes, 0o644);
+  return written;
+}
+
 /** Validate a frozen bundle and emit deterministic JSONL rows plus a
  *  sidecar tree. Rows order by run id in UTF-8 byte order. Incomplete run
  *  roots are not evidence and are omitted; malformed completed evidence is
@@ -1157,18 +1176,7 @@ export function exportArenaExperiment(input: {
   // absence checks and interleave rows with another export's sidecars.
   const sidecarFileCount = withFileLock(
     `${input.outputPath}.lock`,
-    () => {
-      assertReplaceableSidecarRoot(sidecarRoot);
-      const outputExists = assertReplaceableOutput(input.outputPath, rowBytes);
-      ioEnsureParent(input.outputPath);
-      const written = writeSidecarExport(runs, sidecarRoot);
-      // The JSONL row file is the export's commit point: a missing file is
-      // written only after every sidecar tree has been measured, copied, and
-      // republished. A byte-identical file is already the commit point and is
-      // left untouched rather than truncated and rewritten.
-      if (!outputExists) ioWriteArtifactBytes(input.outputPath, rowBytes, 0o644);
-      return written;
-    },
+    () => publishArenaExport(input.outputPath, sidecarRoot, rowBytes, runs),
     {
       label: 'arena export publication lock',
       ...(input.lockWaitMs === undefined ? {} : { waitMs: input.lockWaitMs }),
