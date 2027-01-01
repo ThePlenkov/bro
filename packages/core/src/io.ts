@@ -142,6 +142,29 @@ export function ioWriteArtifactBytes(path: string, content: Buffer, mode: 0o644 
   }
 }
 
+/** Write one operator-owned bytes file only when absent. Returns false when
+ *  an existing file won the creation race. Append-only run ledgers use this
+ *  seam so a second writer can never rewrite the first row. */
+export function ioWriteBytesIfAbsent(path: string, content: Buffer, mode: 0o644 | 0o755): boolean {
+  ioEnsureParent(path);
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  let fd: number;
+  try {
+    fd = openSync(path, flags, mode);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  try {
+    fchmodSync(fd, mode);
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
 /** Remove one operator-owned artifact staging tree or one canonical cache
  *  tree already proven not to match its content address. A verified staging
  *  tree is renamed into place only after this removal, so deletion is never
@@ -261,20 +284,62 @@ export function ioReadRegularFileTail(
   }
 }
 
+export class IoFileTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`regular file exceeds ${maxBytes} bytes`);
+    this.name = 'IoFileTooLargeError';
+  }
+}
+
+function validateRegularFileReadBound(maxBytes: number | undefined): void {
+  if (maxBytes === undefined) return;
+  if (!Number.isInteger(maxBytes)) {
+    throw new TypeError('regular-file byte bound must be a positive integer');
+  }
+  if (maxBytes <= 0) throw new TypeError('regular-file byte bound must be a positive integer');
+}
+
+function readBoundedRegularFile(fd: number, maxBytes: number): Buffer {
+  const buffer = Buffer.alloc(maxBytes + 1);
+  let offset = 0;
+  while (offset < buffer.length) {
+    const read = readSync(fd, buffer, offset, buffer.length - offset, offset);
+    if (read === 0) break;
+    offset += read;
+  }
+  if (offset > maxBytes) throw new IoFileTooLargeError(maxBytes);
+  return buffer.subarray(0, offset);
+}
+
+function readOpenedRegularFile(
+  fd: number,
+  stat: ReturnType<typeof fstatSync>,
+  maxBytes: number | undefined
+): Buffer {
+  if (!stat.isFile()) throw new IoNotRegularFileError();
+  if (maxBytes === undefined) return readFileSync(fd);
+  if (stat.size > maxBytes) throw new IoFileTooLargeError(maxBytes);
+  return readBoundedRegularFile(fd, maxBytes);
+}
+
 /** Bytes and mode bits of one opened regular file. Opening once — with
  *  final-symlink following disabled and nonblocking semantics — then
  *  fstatting that descriptor keeps the type/mode check tied to the bytes
  *  being hashed. A replacement final symlink is refused by the open, and
  *  a replacement FIFO cannot block the invocation while its type is
- *  inspected. */
-export function ioReadRegularFileBytes(path: string): { bytes: Buffer; mode: number } {
+ *  inspected. When `maxBytes` is supplied, at most one byte past the bound
+ *  is read before `IoFileTooLargeError` fails the boundary. */
+export function ioReadRegularFileBytes(
+  path: string,
+  options: { maxBytes?: number } = {}
+): { bytes: Buffer; mode: number } {
+  validateRegularFileReadBound(options.maxBytes);
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   // NOSONAR tssecurity:S8707 — root-contained walk path; symlinks rejected before traversal
   const fd = openSync(path, flags);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new IoNotRegularFileError();
-    return { bytes: readFileSync(fd), mode: stat.mode };
+    return { bytes: readOpenedRegularFile(fd, stat, options.maxBytes), mode: stat.mode };
   } finally {
     closeSync(fd);
   }

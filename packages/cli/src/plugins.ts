@@ -58,6 +58,7 @@ import {
 } from '@broject/query';
 import { parsePlanDoc, RETRO_PLAN_VERSION, type RetroPlan } from '@broject/retro';
 import { runAcpCommand } from './commands/acp.ts';
+import { arenaPlugin } from './commands/arena-plugin.ts';
 import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
 import { runAgentsCommand } from './commands/agents.ts';
@@ -1010,6 +1011,7 @@ export const PLUGINS: BroPlugin[] = [
     run: runBenchmarkCommand,
     skill: 'dogfood',
   }),
+  arenaPlugin,
   definePlugin({
     // No `skill` yet: the skill documents the hook-side evaluation,
     // which lands with the engine (bro-nkn6.3) — same stub-skill
