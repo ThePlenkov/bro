@@ -631,6 +631,9 @@ async function awaitLockReady(child: ReturnType<typeof spawn>, readyPath: string
     }
     await new Promise(resolveWait => setTimeout(resolveWait, 50));
   }
+  if (child.exitCode !== null) {
+    throw new Error(`child exited after signaling (code ${child.exitCode}) — lock no longer held`);
+  }
 }
 
 /** Kill the whole detached group — npx orphans its tsx grandchild on a

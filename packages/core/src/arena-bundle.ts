@@ -1129,9 +1129,13 @@ function assertReplaceableOutput(path: string, bytes: Buffer): boolean {
 export function arenaExportLockPath(outputPath: string): string {
   // Canonicalize before deriving: symlink/`..` aliases of the same output
   // must serialize on one lock, or exporters using different spellings of
-  // the same path race on rows and sidecars.
+  // the same path race on rows and sidecars. The basename is operator-
+  // controlled text, so it is sanitized and the canonical path digested —
+  // no external string reaches the lock filename raw.
   const canonical = realpathWithMissingTail(outputPath);
-  return join(dirname(canonical), '.bro-arena-locks', `${basename(canonical)}.lock`);
+  const safeBase = basename(canonical).replace(/[^A-Za-z0-9._-]/g, '_');
+  const digest = createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 16);
+  return join(dirname(canonical), '.bro-arena-locks', `${safeBase}-${digest}.lock`);
 }
 
 /** Locked publication: replaceability checks and writes share one export
