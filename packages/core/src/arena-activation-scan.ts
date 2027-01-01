@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ARENA_OUTPUT_SCAN_MAX_BYTES } from './arena-adapter.ts';
 import { sortedArenaWireIssues, type ArenaWireIssue } from './arena-wire.ts';
-import { ioLstatKind, ioReadDirRaw, ioReadRegularFileBytes } from './io.ts';
+import { ioLstatKind, ioReadDirRawBounded, ioReadRegularFileBytes } from './io.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 
 const ACTIVATION_TREE_SCAN_MAX_ENTRIES = 20_000;
@@ -33,6 +33,8 @@ export interface ArenaActivationScanBudget {
   overflowed: boolean;
 }
 
+type ArenaRawDirectoryEntries = ReturnType<typeof ioReadDirRawBounded>['entries'];
+
 interface ActivationScanState {
   files: string[];
   issues: ArenaWireIssue[];
@@ -53,7 +55,7 @@ function scanActivationEntry(input: {
   label: string;
   current: string;
   currentPath: string;
-  entry: ReturnType<typeof ioReadDirRaw>[number];
+  entry: ArenaRawDirectoryEntries[number];
 }): void {
   const name = activationEntryName(input.entry.name);
   if (name === undefined) {
@@ -100,9 +102,17 @@ function scanActivationDirectory(input: {
 }): void {
   const currentPath =
     input.current === '' ? input.root : join(input.root, ...input.current.split('/'));
-  let entries: ReturnType<typeof ioReadDirRaw>;
+  let entries: ArenaRawDirectoryEntries;
   try {
-    entries = ioReadDirRaw(currentPath);
+    const part = ioReadDirRawBounded(
+      currentPath,
+      ACTIVATION_TREE_SCAN_MAX_ENTRIES - input.state.budget.entriesSeen
+    );
+    if (part.overflowed) {
+      input.state.budget.overflowed = true;
+      return;
+    }
+    entries = part.entries;
     entries.sort((left, right) => Buffer.compare(left.name, right.name));
   } catch {
     input.state.issues.push(
@@ -317,7 +327,12 @@ export function arenaGitMetadataSnapshot(input: {
     scanBudget: input.scanBudget ?? { entriesSeen: 0, overflowed: false },
   };
   try {
-    const entries = ioReadDirRaw(input.gitDir);
+    const part = ioReadDirRawBounded(
+      input.gitDir,
+      ACTIVATION_TREE_SCAN_MAX_ENTRIES - state.scanBudget.entriesSeen
+    );
+    if (part.overflowed) state.scanBudget.overflowed = true;
+    const entries = part.entries;
     entries.sort((left, right) => Buffer.compare(left.name, right.name));
     for (const entry of entries) {
       if (!consumeActivationScanEntry(state.scanBudget)) break;

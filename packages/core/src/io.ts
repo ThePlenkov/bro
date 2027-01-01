@@ -43,6 +43,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  opendirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -433,4 +434,42 @@ export function ioRealpath(path: string): string {
 export function ioReadDirRaw(dir: string): Dirent<Buffer>[] {
   // NOSONAR tssecurity:S8707 — the walk only descends into directories discovered inside the caller-owned root
   return readdirSync(dir, { withFileTypes: true, encoding: 'buffer' });
+}
+
+function readRawDirEntry(handle: ReturnType<typeof opendirSync>): Dirent<Buffer> | null {
+  const entry = handle.readSync();
+  if (entry === null) return null;
+  if (!Buffer.isBuffer(entry.name)) {
+    throw new Error('buffer directory encoding must yield raw entry names');
+  }
+  return entry as unknown as Dirent<Buffer>;
+}
+
+/** Read at most `maxEntries` raw directory entries while probing exactly one
+ *  entry past that budget. Audits use this when a hostile tree can contain
+ *  unbounded fanout: an over-budget directory fails closed without first
+ *  materializing every filename in memory. */
+export function ioReadDirRawBounded(
+  dir: string,
+  maxEntries: number
+): { entries: Dirent<Buffer>[]; overflowed: boolean } {
+  if (!Number.isInteger(maxEntries) || maxEntries < 0) {
+    throw new Error(`directory read bound must be a non-negative integer: ${maxEntries}`);
+  }
+  // Node supports `buffer` here and returns Buffer-backed dirents, but the
+  // current @types/node OpenDirOptions union omits that supported encoding.
+  const options = { encoding: 'buffer' } as unknown as Parameters<typeof opendirSync>[1];
+  const handle = opendirSync(dir, options);
+  const entries: Dirent<Buffer>[] = [];
+  let entry: Dirent<Buffer> | null = null;
+  try {
+    entry = readRawDirEntry(handle);
+    while ([entry !== null, entries.length < maxEntries].every(Boolean)) {
+      if (entry !== null) entries.push(entry);
+      entry = readRawDirEntry(handle);
+    }
+  } finally {
+    handle.closeSync();
+  }
+  return { entries, overflowed: entry !== null };
 }
