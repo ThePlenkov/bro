@@ -1,11 +1,12 @@
 /**
  * `bro arena` — BRO-70's frozen measurement-plane control surface.
  *
- * This slice intentionally stops at trusted setup, measurement export, and
- * pure repetition/scoring machinery. `run` validates the frozen bundle before
- * refusing execution loudly: the isolated `arena.agent` adapter (BRO-70.2)
- * and the process executor wiring do not exist yet, so pretending to execute
- * would manufacture evidence the arena exists to prevent.
+ * This slice intentionally stops at trusted setup, adapter/isolation
+ * primitives, pure repetition/scoring machinery, and measurement export.
+ * `run` validates the frozen bundle before refusing execution loudly: the
+ * executor wiring that drives repetitions through the isolated `arena.agent`
+ * adapter does not exist yet, so pretending to execute would manufacture
+ * evidence the arena exists to prevent.
  */
 import { resolve } from 'node:path';
 import {
@@ -28,7 +29,8 @@ Frozen experiment control surface (BRO-70):
       Resolve verified inputs and materialize an immutable experiment bundle.
   bro arena run <experimentId> [--root <dir>]
       Validate the frozen bundle. Execution currently refuses loudly because
-      the isolated adapter and process executor wiring are not yet present.
+      the executor wiring driving repetitions through the isolated adapter
+      is not yet present.
   bro arena export <experimentId> <jsonl> [--root <dir>] [--json]
       Validate append-only run ledgers and emit canonical JSONL plus sidecars.
   bro arena abort <runId> --reason <text> [--root <dir>] [--json]
@@ -135,8 +137,8 @@ function runExecutionGate(invocation: ParsedArenaInvocation): void {
   const bundle = loadArenaExperiment(experimentId, optionsFor(invocation));
   throw new CommandError(
     `arena run execution is unavailable: ${experimentId} is a verified frozen bundle at ${bundle.path}, ` +
-      'but the isolated arena.agent adapter (BRO-70.2) is not wired to the ' +
-      'repetition/scoring executor. No measurement rows were fabricated.',
+      'but the executor wiring driving repetitions through the isolated arena.agent ' +
+      'adapter is not wired yet. No measurement rows were fabricated.',
     { kind: 'runtime', code: EXIT.error }
   );
 }

@@ -43,6 +43,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  opendirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -74,6 +75,13 @@ export function ioWriteText(path: string, content: string): void {
  *  joined below this root. */
 export function ioEnsureDirectory(path: string): void {
   mkdirSync(path, { recursive: true });
+}
+
+/** Create one operator-owned directory exactly once. Unlike recursive
+ *  ensure, EEXIST remains an error so append-only run roots cannot be
+ *  silently reused or rewritten by a second preparation. */
+export function ioCreateExclusiveDirectory(path: string): void {
+  mkdirSync(path, { mode: 0o700 });
 }
 
 /** Ensure an operator-owned private state directory has exactly the requested
@@ -310,15 +318,18 @@ function validateRegularFileReadBound(maxBytes: number | undefined): void {
 }
 
 function readBoundedRegularFile(fd: number, maxBytes: number): Buffer {
-  const buffer = Buffer.alloc(maxBytes + 1);
+  const chunks: Buffer[] = [];
   let offset = 0;
-  while (offset < buffer.length) {
-    const read = readSync(fd, buffer, offset, buffer.length - offset, offset);
+  while (offset <= maxBytes) {
+    const remaining = maxBytes + 1 - offset;
+    const chunk = Buffer.alloc(Math.min(64 * 1024, remaining));
+    const read = readSync(fd, chunk, 0, chunk.length, offset);
     if (read === 0) break;
+    chunks.push(Buffer.from(chunk.subarray(0, read)));
     offset += read;
+    if (offset > maxBytes) throw new IoFileTooLargeError(maxBytes);
   }
-  if (offset > maxBytes) throw new IoFileTooLargeError(maxBytes);
-  return buffer.subarray(0, offset);
+  return Buffer.concat(chunks, offset);
 }
 
 function readOpenedRegularFile(
@@ -423,4 +434,42 @@ export function ioRealpath(path: string): string {
 export function ioReadDirRaw(dir: string): Dirent<Buffer>[] {
   // NOSONAR tssecurity:S8707 — the walk only descends into directories discovered inside the caller-owned root
   return readdirSync(dir, { withFileTypes: true, encoding: 'buffer' });
+}
+
+function readRawDirEntry(handle: ReturnType<typeof opendirSync>): Dirent<Buffer> | null {
+  const entry = handle.readSync();
+  if (entry === null) return null;
+  if (!Buffer.isBuffer(entry.name)) {
+    throw new Error('buffer directory encoding must yield raw entry names');
+  }
+  return entry as unknown as Dirent<Buffer>;
+}
+
+/** Read at most `maxEntries` raw directory entries while probing exactly one
+ *  entry past that budget. Audits use this when a hostile tree can contain
+ *  unbounded fanout: an over-budget directory fails closed without first
+ *  materializing every filename in memory. */
+export function ioReadDirRawBounded(
+  dir: string,
+  maxEntries: number
+): { entries: Dirent<Buffer>[]; overflowed: boolean } {
+  if (!Number.isInteger(maxEntries) || maxEntries < 0) {
+    throw new Error(`directory read bound must be a non-negative integer: ${maxEntries}`);
+  }
+  // Node supports `buffer` here and returns Buffer-backed dirents, but the
+  // current @types/node OpenDirOptions union omits that supported encoding.
+  const options = { encoding: 'buffer' } as unknown as Parameters<typeof opendirSync>[1];
+  const handle = opendirSync(dir, options);
+  const entries: Dirent<Buffer>[] = [];
+  let entry: Dirent<Buffer> | null = null;
+  try {
+    entry = readRawDirEntry(handle);
+    while ([entry !== null, entries.length < maxEntries].every(Boolean)) {
+      if (entry !== null) entries.push(entry);
+      entry = readRawDirEntry(handle);
+    }
+  } finally {
+    handle.closeSync();
+  }
+  return { entries, overflowed: entry !== null };
 }

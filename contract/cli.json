@@ -1444,7 +1444,7 @@
               "--root <dir>": "experiments root"
             },
             "exits": {
-              "1": "verified bundle, but execution refused until BRO-70.2/.3 implement the isolated runner",
+              "1": "verified bundle, but execution refused until BRO-70.3 wires the repetition executor",
               "2": "usage"
             }
           },
