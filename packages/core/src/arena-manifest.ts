@@ -466,17 +466,17 @@ function manifestPathIssues(manifest: ArenaExperimentManifest): ArenaIssue[] {
     ...manifest.agentEnvironments.flatMap((row, index) =>
       row.adapter.path === `inputs/adapters/${row.id}`
         ? []
-        : [issue(`agentEnvironments.${index}.adapter.path`, 'must be inputs/adapters/<id>')]
+        : [issue(`agentEnvironments.${index}.adapter.path`, 'must equal inputs/adapters/{id}')]
     ),
     ...manifest.treatments.flatMap((row, index) =>
       row.artifact === null || row.artifact.path === `inputs/treatments/${row.arm}`
         ? []
-        : [issue(`treatments.${index}.artifact.path`, 'must be inputs/treatments/<arm>')]
+        : [issue(`treatments.${index}.artifact.path`, 'must equal inputs/treatments/{arm}')]
     ),
     ...manifest.verifiers.flatMap((row, index) =>
       row.artifact.path === `inputs/verifiers/${row.id}`
         ? []
-        : [issue(`verifiers.${index}.artifact.path`, 'must be inputs/verifiers/<id>')]
+        : [issue(`verifiers.${index}.artifact.path`, 'must equal inputs/verifiers/{id}')]
     ),
   ];
 }

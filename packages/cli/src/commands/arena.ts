@@ -157,7 +157,7 @@ function runExport(invocation: ParsedArenaInvocation): void {
 
 function runAbort(invocation: ParsedArenaInvocation): void {
   if (invocation.reason === undefined || invocation.reason.trim() === '') {
-    usageError('bro arena abort requires --reason <text>');
+    usageError('bro arena abort requires a non-empty --reason text');
   }
   const result = abortArenaRunById({
     runId: invocation.positional[0] as string,
@@ -171,19 +171,19 @@ function runAbort(invocation: ParsedArenaInvocation): void {
   ]);
 }
 
-const HANDLERS: Record<
-  ParsedArenaInvocation['subcommand'],
-  (invocation: ParsedArenaInvocation) => void | Promise<void>
-> = {
-  setup: runSetup,
-  run: runExecutionGate,
-  export: runExport,
-  abort: runAbort,
-};
+type ArenaHandler = (invocation: ParsedArenaInvocation) => void | Promise<void>;
+const HANDLERS: ReadonlyMap<ParsedArenaInvocation['subcommand'], ArenaHandler> = new Map([
+  ['setup', runSetup],
+  ['run', runExecutionGate],
+  ['export', runExport],
+  ['abort', runAbort],
+]);
 
 /** CLI dispatcher. Help exits zero; unknown or malformed argv is usage. */
 export async function runArenaCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv) || argv.length === 0) printUsage(USAGE, EXIT.ok);
   const invocation = parseArenaInvocation(argv);
-  await HANDLERS[invocation.subcommand](invocation);
+  const handler = HANDLERS.get(invocation.subcommand);
+  if (handler === undefined) throw new Error('arena dispatch invariant violated');
+  await handler(invocation);
 }
