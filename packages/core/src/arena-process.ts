@@ -5,7 +5,32 @@
  *  group leaders; timeout waiting always kills the whole group before the
  *  caller classifies infrastructure state. */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { ioPathKind } from './io.ts';
 import { killGroup } from './live-procs.ts';
+
+/** Fixed host-toolchain executable candidates. BRO-70 measures frozen host
+ *  images, so runner infrastructure is not resolved through the mutable PATH
+ *  handed to the measured process. A host image that installs git elsewhere
+ *  must provide it at the fixed toolchain location. */
+type ArenaInfrastructureExecutable = 'git' | 'taskkill';
+
+const INFRASTRUCTURE_EXECUTABLES: ReadonlyMap<ArenaInfrastructureExecutable, readonly string[]> =
+  new Map([
+    [
+      'git',
+      process.platform === 'win32' ? ['C:\\Program Files\\Git\\cmd\\git.exe'] : ['/usr/bin/git'],
+    ],
+    ['taskkill', ['C:\\Windows\\System32\\taskkill.exe']],
+  ]);
+
+export function arenaInfrastructureExecutable(name: ArenaInfrastructureExecutable): string {
+  const candidates = INFRASTRUCTURE_EXECUTABLES.get(name) ?? [];
+  const path = candidates.find(candidate => ioPathKind(candidate) === 'file');
+  if (path === undefined) {
+    throw new Error(`arena host image does not provide fixed infrastructure executable ${name}`);
+  }
+  return path;
+}
 
 export interface ArenaProcessCompletion {
   code: number | null;
@@ -40,7 +65,7 @@ function killArenaProtocolTree(proc: ChildProcess): void {
   if (process.platform === 'win32') {
     const pid = proc.pid;
     if (pid !== undefined) {
-      spawnSync('taskkill.exe', ['/pid', String(pid), '/T', '/F'], {
+      spawnSync(arenaInfrastructureExecutable('taskkill'), ['/pid', String(pid), '/T', '/F'], {
         shell: false,
         stdio: 'ignore',
         windowsHide: true,
@@ -61,12 +86,16 @@ export async function waitArenaProtocolProcess(input: {
   done: Promise<ArenaProcessCompletion>;
   timeoutMs: number;
 }): Promise<{ completion: ArenaProcessCompletion; timedOut: boolean }> {
-  const timeoutState = { expired: false };
-  const timer = setTimeout(() => {
-    timeoutState.expired = true;
+  const completionPromise = input.done.then(completion => ({ completion }));
+  let timer: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<'timeout'>(resolve => {
+    timer = setTimeout(() => resolve('timeout'), input.timeoutMs);
+  });
+  const winner = await Promise.race([completionPromise, timeoutPromise]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (winner === 'timeout') {
     killArenaProtocolTree(input.proc);
-  }, input.timeoutMs);
-  const completion = await input.done;
-  clearTimeout(timer);
-  return { completion, timedOut: timeoutState.expired };
+    return { completion: await input.done, timedOut: true };
+  }
+  return { completion: winner.completion, timedOut: false };
 }

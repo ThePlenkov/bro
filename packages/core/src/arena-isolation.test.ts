@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -388,6 +389,21 @@ test('workspace clone is detached at the pinned revision with an independent obj
   });
 });
 
+test('workspace clone canonicalizes a symlinked run-root parent consistently', {
+  skip: process.platform === 'win32',
+}, () => {
+  withTemp(root => {
+    const { source, revision } = initGitRepo(root);
+    const realRunRoot = join(root, 'real-run');
+    mkdirSync(realRunRoot);
+    const linkedRunRoot = join(root, 'linked-run');
+    symlinkSync(realRunRoot, linkedRunRoot, 'dir');
+    const workspace = join(linkedRunRoot, 'workspace');
+    cloneArenaWorkspace({ sourceDir: source, workspaceDir: workspace, revision });
+    assert.equal(readFileSync(join(workspace, 'file.txt'), 'utf8'), 'canonical\n');
+  });
+});
+
 test('prepareArenaAdapterRun composes clone, exact task input, immutable spec, and empty output', () => {
   withTemp(root => {
     const { source, revision } = initGitRepo(root);
@@ -483,6 +499,18 @@ test('treatment activation executes the fixed transparent command and validates 
     const output = join(root, 'activation');
     mkdirSync(workspace);
     execFileSync('git', ['init', '-q', workspace]);
+    execFileSync('git', [
+      '-C',
+      workspace,
+      '-c',
+      'user.name=arena-test',
+      '-c',
+      'user.email=arena@example.invalid',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'baseline',
+    ]);
     mkdirSync(home);
     mkdirSync(output);
     const activation = await activateArenaTreatment({
@@ -554,6 +582,18 @@ test('treatment activation executes the fixed transparent command and validates 
     const secretOutput = join(root, 'secret-activation');
     mkdirSync(secretWorkspace);
     execFileSync('git', ['init', '-q', secretWorkspace]);
+    execFileSync('git', [
+      '-C',
+      secretWorkspace,
+      '-c',
+      'user.name=arena-test',
+      '-c',
+      'user.email=arena@example.invalid',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'baseline',
+    ]);
     mkdirSync(secretHome);
     mkdirSync(secretOutput);
     await assert.rejects(

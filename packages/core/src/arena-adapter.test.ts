@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -170,13 +170,26 @@ test('adapter metadata rejects traversal, duplicate credentials, and unknown key
 
 test('readArenaAdapterArtifact requires the declared artifact-relative launcher file', () => {
   withTemp(root => {
-    writeFileSync(join(root, ARENA_ADAPTER_METADATA_FILE), JSON.stringify(metadata()));
+    writeFileSync(join(root, ARENA_ADAPTER_METADATA_FILE), `\uFEFF${JSON.stringify(metadata())}`);
     assert.throws(() => readArenaAdapterArtifact(root), /launcher/);
     mkdirSync(join(root, 'bin'), { recursive: true });
     writeFileSync(join(root, 'bin', 'arena-agent'), '# fixture\n');
     const artifact = readArenaAdapterArtifact(root);
     assert.equal(artifact.metadata.kind, 'codex');
     assert.equal(artifact.launcherPath, join(root, 'bin', 'arena-agent'));
+  });
+});
+
+test('adapter artifact launchers reject intermediate symlink escapes', {
+  skip: process.platform === 'win32',
+}, () => {
+  withTemp(root => {
+    writeFileSync(join(root, ARENA_ADAPTER_METADATA_FILE), JSON.stringify(metadata()));
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'arena-agent'), '# outside fixture\n');
+    symlinkSync(outside, join(root, 'bin'), 'dir');
+    assert.throws(() => readArenaAdapterArtifact(root), /regular file inside/);
   });
 });
 
@@ -208,6 +221,12 @@ test('run spec round-trips canonical schema 1 and rejects mutable or relative pr
 test('result schema keeps unknown telemetry explicit and rejects zero-like usage absence', () => {
   const valid = resultFixture();
   assert.deepEqual(parseArenaAdapterResult(JSON.parse(JSON.stringify(valid))), valid);
+  const lowercaseRfc3339 = {
+    ...valid,
+    startedAt: '2027-01-01t00:00:00z',
+    finishedAt: '2027-01-01t00:01:00z',
+  };
+  assert.deepEqual(parseArenaAdapterResult(lowercaseRfc3339), lowercaseRfc3339);
   const rawUsage = { ...valid, usage: { inputTokens: 10, cost: null } };
   assert.deepEqual(parseArenaAdapterResult(rawUsage), rawUsage);
   for (const usage of [{}, { unavailable: '' }, { unavailable: 'x', inputTokens: 0 }]) {

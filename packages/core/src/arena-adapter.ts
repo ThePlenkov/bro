@@ -16,6 +16,7 @@ import {
   isArenaExperimentId,
   isArenaSlug,
 } from './arena-manifest.ts';
+import { inspectArenaContainedPath } from './arena-artifact.ts';
 import { spawnArenaProtocolProcess, waitArenaProtocolProcess } from './arena-process.ts';
 import {
   arenaSha256Schema,
@@ -151,6 +152,8 @@ const sha256Schema = arenaSha256Schema;
 const slugSchema = z
   .string()
   .refine(isArenaSlug, 'must be lowercase letters, digits, and hyphens, starting alphanumeric');
+/** RFC 3339 explicitly permits lowercase `t`/`z`; normalize only for zod's
+ *  ISO uppercase parser while preserving the original wire string in data. */
 const rfc3339Schema = z
   .string()
   .refine(
@@ -278,8 +281,8 @@ export function readArenaAdapterArtifact(adapterRoot: string): ArenaAdapterArtif
     })
   );
   const launcherPath = join(adapterRoot, ...metadata.launcher.split('/'));
-  const launcherKind = ioPathKind(launcherPath) === null ? undefined : ioLstatKind(launcherPath);
-  if (launcherKind?.regularFile !== true || launcherKind.symbolicLink) {
+  const launcherState = inspectArenaContainedPath(adapterRoot, metadata.launcher);
+  if ([launcherState.missing, launcherState.symlink, !launcherState.regularFile].some(Boolean)) {
     invalid('arena.adapter_invalid', 'arena adapter artifact', [
       issue('launcher', 'must name a regular file inside the adapter artifact'),
     ]);
@@ -995,10 +998,7 @@ function invocationRunSpecIssues(
   ];
 }
 
-/** Invoke one adapter exactly once with BRO-70's non-interactive argv. The
- *  timeout starts at launcher spawn; expiry kills the detached process tree
- *  and is terminal `timeout` regardless of late or partial output. */
-export async function invokeArenaAdapter(input: {
+export interface ArenaAdapterInvocationInput {
   launcherPath: string;
   inputDir: string;
   workspaceDir: string;
@@ -1006,22 +1006,23 @@ export async function invokeArenaAdapter(input: {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   secrets?: readonly { name: string; value: string }[];
-}): Promise<ArenaAdapterInvocationResult> {
-  const outputKind = ioPathKind(input.outputDir);
-  if (outputKind !== 'directory' || ioReadDirRaw(input.outputDir).length !== 0) {
-    invalid('arena.output_invalid', 'arena adapter output', [
-      issue('output', 'must be an existing empty directory before adapter invocation'),
-    ]);
-  }
-  if (
-    !Number.isInteger(input.timeoutMs) ||
-    input.timeoutMs <= 0 ||
-    input.timeoutMs >= ARENA_AGENT_TIMEOUT_MS
-  ) {
-    invalid('arena.output_invalid', 'arena adapter invocation', [
-      issue('timeoutMs', 'must be a positive integer below the arena.agent hard ceiling'),
-    ]);
-  }
+}
+
+function invalidArenaAdapterTimeout(timeoutMs: number): boolean {
+  return [!Number.isInteger(timeoutMs), timeoutMs <= 0, timeoutMs >= ARENA_AGENT_TIMEOUT_MS].some(
+    Boolean
+  );
+}
+
+function assertAdapterOutputPristine(outputDir: string): void {
+  if ([ioPathKind(outputDir) === 'directory', ioReadDirRaw(outputDir).length === 0].every(Boolean))
+    return;
+  invalid('arena.output_invalid', 'arena adapter output', [
+    issue('output', 'must be an existing empty directory before adapter invocation'),
+  ]);
+}
+
+function readValidatedInvocationRunSpec(input: ArenaAdapterInvocationInput): ArenaRunSpec {
   const spec = parseArenaRunSpec(
     readJsonFile({
       path: join(input.inputDir, ARENA_RUN_SPEC_FILE),
@@ -1031,24 +1032,43 @@ export async function invokeArenaAdapter(input: {
   );
   const specIssues = invocationRunSpecIssues(spec, input);
   if (specIssues.length > 0) invalid('arena.run_spec_invalid', 'arena run spec', specIssues);
-  const args = arenaAdapterRunArgs(input);
+  return spec;
+}
+
+function assertAdapterInvocationPreconditions(input: ArenaAdapterInvocationInput): ArenaRunSpec {
+  assertAdapterOutputPristine(input.outputDir);
+  if (invalidArenaAdapterTimeout(input.timeoutMs)) {
+    invalid('arena.output_invalid', 'arena adapter invocation', [
+      issue('timeoutMs', 'must be a positive integer below the arena.agent hard ceiling'),
+    ]);
+  }
+  return readValidatedInvocationRunSpec(input);
+}
+
+async function runAdapterProtocolProcess(input: ArenaAdapterInvocationInput) {
   const { proc, done } = spawnArenaProtocolProcess({
     executable: input.launcherPath,
-    args,
+    args: arenaAdapterRunArgs(input),
     cwd: input.workspaceDir,
     env: input.env,
   });
-  const wait = await waitArenaProtocolProcess({ proc, done, timeoutMs: input.timeoutMs });
-  const completed = wait.completion;
-  const inspection = inspectArenaAdapterOutput(input.outputDir, spec);
+  return waitArenaProtocolProcess({ proc, done, timeoutMs: input.timeoutMs });
+}
+
+function adapterInvocationOutcome(input: {
+  invocation: ArenaAdapterInvocationInput;
+  spec: ArenaRunSpec;
+  wait: Awaited<ReturnType<typeof waitArenaProtocolProcess>>;
+}): ArenaAdapterInvocationResult {
+  const inspection = inspectArenaAdapterOutput(input.invocation.outputDir, input.spec);
   const secretScan = scanArenaOutputForSecrets({
-    outputDir: input.outputDir,
-    secrets: input.secrets ?? [],
+    outputDir: input.invocation.outputDir,
+    secrets: input.invocation.secrets ?? [],
   });
   const secretExposure = secretScan.exposedNames.length > 0;
   const terminalClass = classifyArenaAdapterOutcome({
-    exitCode: completed.code,
-    timedOut: wait.timedOut,
+    exitCode: input.wait.completion.code,
+    timedOut: input.wait.timedOut,
     inspection: {
       ...inspection,
       issues: sortedIssues([...inspection.issues, ...secretScan.issues]),
@@ -1057,11 +1077,22 @@ export async function invokeArenaAdapter(input: {
   });
   return {
     terminalClass,
-    exitCode: completed.code,
-    timedOut: wait.timedOut,
+    exitCode: input.wait.completion.code,
+    timedOut: input.wait.timedOut,
     inspection,
     secretScan,
   };
+}
+
+/** Invoke one adapter exactly once with BRO-70's non-interactive argv. The
+ *  timeout starts at launcher spawn; expiry kills the detached process tree
+ *  and is terminal `timeout` regardless of late or partial output. */
+export async function invokeArenaAdapter(
+  input: ArenaAdapterInvocationInput
+): Promise<ArenaAdapterInvocationResult> {
+  const spec = assertAdapterInvocationPreconditions(input);
+  const wait = await runAdapterProtocolProcess(input);
+  return adapterInvocationOutcome({ invocation: input, spec, wait });
 }
 
 function asciiTokenByte(byte: number | undefined): boolean {

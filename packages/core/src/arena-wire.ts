@@ -27,7 +27,7 @@ export function zodArenaIssues<T extends ArenaWireIssue>(
   makeIssue: (path: string, message: string) => T
 ): T[] {
   return sortedArenaWireIssues(
-    error.issues.map(row => makeIssue(row.path.map(part => String(part)).join('.'), row.message))
+    error.issues.map(row => makeIssue(row.path.map(String).join('.'), row.message))
   );
 }
 
@@ -52,8 +52,9 @@ export function duplicateArenaValues(values: readonly string[]): string[] {
 
 const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-/** Decode bounded bytes as strict UTF-8 JSON. A BOM is ignored explicitly;
- *  malformed input is reported through the caller's typed error boundary. */
+/** Decode bounded bytes as strict UTF-8 JSON. The decoder preserves a BOM
+ *  (`ignoreBOM: true`) so this boundary can consume exactly one leading U+FEFF
+ *  explicitly rather than letting lossy decoding decide ownership silently. */
 export function decodeArenaJson<T extends ArenaWireIssue>(input: {
   bytes: Buffer;
   path: string;
@@ -67,7 +68,7 @@ export function decodeArenaJson<T extends ArenaWireIssue>(input: {
     return input.invalid([input.makeIssue(input.path, 'must be valid UTF-8')]);
   }
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(text.startsWith('\uFEFF') ? text.slice(1) : text) as unknown;
   } catch {
     return input.invalid([input.makeIssue(input.path, 'must be well-formed JSON')]);
   }

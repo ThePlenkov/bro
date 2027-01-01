@@ -9,7 +9,7 @@
  *  whose declared writes are validated before adapter launch.
  */
 import { spawnSync } from 'node:child_process';
-import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import {
   type ArenaRunSpec,
@@ -22,8 +22,13 @@ import {
   scanArenaOutputForSecrets,
   serializeArenaRunSpec,
 } from './arena-adapter.ts';
+import { inspectArenaContainedPath } from './arena-artifact.ts';
 import { ARENA_ARMS, isArenaSlug } from './arena-manifest.ts';
-import { spawnArenaProtocolProcess, waitArenaProtocolProcess } from './arena-process.ts';
+import {
+  arenaInfrastructureExecutable,
+  spawnArenaProtocolProcess,
+  waitArenaProtocolProcess,
+} from './arena-process.ts';
 import {
   arenaSha256Schema,
   arenaTextSchema,
@@ -230,18 +235,20 @@ function activationPathValueIssues(value: string): ArenaIsolationIssue[] {
     );
 }
 
-function activationEnvGrammarIssue(name: string, valid: boolean): ArenaIsolationIssue[] {
-  return valid ? [] : [issue(`env.${name}`, 'environment names must use POSIX variable grammar')];
+function activationEnvGrammarIssue(name: string): ArenaIsolationIssue[] {
+  return isArenaCredentialEnvName(name)
+    ? []
+    : [issue(`env.${name}`, 'environment names must use POSIX variable grammar')];
 }
 
-function activationEnvControlIssue(name: string, valid: boolean): ArenaIsolationIssue[] {
-  return valid && isArenaRunControlEnvName(name) && name !== 'PATH'
+function activationEnvControlIssue(name: string): ArenaIsolationIssue[] {
+  return isArenaCredentialEnvName(name) && isArenaRunControlEnvName(name) && name !== 'PATH'
     ? [issue(`env.${name}`, 'treatments may not rebind isolation or toolchain variables')]
     : [];
 }
 
-function activationEnvSecretIssue(name: string, valid: boolean): ArenaIsolationIssue[] {
-  return valid && secretLikeEnvName(name)
+function activationEnvSecretIssue(name: string): ArenaIsolationIssue[] {
+  return isArenaCredentialEnvName(name) && secretLikeEnvName(name)
     ? [issue(`env.${name}`, 'activation env must not carry secret-like credentials')]
     : [];
 }
@@ -253,11 +260,10 @@ function activationEnvValueIssue(name: string, value: string): ArenaIsolationIss
 }
 
 function activationEnvEntryIssues(name: string, value: string): ArenaIsolationIssue[] {
-  const valid = isArenaCredentialEnvName(name);
   return [
-    ...activationEnvGrammarIssue(name, valid),
-    ...activationEnvControlIssue(name, valid),
-    ...activationEnvSecretIssue(name, valid),
+    ...activationEnvGrammarIssue(name),
+    ...activationEnvControlIssue(name),
+    ...activationEnvSecretIssue(name),
     ...activationEnvValueIssue(name, value),
     ...(name === 'PATH' ? activationPathValueIssues(value) : []),
   ];
@@ -330,12 +336,26 @@ function pathIdentity(path: string): string {
   return ioRealpath(resolve(path));
 }
 
-function validateCloneBoundary(sourceDir: string, workspaceDir: string): void {
+interface ArenaCloneBoundary {
+  source: string;
+  target: string;
+}
+
+function validateCloneBoundary(sourceDir: string, workspaceDir: string): ArenaCloneBoundary {
   const source = pathIdentity(sourceDir);
   const parent = pathIdentity(dirname(workspaceDir));
-  const target = resolve(workspaceDir);
+  const target = join(parent, basename(workspaceDir));
   const insideSource = source === target || isInsidePath(source, target);
-  if (insideSource || !isInsidePath(parent, target)) {
+  if (
+    [
+      insideSource,
+      !isInsidePath(parent, target),
+      !isAbsolute(source),
+      !isAbsolute(target),
+      source.startsWith('-'),
+      target.startsWith('-'),
+    ].some(Boolean)
+  ) {
     invalid('arena.isolation_invalid', 'arena workspace clone boundary', [
       issue(
         'workspace',
@@ -343,6 +363,7 @@ function validateCloneBoundary(sourceDir: string, workspaceDir: string): void {
       ),
     ]);
   }
+  return { source, target };
 }
 
 function isolatedGitEnvironment(workspaceDir: string): NodeJS.ProcessEnv {
@@ -353,6 +374,7 @@ function isolatedGitEnvironment(workspaceDir: string): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
     GIT_CONFIG_COUNT: '0',
     GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
     TMPDIR: dirname(workspaceDir),
     TZ: 'UTC',
   };
@@ -360,7 +382,7 @@ function isolatedGitEnvironment(workspaceDir: string): NodeJS.ProcessEnv {
 }
 
 function gitIsolated(args: string[], workspaceDir: string): string {
-  const proc = spawnSync('git', args, {
+  const proc = spawnSync(arenaInfrastructureExecutable('git'), args, {
     encoding: 'utf8',
     env: isolatedGitEnvironment(workspaceDir),
     maxBuffer: 1024 * 1024,
@@ -399,29 +421,23 @@ export function cloneArenaWorkspace(input: {
       issue('revision', 'workspace isolation requires a pinned full lowercase commit SHA'),
     ]);
   }
-  validateCloneBoundary(input.sourceDir, input.workspaceDir);
+  const boundary = validateCloneBoundary(input.sourceDir, input.workspaceDir);
   gitIsolated(
-    ['clone', '--no-hardlinks', '--no-checkout', input.sourceDir, input.workspaceDir],
-    input.workspaceDir
+    ['clone', '--no-hardlinks', '--no-checkout', '--', boundary.source, boundary.target],
+    boundary.target
   );
-  gitIsolated(
-    ['-C', input.workspaceDir, 'checkout', '--detach', input.revision],
-    input.workspaceDir
-  );
-  const actual = gitIsolated(
-    ['-C', input.workspaceDir, 'rev-parse', 'HEAD'],
-    input.workspaceDir
-  ).trim();
+  gitIsolated(['-C', boundary.target, 'checkout', '--detach', input.revision], boundary.target);
+  const actual = gitIsolated(['-C', boundary.target, 'rev-parse', 'HEAD'], boundary.target).trim();
   if (actual !== input.revision) {
     invalid('arena.integrity_mismatch', 'arena workspace', [
       issue('revision', 'checked-out HEAD does not equal the pinned full revision'),
     ]);
   }
   const gitDir = gitIsolated(
-    ['-C', input.workspaceDir, 'rev-parse', '--git-dir'],
-    input.workspaceDir
+    ['-C', boundary.target, 'rev-parse', '--git-dir'],
+    boundary.target
   ).trim();
-  const objectStore = resolve(input.workspaceDir, gitDir, 'objects');
+  const objectStore = resolve(boundary.target, gitDir, 'objects');
   if (ioPathKind(join(objectStore, 'info', 'alternates')) !== null) {
     invalid('arena.integrity_mismatch', 'arena workspace', [
       issue('objectStore', 'clone must not share objects through git alternates'),
@@ -675,8 +691,9 @@ function activationCredentialOverrideIssues(input: {
   activationEnv: Record<string, string>;
   credentialEnv: readonly string[];
 }): ArenaIsolationIssue[] {
+  const credentialNames = new Set(input.credentialEnv);
   return Object.keys(input.activationEnv)
-    .filter(name => input.credentialEnv.includes(name))
+    .filter(name => credentialNames.has(name))
     .map(name => issue(`env.${name}`, 'activation must not replace adapter credential variables'));
 }
 
@@ -860,37 +877,6 @@ function writeTargetRoot(input: {
   return input.outputDir;
 }
 
-interface DeclaredPathState {
-  missing: boolean;
-  symlink: boolean;
-  regularFile: boolean;
-}
-
-function inspectDeclaredPath(root: string, relativePath: string): DeclaredPathState {
-  const state = { missing: false, symlink: ioLstatKind(root).symbolicLink, regularFile: false };
-  const components = relativePath.split('/');
-  let cursor = root;
-  for (const [index, component] of components.entries()) {
-    if (state.missing || state.symlink) break;
-    cursor = join(cursor, component);
-    let kind: ReturnType<typeof ioLstatKind>;
-    try {
-      kind = ioLstatKind(cursor);
-    } catch {
-      state.missing = true;
-      break;
-    }
-    if (kind.symbolicLink) {
-      state.symlink = true;
-    } else if (index === components.length - 1) {
-      state.regularFile = kind.regularFile;
-    } else if (!kind.directory) {
-      state.missing = true;
-    }
-  }
-  return state;
-}
-
 function declaredWriteIssues(input: {
   activation: ArenaTreatmentActivation;
   workspaceDir: string;
@@ -899,7 +885,7 @@ function declaredWriteIssues(input: {
 }): ArenaIsolationIssue[] {
   return input.activation.filesWritten.flatMap(row => {
     const root = writeTargetRoot({ row, ...input });
-    const state = inspectDeclaredPath(root, row.path);
+    const state = inspectArenaContainedPath(root, row.path);
     const label = `${row.root}/${row.path}`;
     return [
       ...(state.symlink ? [issue(label, 'declared write path must not cross a symlink')] : []),
@@ -965,60 +951,96 @@ function activationEntryName(raw: Buffer): string | undefined {
   }
 }
 
-function scanActivationFiles(root: string, label: 'home' | 'output'): ActivationTreeScan {
-  const files: string[] = [];
-  const issues: ArenaIsolationIssue[] = [];
-  const pending = [''];
-  let entriesSeen = 0;
-  while (pending.length > 0) {
-    const current = pending.shift() ?? '';
-    const currentPath = current === '' ? root : join(root, ...current.split('/'));
-    let entries: ReturnType<typeof ioReadDirRaw>;
-    try {
-      entries = ioReadDirRaw(currentPath).sort((left, right) =>
-        Buffer.compare(left.name, right.name)
-      );
-    } catch {
-      issues.push(issue(label, 'activation write root must remain readable'));
-      continue;
-    }
-    for (const entry of entries) {
-      entriesSeen += 1;
-      if (entriesSeen > ACTIVATION_TREE_SCAN_MAX_ENTRIES) {
-        return {
-          files: files.sort(comparePathBytes),
-          issues: [...issues, issue(label, 'activation write tree exceeds the audit bound')],
-        };
-      }
-      const name = activationEntryName(entry.name);
-      if (name === undefined) {
-        issues.push(issue(label, 'activation write-tree names must be valid UTF-8'));
-        continue;
-      }
-      const child = current === '' ? name : `${current}/${name}`;
-      const childPath = join(currentPath, name);
-      let kind: ReturnType<typeof ioLstatKind>;
-      try {
-        kind = ioLstatKind(childPath);
-      } catch {
-        issues.push(issue(`${label}/${child}`, 'activation write-tree entry changed during audit'));
-        continue;
-      }
-      if (kind.directory) {
-        pending.push(child);
-      } else if (kind.regularFile) {
-        files.push(child);
-      } else {
-        issues.push(
-          issue(
-            `${label}/${child}`,
-            'activation writes must be regular files, never links or devices'
-          )
-        );
-      }
-    }
+interface ActivationScanState {
+  files: string[];
+  issues: ArenaIsolationIssue[];
+  pending: string[];
+  entriesSeen: number;
+  overflowed: boolean;
+}
+
+function scanActivationEntry(input: {
+  state: ActivationScanState;
+  label: 'home' | 'output';
+  current: string;
+  currentPath: string;
+  entry: ReturnType<typeof ioReadDirRaw>[number];
+}): void {
+  const name = activationEntryName(input.entry.name);
+  if (name === undefined) {
+    input.state.issues.push(issue(input.label, 'activation write-tree names must be valid UTF-8'));
+    return;
   }
-  return { files: files.sort(comparePathBytes), issues };
+  const child = input.current === '' ? name : `${input.current}/${name}`;
+  let kind: ReturnType<typeof ioLstatKind>;
+  try {
+    kind = ioLstatKind(join(input.currentPath, name));
+  } catch {
+    input.state.issues.push(
+      issue(`${input.label}/${child}`, 'activation write-tree entry changed during audit')
+    );
+    return;
+  }
+  if (kind.directory) {
+    input.state.pending.push(child);
+  } else if (kind.regularFile) {
+    input.state.files.push(child);
+  } else {
+    input.state.issues.push(
+      issue(
+        `${input.label}/${child}`,
+        'activation writes must be regular files, never links or devices'
+      )
+    );
+  }
+}
+
+function scanActivationDirectory(input: {
+  state: ActivationScanState;
+  root: string;
+  label: 'home' | 'output';
+  current: string;
+}): void {
+  const currentPath =
+    input.current === '' ? input.root : join(input.root, ...input.current.split('/'));
+  let entries: ReturnType<typeof ioReadDirRaw>;
+  try {
+    entries = ioReadDirRaw(currentPath);
+    entries.sort((left, right) => Buffer.compare(left.name, right.name));
+  } catch {
+    input.state.issues.push(issue(input.label, 'activation write root must remain readable'));
+    return;
+  }
+  for (const entry of entries) {
+    input.state.entriesSeen += 1;
+    if (input.state.entriesSeen > ACTIVATION_TREE_SCAN_MAX_ENTRIES) {
+      input.state.overflowed = true;
+      return;
+    }
+    scanActivationEntry({ ...input, currentPath, entry });
+  }
+}
+
+function scanActivationFiles(root: string, label: 'home' | 'output'): ActivationTreeScan {
+  const state: ActivationScanState = {
+    files: [],
+    issues: [],
+    pending: [''],
+    entriesSeen: 0,
+    overflowed: false,
+  };
+  while ([state.pending.length > 0, !state.overflowed].every(Boolean)) {
+    scanActivationDirectory({ state, root, label, current: state.pending.shift() ?? '' });
+  }
+  const overflowIssues = state.overflowed
+    ? [issue(label, 'activation write tree exceeds the audit bound')]
+    : [];
+  const files = state.files;
+  files.sort(comparePathBytes);
+  return {
+    files,
+    issues: [...state.issues, ...overflowIssues],
+  };
 }
 
 interface ActivationWorkspaceChange {
@@ -1118,11 +1140,7 @@ function activationWriteScopeIssues(input: {
   return sortedIssues([...undeclaredTreeIssues, ...workspaceIssues]);
 }
 
-/** Execute treatment activation before the first model turn. The output
- *  contract is read even when the process exits nonzero because a malformed
- *  contract and a process failure are both activation infrastructure
- *  failures; neither may become agent evidence. */
-export async function activateArenaTreatment(input: {
+export interface ArenaTreatmentActivationInput {
   treatmentRoot: string;
   workspaceDir: string;
   homeDir: string;
@@ -1131,20 +1149,26 @@ export async function activateArenaTreatment(input: {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   secrets?: readonly { name: string; value: string }[];
-}): Promise<ArenaTreatmentActivation> {
+}
+
+function arenaTreatmentLauncher(treatmentRoot: string): string {
+  const state = inspectArenaContainedPath(treatmentRoot, ARENA_TREATMENT_LAUNCHER);
+  if ([state.missing, state.symlink, !state.regularFile].some(Boolean)) {
+    invalid('arena.treatment_invalid', 'arena treatment artifact', [
+      issue(ARENA_TREATMENT_LAUNCHER, 'treatment launcher must be a regular artifact file'),
+    ]);
+  }
+  return join(treatmentRoot, ...ARENA_TREATMENT_LAUNCHER.split('/'));
+}
+
+function assertArenaTreatmentPreflight(input: ArenaTreatmentActivationInput): string {
   const metadata = readArenaTreatmentMetadata(input.treatmentRoot);
   if (!metadata.supportedAdapterKinds.includes(input.hostKind)) {
     invalid('arena.treatment_invalid', 'arena treatment metadata', [
       issue('supportedAdapterKinds', 'treatment does not support this adapter kind'),
     ]);
   }
-  const launcher = join(input.treatmentRoot, ...ARENA_TREATMENT_LAUNCHER.split('/'));
-  const launcherKind = ioPathKind(launcher) === null ? undefined : ioLstatKind(launcher);
-  if (launcherKind?.regularFile !== true || launcherKind.symbolicLink) {
-    invalid('arena.treatment_invalid', 'arena treatment artifact', [
-      issue(ARENA_TREATMENT_LAUNCHER, 'treatment launcher must be a regular artifact file'),
-    ]);
-  }
+  const launcher = arenaTreatmentLauncher(input.treatmentRoot);
   if (!Number.isInteger(input.timeoutMs) || input.timeoutMs <= 0) {
     invalid('arena.activation_invalid', 'arena treatment activation', [
       issue('timeoutMs', 'must be a positive integer timeout'),
@@ -1154,35 +1178,79 @@ export async function activateArenaTreatment(input: {
   if (pristineIssues.length > 0) {
     invalid('arena.activation_invalid', 'arena treatment activation', pristineIssues);
   }
-  const args = arenaTreatmentActivationArgs(input);
+  return launcher;
+}
+
+async function runArenaTreatmentActivation(input: ArenaTreatmentActivationInput, launcher: string) {
   const { proc, done } = spawnArenaProtocolProcess({
     executable: launcher,
-    args,
+    args: arenaTreatmentActivationArgs(input),
     cwd: input.workspaceDir,
     env: input.env,
   });
-  const wait = await waitArenaProtocolProcess({ proc, done, timeoutMs: input.timeoutMs });
-  const completed = wait.completion;
-  if (wait.timedOut || completed.code !== 0) {
+  return waitArenaProtocolProcess({ proc, done, timeoutMs: input.timeoutMs });
+}
+
+function pinnedWorkspaceRevision(workspaceDir: string): string {
+  return gitIsolated(['-C', workspaceDir, 'rev-parse', 'HEAD'], workspaceDir).trim();
+}
+
+function activationRepositoryStateIssues(
+  workspaceDir: string,
+  pinnedRevision: string
+): ArenaIsolationIssue[] {
+  const revisionIssues =
+    pinnedWorkspaceRevision(workspaceDir) === pinnedRevision
+      ? []
+      : [issue('.git/HEAD', 'activation must not move the pinned workspace revision')];
+  const flagIssues = gitIsolated(['-C', workspaceDir, 'ls-files', '-v', '-z'], workspaceDir)
+    .split('\0')
+    .filter(row => row.length > 2)
+    .flatMap(row =>
+      row.at(0) === 'H'
+        ? []
+        : [
+            issue(
+              `.git/index/${row.slice(2)}`,
+              'activation must not hide workspace changes with index flags'
+            ),
+          ]
+    );
+  return [...revisionIssues, ...flagIssues];
+}
+
+function assertArenaTreatmentProcess(
+  wait: Awaited<ReturnType<typeof waitArenaProtocolProcess>>
+): void {
+  if ([wait.timedOut, wait.completion.code !== 0].some(Boolean)) {
     invalid('arena.activation_invalid', 'arena treatment activation', [
       issue('exit', wait.timedOut ? 'activation timed out' : 'activation exited nonzero'),
     ]);
   }
-  const activationPath = join(input.outputDir, ARENA_ACTIVATION_FILE);
-  const activation = readArenaTreatmentActivation(activationPath);
-  const writeIssues = declaredWriteIssues({ activation, ...input });
-  if (writeIssues.length > 0) {
-    invalid('arena.activation_invalid', 'arena treatment activation', writeIssues);
-  }
+}
+
+function activationSecretScan(
+  input: ArenaTreatmentActivationInput,
+  activation: ArenaTreatmentActivation
+) {
   const secrets = input.secrets ?? [];
-  const scan = scanArenaOutputForSecrets({
-    outputDir: input.outputDir,
-    secrets,
-  });
+  const scan = scanArenaOutputForSecrets({ outputDir: input.outputDir, secrets });
   const declaredScan = activationDeclaredSecretScan({ activation, ...input, secrets });
   const exposedNames = [...new Set([...scan.exposedNames, ...declaredScan.exposedNames])].sort(
     comparePathBytes
   );
+  return { scan, declaredScan, exposedNames };
+}
+
+function validateArenaTreatmentEvidence(
+  input: ArenaTreatmentActivationInput,
+  activation: ArenaTreatmentActivation
+): void {
+  const writeIssues = declaredWriteIssues({ activation, ...input });
+  if (writeIssues.length > 0) {
+    invalid('arena.activation_invalid', 'arena treatment activation', writeIssues);
+  }
+  const { scan, declaredScan, exposedNames } = activationSecretScan(input, activation);
   if (exposedNames.length > 0) {
     invalid(
       'arena.secret_exposure',
@@ -1193,5 +1261,24 @@ export async function activateArenaTreatment(input: {
   const scopeIssues = activationWriteScopeIssues({ activation, ...input });
   const issues = [...scan.issues, ...declaredScan.issues, ...scopeIssues];
   if (issues.length > 0) invalid('arena.activation_invalid', 'arena treatment activation', issues);
+}
+
+/** Execute treatment activation before the first model turn. The output
+ *  contract is read even when the process exits nonzero because a malformed
+ *  contract and a process failure are both activation infrastructure
+ *  failures; neither may become agent evidence. */
+export async function activateArenaTreatment(
+  input: ArenaTreatmentActivationInput
+): Promise<ArenaTreatmentActivation> {
+  const launcher = assertArenaTreatmentPreflight(input);
+  const pinnedRevision = pinnedWorkspaceRevision(input.workspaceDir);
+  const wait = await runArenaTreatmentActivation(input, launcher);
+  assertArenaTreatmentProcess(wait);
+  const repositoryIssues = activationRepositoryStateIssues(input.workspaceDir, pinnedRevision);
+  if (repositoryIssues.length > 0) {
+    invalid('arena.activation_invalid', 'arena treatment activation', repositoryIssues);
+  }
+  const activation = readArenaTreatmentActivation(join(input.outputDir, ARENA_ACTIVATION_FILE));
+  validateArenaTreatmentEvidence(input, activation);
   return activation;
 }
