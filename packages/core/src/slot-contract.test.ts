@@ -225,3 +225,68 @@ test('validateSlotContract rejects non-string merge, onError, and phase items', 
   );
   assert.deepEqual(validateSlotContract({ ...eventBase, phases: ['validate'] }), []);
 });
+
+test('validateSlotContract validates the BRO-73 mcp declaration as facade metadata', () => {
+  const valid = validateSlotContract({
+    ...command,
+    mcp: {
+      agentSafe: true,
+      description: 'Run a merge command.',
+    },
+  });
+  assert.deepEqual(valid, []);
+
+  const badSchema = validateSlotContract({
+    ...command,
+    mcp: { agentSafe: true, inputSchema: { type: 'array' } },
+  });
+  assert.equal(
+    badSchema.some(issue => issue.path === 'mcp'),
+    true
+  );
+
+  const unknownKey = validateSlotContract({
+    ...command,
+    mcp: { agentSafe: true, pluginProse: 'not facade law' },
+  });
+  assert.equal(
+    unknownKey.some(issue => issue.path === 'mcp'),
+    true
+  );
+});
+
+test('mcp.agentSafe is meaningless outside command contracts', () => {
+  const query = {
+    shape: 'query',
+    id: 'search.provider',
+    semver: '1.0.0',
+    supportedModes: ['multi'],
+    merge: 'tagged-union',
+    timeoutMs: 100,
+    onError: 'fail-closed',
+    mcp: { agentSafe: true },
+  };
+  const issues = validateSlotContract(query);
+  assert.equal(
+    issues.some(issue => issue.path === 'mcp.agentSafe'),
+    true
+  );
+});
+
+test('event contracts cannot declare a projection surface they never project to', () => {
+  const event = {
+    shape: 'event',
+    id: 'hooks.precommit',
+    semver: '1.0.0',
+    supportedModes: ['multi'],
+    phases: ['observe'],
+    maxReentrancyDepth: 0,
+    timeoutMs: 100,
+    mcp: { description: 'never projected' },
+  };
+  const issues = validateSlotContract(event);
+  assert.equal(
+    issues.some(issue => issue.path === 'mcp' && issue.message.includes('command and query')),
+    true
+  );
+});

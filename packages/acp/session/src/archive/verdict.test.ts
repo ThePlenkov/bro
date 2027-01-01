@@ -2,40 +2,43 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { eventsVerdict, paintedMode, rowVerdict } from './verdict.ts';
 
-test('an auto-approved permission row is idle, not blocked', () => {
+test('an auto-approved permission row is idle, not blocked', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-02T00:15:00') });
   assert.deepEqual(
     rowVerdict({
       kind: 'permission',
       title: 'Read package.json',
       verdict: 'approved',
-      ts: '2026-01-01T12:00:00.000Z',
+      ts: '2026-01-01T12:00:00',
     }),
     {
       led: { state: 'idle' },
       mode: 'permission — approved · since 01 Jan 12:00',
-      since: '2026-01-01T12:00:00.000Z',
+      since: '2026-01-01T12:00:00',
     }
   );
 });
 
-test('a denied permission row remains blocked', () => {
+test('a denied permission row remains blocked', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-02T00:15:00') });
   assert.deepEqual(
     rowVerdict({
       kind: 'permission',
       title: 'Write package.json',
       verdict: 'denied',
-      ts: '2026-01-01T12:00:00.000Z',
+      ts: '2026-01-01T12:00:00',
     }),
     {
       led: { state: 'blocked' },
       mode: 'permission — denied · since 01 Jan 12:00',
-      since: '2026-01-01T12:00:00.000Z',
+      since: '2026-01-01T12:00:00',
     }
   );
 });
 
-test('turn terminal rows use their own journal timestamp', () => {
-  const ts = '2026-01-01T12:00:00.000Z';
+test('turn terminal rows use their own journal timestamp', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-02T00:15:00') });
+  const ts = '2026-01-01T12:00:00';
   assert.deepEqual(rowVerdict({ kind: 'turn', phase: 'stop', ts }), {
     led: { state: 'idle' },
     mode: 'turn complete · since 01 Jan 12:00',
@@ -48,26 +51,13 @@ test('turn terminal rows use their own journal timestamp', () => {
   });
 });
 
-test('painting a carried stamp re-qualifies the date after midnight', () => {
-  const stamp = '2026-01-01T23:45:00.000Z';
-  const originalDate = globalThis.Date;
-  class NextDay extends originalDate {
-    constructor(value?: string | number | Date) {
-      super(value ?? '2026-01-02T00:15:00.000Z');
-    }
-    static now(): number {
-      return new originalDate('2026-01-02T00:15:00.000Z').getTime();
-    }
-  }
-  globalThis.Date = NextDay as unknown as DateConstructor;
-  try {
-    assert.equal(
-      paintedMode({ led: { state: 'idle' }, mode: 'turn complete · since 23:45', since: stamp }),
-      'turn complete · since 01 Jan 23:45'
-    );
-  } finally {
-    globalThis.Date = originalDate;
-  }
+test('painting a carried stamp re-qualifies the date after midnight', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-02T00:15:00') });
+  const stamp = '2026-01-01T23:45:00';
+  assert.equal(
+    paintedMode({ led: { state: 'idle' }, mode: 'turn complete · since 23:45', since: stamp }),
+    'turn complete · since 01 Jan 23:45'
+  );
 });
 
 test('a since-only mode re-paints without doubling the clause', () => {

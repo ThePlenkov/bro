@@ -871,7 +871,7 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'mcp',
     group: 'fleet',
-    summary: 'Stdio MCP server over the read planes — bro_<plane>_<read> tools',
+    summary: 'Stdio MCP server over read planes; --facade serves the bro.lock projection',
     run: runMcpCommand,
     skill: 'mcp',
   }),

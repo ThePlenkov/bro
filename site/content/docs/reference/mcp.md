@@ -1,9 +1,9 @@
 ---
 title: "bro mcp"
-description: "Stdio MCP server over the read planes — bro_<plane>_<read> tools"
+description: "Stdio MCP server over read planes; --facade serves the bro.lock projection"
 ---
 
-**`bro mcp`** — Stdio MCP server over the read planes — bro_&lt;plane&gt;_&lt;read&gt; tools
+**`bro mcp`** — Stdio MCP server over read planes; --facade serves the bro.lock projection
 
 | | |
 | --- | --- |

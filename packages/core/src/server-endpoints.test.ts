@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { createEmptyLock } from './bro-lock.ts';
-import { COORDINATE_EVENTS_SLOT_CONTRACT } from './coordinate-facade.ts';
-import { resolveBroLock, type ResolutionPlugin, type SetupResolutionInput } from './resolution.ts';
+import {
+  PROJECTION_COMMAND as COMMAND,
+  PROJECTION_EVENT as EVENT,
+  PROJECTION_QUERY as QUERY,
+  byteOrderingProjectionInputs,
+  projectionFilledSlots,
+  projectionLocked as locked,
+  projectionResolutionInput as resolutionInput,
+  resolveProjectionFixture,
+} from './projection.test-utils.ts';
+import { resolveBroLock } from './resolution.ts';
 import { TASK_COMMAND_SLOT_CONTRACT, TASK_QUERY_SLOT_CONTRACT } from './task-facade.ts';
-import { tmpDir } from './testtmp.ts';
-import { hashPluginTree } from './tree-manifest.ts';
-import type { CommandSlotContract, EventSlotContract, QuerySlotContract } from './slot-contract.ts';
 import {
   createServerEndpointsProjection,
   parseServerEndpointsProjection,
@@ -21,73 +25,11 @@ import {
   verifyServerEndpointsProjection,
 } from './server-endpoints.ts';
 
-const COMMAND: CommandSlotContract = {
-  shape: 'command',
-  id: '@broject/task.command',
-  semver: '1.0.0',
-  supportedModes: ['single'],
-  timeoutMs: 10_000,
-};
-
-const QUERY: QuerySlotContract = {
-  shape: 'query',
-  id: '@broject/task.query',
-  semver: '1.0.0',
-  supportedModes: ['single', 'multi'],
-  merge: 'tagged-union',
-  timeoutMs: 5_000,
-  onError: 'fail-open-with-provenance',
-};
-
-const EVENT: EventSlotContract = {
-  shape: 'event',
-  id: '@broject/event.session.start',
-  semver: '1.0.0',
-  supportedModes: ['multi'],
-  phases: ['observe'],
-  maxReentrancyDepth: 0,
-  timeoutMs: 100,
-};
-
-function locked(active: string[]) {
-  return { mode: 'multi' as const, active, disabled: [] };
-}
-
-interface TestImplementation {
-  ref: string;
-  slot: string;
-  phases?: ('validate' | 'transform' | 'observe')[];
-}
-
-function artifactPlugin(spec: TestImplementation): ResolutionPlugin {
-  const path = tmpDir(`bro-server-plugin-${spec.ref.replaceAll('/', '-')}-`);
-  writeFileSync(join(path, 'index.js'), 'export {}\n');
-  return {
-    ref: spec.ref,
-    version: '1.0.0',
-    origin: { type: 'file', path, treeHash: hashPluginTree(path).treeHash },
-    implements: [
-      {
-        slot: spec.slot,
-        semver: '^1',
-        ...(spec.phases === undefined ? {} : { phases: spec.phases }),
-      },
-    ],
-  };
-}
-
-function resolutionInput(overrides: Partial<SetupResolutionInput>): SetupResolutionInput {
-  return { coreVersion: '0.3.4', generatedAt: '2026-01-01T00:00:00.000Z', ...overrides };
-}
-
 test('only filled command and query slots project; event, unfilled, and unknown slots do not', () => {
-  const projection = createServerEndpointsProjection([COMMAND, QUERY, EVENT], {
-    [COMMAND.id]: locked(['@broject/tasks']),
-    [QUERY.id]: locked(['@broject/tasks']),
-    [EVENT.id]: locked(['@broject/hooks']),
-    '@broject/unfilled.query': locked([]),
-    '@broject/unknown.query': locked(['@broject/tasks']),
-  });
+  const projection = createServerEndpointsProjection(
+    [COMMAND, QUERY, EVENT],
+    projectionFilledSlots()
+  );
   assert.deepEqual(
     projection.endpoints.map(endpoint => ({
       slot: endpoint.slot,
@@ -107,17 +49,14 @@ test('endpoint paths keep a qualified slot in one percent-encoded segment', () =
     serverEndpointPath('@broject/task.command'),
     `${SERVER_ENDPOINT_ROUTE_PREFIX}%40broject%2Ftask.command`
   );
-  const projection = createServerEndpointsProjection([COMMAND], { [COMMAND.id]: locked(['p']) });
+  const projection = createServerEndpointsProjection([COMMAND], {
+    [COMMAND.id]: locked(['p'], 'single'),
+  });
   assert.equal(projection.endpoints[0]?.path, serverEndpointPath(COMMAND.id));
 });
 
 test('endpoint ordering is deterministic byte ordering rather than input object ordering', () => {
-  const first = { ...QUERY, id: '@broject/z.query' };
-  const second = { ...QUERY, id: '@broject/aa.query' };
-  const slots = {
-    [first.id]: locked(['p']),
-    [second.id]: locked(['p']),
-  };
+  const { first, second, slots } = byteOrderingProjectionInputs();
   const forward = createServerEndpointsProjection([first, second], slots);
   const backward = createServerEndpointsProjection(
     [second, first],
@@ -131,7 +70,9 @@ test('endpoint ordering is deterministic byte ordering rather than input object 
 });
 
 test('a canonical projection parses and a hand-edited route fails loudly', () => {
-  const projection = createServerEndpointsProjection([COMMAND], { [COMMAND.id]: locked(['p']) });
+  const projection = createServerEndpointsProjection([COMMAND], {
+    [COMMAND.id]: locked(['p'], 'single'),
+  });
   assert.deepEqual(parseServerEndpointsProjection(projection), projection);
   const forged = {
     schema: SERVER_ENDPOINTS_SCHEMA,
@@ -142,7 +83,7 @@ test('a canonical projection parses and a hand-edited route fails loudly', () =>
 });
 
 test('duplicate or unsorted endpoint rows are corrupt lock data', () => {
-  const one = createServerEndpointsProjection([COMMAND], { [COMMAND.id]: locked(['p']) })
+  const one = createServerEndpointsProjection([COMMAND], { [COMMAND.id]: locked(['p'], 'single') })
     .endpoints[0];
   const two = {
     ...one,
@@ -184,29 +125,7 @@ test('ordering validation compares valid rows across a corrupt row', () => {
 });
 
 test('resolution emits server endpoints only for filled command and query slots', () => {
-  const commandPlugin = artifactPlugin({
-    ref: '@broject/task-command',
-    slot: TASK_COMMAND_SLOT_CONTRACT.id,
-  });
-  const queryPlugin = artifactPlugin({
-    ref: '@broject/task-query',
-    slot: TASK_QUERY_SLOT_CONTRACT.id,
-  });
-  const eventPlugin = artifactPlugin({
-    ref: '@broject/coordinate-events',
-    slot: COORDINATE_EVENTS_SLOT_CONTRACT.id,
-    phases: ['observe'],
-  });
-  const result = resolveBroLock(
-    resolutionInput({
-      plugins: [commandPlugin, queryPlugin, eventPlugin],
-      slots: {
-        [TASK_COMMAND_SLOT_CONTRACT.id]: { mode: 'single', active: [commandPlugin.ref] },
-        [TASK_QUERY_SLOT_CONTRACT.id]: { mode: 'multi', active: [queryPlugin.ref] },
-        [COORDINATE_EVENTS_SLOT_CONTRACT.id]: { mode: 'multi', active: [eventPlugin.ref] },
-      },
-    })
-  );
+  const result = resolveProjectionFixture();
   const projection = parseServerEndpointsProjection(
     result.lock.projections[SERVER_ENDPOINTS_PROJECTION_KEY]
   );

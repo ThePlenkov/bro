@@ -37,6 +37,7 @@ import {
 } from './resolution-testkit.ts';
 import { TEST_QUERY_CONTRACT as QUERY } from './test-contracts.ts';
 import { SERVER_ENDPOINTS_SCHEMA } from './server-endpoints.ts';
+import { MCP_PROTOCOL_VERSION, MCP_TOOLS_SCHEMA } from './mcp-tools.ts';
 import { tmpDir } from './testtmp.ts';
 
 test('an unqualified plugin reference fails setup instead of resolving against a default source', () => {
@@ -718,6 +719,12 @@ test('unknown projection keys are preserved verbatim across setups while fresh o
     'bro-68.decisionPolicy': createDecisionPolicyProjection(),
     'bro-68.priorityTable': secondPriority,
     'bro-69.skillIndex': { schema: 'bro.skill-index.v1', index: [], skills: [] },
+    'bro-73.mcpTools': {
+      schema: MCP_TOOLS_SCHEMA,
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      transports: ['stdio'],
+      tools: [],
+    },
     'bro-73.serverEndpoints': { schema: SERVER_ENDPOINTS_SCHEMA, endpoints: [] },
     'bro-99.unknown': { keep: true },
   });

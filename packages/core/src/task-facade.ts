@@ -197,6 +197,7 @@ export const TASK_QUERY_SLOT_CONTRACT: QuerySlotContract = Object.freeze({
   ]) as unknown as QuerySlotContract['supportedModes'],
   merge: 'tagged-union',
   timeoutMs: TASK_QUERY_TIMEOUT_MS,
+  mcp: Object.freeze({ description: 'Query discrete work items and dependency state.' }),
   onError: 'fail-open-with-provenance',
 });
 

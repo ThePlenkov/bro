@@ -647,7 +647,7 @@ function createCommandResolver(opts = {}) {
 	};
 }
 // packages/agent-plugins/adapter-core/src/completion-contract.ts
-const BRO_COMPLETION_CONTRACT_JSON = "{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: \\u003ctarget\\u003e \\u003c+1|-1|emoji\\u003e\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear \\u003caccount\\u003e | --all]; leases [--json | release \\u003ckey\\u003e]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved \\u003chost\\u003e:\\u003csid\\u003e|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"server\":{\"summary\":\"Optional BRO-73 API server — mounts the bro.lock endpoint projection\",\"spellings\":[\"server\",\"fleet server\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over the read planes — bro_\\u003cplane\\u003e_\\u003cread\\u003e tools\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- \\u003ccmd\\u003e…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"profile\":{\"summary\":\"Composable bro profile — core ⊕ config layers: personality + behavior [--json]\",\"spellings\":[\"profile\",\"self profile\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or \\u003ccondition\\u003e to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Locked skill catalog plus legacy agent-skill deps [show|distill|approve|sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"approve\":{},\"distill\":{},\"list\":{},\"show\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session \\u003cid\\u003e] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"\\u003cref\\u003e → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- \\u003cagent cmd\\u003e` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as \\u003cprovider\\u003e/\\u003cmodel\\u003e [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client \\u003cid\\u003e [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"trust\":{\"summary\":\"Approve or revoke project config trust-on-first-use content hashes\",\"spellings\":[\"trust\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"groom\":{\"summary\":\"Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in)\",\"spellings\":[\"groom\",\"work groom\"]},\"update\":{\"summary\":\"Self-update: source checkout → build → pinned global install → refresh installed/stale host clients\",\"spellings\":[\"update\",\"self update\"]},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query \\u003cplan.toml\\u003e` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"ask\":{\"summary\":\"Ask advisors — `bro ask --role search \\\"prompt\\\"` or `kind = \\\"ask\\\"` via `bro run`\",\"spellings\":[\"ask\",\"plan ask\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:\\u003crig\\u003e:\\u003cid\\u003e` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall \\u003cclient\\u003e\",\"spellings\":[\"clients\"]}}}";
+const BRO_COMPLETION_CONTRACT_JSON = "{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: \\u003ctarget\\u003e \\u003c+1|-1|emoji\\u003e\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear \\u003caccount\\u003e | --all]; leases [--json | release \\u003ckey\\u003e]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved \\u003chost\\u003e:\\u003csid\\u003e|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"server\":{\"summary\":\"Optional BRO-73 API server — mounts the bro.lock endpoint projection\",\"spellings\":[\"server\",\"fleet server\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over read planes; --facade serves the bro.lock projection\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- \\u003ccmd\\u003e…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"profile\":{\"summary\":\"Composable bro profile — core ⊕ config layers: personality + behavior [--json]\",\"spellings\":[\"profile\",\"self profile\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or \\u003ccondition\\u003e to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Locked skill catalog plus legacy agent-skill deps [show|distill|approve|sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"approve\":{},\"distill\":{},\"list\":{},\"show\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session \\u003cid\\u003e] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"\\u003cref\\u003e → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- \\u003cagent cmd\\u003e` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as \\u003cprovider\\u003e/\\u003cmodel\\u003e [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client \\u003cid\\u003e [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"trust\":{\"summary\":\"Approve or revoke project config trust-on-first-use content hashes\",\"spellings\":[\"trust\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"groom\":{\"summary\":\"Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in)\",\"spellings\":[\"groom\",\"work groom\"]},\"update\":{\"summary\":\"Self-update: source checkout → build → pinned global install → refresh installed/stale host clients\",\"spellings\":[\"update\",\"self update\"]},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query \\u003cplan.toml\\u003e` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"ask\":{\"summary\":\"Ask advisors — `bro ask --role search \\\"prompt\\\"` or `kind = \\\"ask\\\"` via `bro run`\",\"spellings\":[\"ask\",\"plan ask\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:\\u003crig\\u003e:\\u003cid\\u003e` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall \\u003cclient\\u003e\",\"spellings\":[\"clients\"]}}}";
 // packages/agent-plugins/adapter-core/src/completions.ts
 /**
 * `/bro` argument completion derived from the machine CLI contract.
@@ -3614,9 +3614,9 @@ function printParseErrorCode(code) {
 }
 // packages/core/src/brouter.ts
 const str$3 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
-const isPlainObject$2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const isPlainObject$4 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 /** A section's own bag — anything that is not a table is an empty bag. */
-const rawBag = (v) => isPlainObject$2(v) ? v : {};
+const rawBag = (v) => isPlainObject$4(v) ? v : {};
 /** The label a parse warning names — `x`, or `x[2]` for the third
 *  route under key `x`. */
 function atLabel(at) {
@@ -3649,7 +3649,7 @@ function routeObject(at, v) {
 *  out of the registry (providers.ts' field-vs-entry convention). */
 function routeEntry(at, v) {
 	if (typeof v === "string" && v.trim() !== "") return { provider: v.trim() };
-	if (isPlainObject$2(v)) return routeObject(at, v);
+	if (isPlainObject$4(v)) return routeObject(at, v);
 	console.error(`bro.config: brouter.models.${atLabel(at)} must be a provider name or {provider, model} — route dropped`);
 	return null;
 }
@@ -3670,9 +3670,9 @@ function routeList(at, v) {
 *  `brouter` or `brouter.models` warns and yields undefined (sections
 *  parse independently; the absent registry is 'off', not an error). */
 function modelsBag(raw) {
-	if (!isPlainObject$2(raw)) return droppedBag(raw);
+	if (!isPlainObject$4(raw)) return droppedBag(raw);
 	if (raw.models === void 0) return {};
-	if (!isPlainObject$2(raw.models)) {
+	if (!isPlainObject$4(raw.models)) {
 		console.error("bro.config: brouter.models must be an object — field dropped");
 		return {};
 	}
@@ -3779,7 +3779,7 @@ var SpawnFormulaConfigError = class extends Error {
 };
 function spawnConfig(raw) {
 	if (raw === void 0) return;
-	if (!isPlainObject$2(raw)) {
+	if (!isPlainObject$4(raw)) {
 		console.error("bro.config: brouter.spawn must be an object — section dropped");
 		return;
 	}
@@ -3803,7 +3803,7 @@ function spawnConfig(raw) {
 *  degrades to unknown, which is fail-open and journaled). */
 function spawnBudget(raw) {
 	if (raw === void 0) return;
-	if (!isPlainObject$2(raw)) {
+	if (!isPlainObject$4(raw)) {
 		console.error("bro.config: brouter.spawn.budget must be an object — field dropped");
 		return;
 	}
@@ -3823,7 +3823,7 @@ function validUsd(value) {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 function spawnProviderCaps(raw) {
-	if (!isPlainObject$2(raw)) return void 0;
+	if (!isPlainObject$4(raw)) return void 0;
 	const valid = Object.entries(raw).filter((entry) => validUsd(entry[1]));
 	return valid.length === 0 ? void 0 : Object.fromEntries(valid);
 }
@@ -3923,7 +3923,7 @@ function decisionModel(raw) {
 }
 /** The route table's path — a non-empty string, or nothing. */
 function routeTablePath(raw) {
-	if (!isPlainObject$2(raw)) return;
+	if (!isPlainObject$4(raw)) return;
 	const value = raw.routes;
 	if (value === void 0) return;
 	const path = str$3(value);
@@ -3932,7 +3932,7 @@ function routeTablePath(raw) {
 }
 /** The routing formula's path — the same contract as the table's. */
 function formulaPath(raw) {
-	if (!isPlainObject$2(raw)) return;
+	if (!isPlainObject$4(raw)) return;
 	const value = raw.formula;
 	if (value === void 0) return;
 	const path = str$3(value);
@@ -4540,11 +4540,11 @@ function pickOptBool(name, o, f, picked) {
 function resolveModelWire(key, v) {
 	const infer = () => isSystemoneFamily(key) ? "systemone" : "openai-compat";
 	if (v === void 0 || v === null) return infer();
-	const wire = typeof v === "string" ? v : isPlainObject$1(v) ? v.wire : void 0;
-	if (wire === void 0 || wire === null) return isPlainObject$1(v) && Object.keys(v).every((k) => k === "wire") ? infer() : void 0;
+	const wire = typeof v === "string" ? v : isPlainObject$3(v) ? v.wire : void 0;
+	if (wire === void 0 || wire === null) return isPlainObject$3(v) && Object.keys(v).every((k) => k === "wire") ? infer() : void 0;
 	return typeof wire === "string" && API_WIRES.includes(wire) ? wire : void 0;
 }
-const isPlainObject$1 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const isPlainObject$3 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 /** One `models` entry → the resolved map key, or the fail string. */
 function parseModelEntry(out, id, v) {
 	const key = id.trim();
@@ -4560,7 +4560,7 @@ function parseModelEntry(out, id, v) {
 }
 /** The api kind's `models` map → resolved wires, or the fail string. */
 function parseApiModels(raw) {
-	if (!isPlainObject$1(raw)) return {
+	if (!isPlainObject$3(raw)) return {
 		ok: false,
 		err: "models must be a model→wire map"
 	};
@@ -4630,7 +4630,7 @@ function pickSpecFields(name, spec, o) {
 *  believes a limit exists that doesn't. */
 function parseRateGate(name, raw) {
 	if (raw === void 0) return {};
-	if (!isPlainObject$1(raw)) return { err: "rateGate must be an object" };
+	if (!isPlainObject$3(raw)) return { err: "rateGate must be an object" };
 	return rateBucketOf(raw);
 }
 /** A positive finite number field — absent/invalid reads as undefined. */
@@ -4675,7 +4675,7 @@ function parseProviderEntry(name, raw) {
 		console.error(`bro.config: providers.${name} ${why} — entry dropped`);
 		return null;
 	};
-	if (!isPlainObject$1(raw)) return fail("must be an object");
+	if (!isPlainObject$3(raw)) return fail("must be an object");
 	if (raw.apiKey !== void 0) return fail("carries apiKey — the config cannot hold a key (use apiKeyEnv or apiKeyCommand)");
 	const kindRes = parseProviderKind(raw);
 	if ("err" in kindRes) return fail(kindRes.err);
@@ -4757,7 +4757,7 @@ function acpMcpServersFor(kind, name, raw) {
 	const out = [];
 	for (let i = 0; i < raw.length; i++) {
 		const v = raw[i];
-		if (!isPlainObject$1(v)) return { err: `mcpServers[${i}] must be an object descriptor` };
+		if (!isPlainObject$3(v)) return { err: `mcpServers[${i}] must be an object descriptor` };
 		const t = v.type === void 0 ? "stdio" : v.type;
 		if (t !== "stdio") return { err: mcpTransportErr(t, i) };
 		const dErr = stdioDescriptorErr(v, i);
@@ -4799,7 +4799,7 @@ function stdioEnvShapeErr(v, i) {
 	if (!Array.isArray(v.env)) return `mcpServers[${i}].env must be an array of {name, value} pairs`;
 	for (let j = 0; j < v.env.length; j++) {
 		const e = v.env[j];
-		if (!isPlainObject$1(e) || typeof e.name !== "string" || e.name === "" || typeof e.value !== "string") return `mcpServers[${i}].env[${j}] must be a {name, value} string pair`;
+		if (!isPlainObject$3(e) || typeof e.name !== "string" || e.name === "" || typeof e.value !== "string") return `mcpServers[${i}].env[${j}] must be a {name, value} string pair`;
 	}
 }
 /** Key-source guards shared by every kind: apiKeyEnv names an env var
@@ -6381,8 +6381,8 @@ const js = {
 const debtSection = (raw) => {
 	const obj = typeof raw === "object" && raw !== null ? raw : {};
 	const sourceConfig = {};
-	if (isPlainObject(obj.sourceConfig)) {
-		for (const [name, bag] of Object.entries(obj.sourceConfig)) if (name !== "__proto__" && isPlainObject(bag)) sourceConfig[name] = bag;
+	if (isPlainObject$2(obj.sourceConfig)) {
+		for (const [name, bag] of Object.entries(obj.sourceConfig)) if (name !== "__proto__" && isPlainObject$2(bag)) sourceConfig[name] = bag;
 	}
 	return {
 		dir: typeof obj.dir === "string" && obj.dir.trim() !== "" ? obj.dir : DEFAULT_CONFIG.debt.dir,
@@ -6807,9 +6807,9 @@ const connectorsSection = (raw) => {
 };
 connectorsSection.jsonSchema = js.map(js.str);
 const hooksSection = (raw) => {
-	const obj = isPlainObject(raw) ? raw : {};
+	const obj = isPlainObject$2(raw) ? raw : {};
 	return { connectors: Array.isArray(obj.connectors) ? obj.connectors.flatMap((item) => {
-		if (!isPlainObject(item) || typeof item.event !== "string" || typeof item.command !== "string") return [];
+		if (!isPlainObject$2(item) || typeof item.event !== "string" || typeof item.command !== "string") return [];
 		const event = item.event.trim();
 		const command = item.command.trim();
 		if (event === "" || command === "") return [];
@@ -7138,7 +7138,7 @@ function trimmedField(raw) {
 /** One client's config — its fields, trimmed. Undefined when the entry is
 *  malformed or carries nothing to configure. */
 function serveClientConfig(raw, name) {
-	if (!isPlainObject(raw)) {
+	if (!isPlainObject$2(raw)) {
 		console.error(`bro.config: serve.client.${name} must be an object — client dropped`);
 		return;
 	}
@@ -7154,7 +7154,7 @@ function serveClientConfig(raw, name) {
 *  the whole section (same discipline as the lane limits). */
 function serveClients(raw) {
 	if (raw === void 0) return void 0;
-	if (!isPlainObject(raw)) {
+	if (!isPlainObject$2(raw)) {
 		console.error("bro.config: serve.client must be an object of client → config — section dropped");
 		return;
 	}
@@ -7497,7 +7497,7 @@ function askerCommand(raw, path) {
 }
 function parseAskerEntry(name, raw) {
 	const path = `ask.askers.${name}`;
-	if (!isPlainObject(raw)) throw new Error(`${path}: must be an object`);
+	if (!isPlainObject$2(raw)) throw new Error(`${path}: must be an object`);
 	if (!nonEmptyString(raw.role)) throw new Error(`${path}.role: must be a non-empty token`);
 	if (!nonEmptyString(raw.transport)) throw new Error(`${path}.transport: must be a non-empty string`);
 	const { promptIn = "stdin" } = raw;
@@ -7521,9 +7521,9 @@ function parseAskerEntry(name, raw) {
 *  emits to session events (default false); `askers` is the named advisor
 *  registry. */
 const askSection = (raw) => {
-	const obj = isPlainObject(raw) ? raw : {};
+	const obj = isPlainObject$2(raw) ? raw : {};
 	const { askers: registry = {} } = obj;
-	if (!isPlainObject(registry)) throw new Error("ask.askers: must be an object mapping asker names to bindings");
+	if (!isPlainObject$2(registry)) throw new Error("ask.askers: must be an object mapping asker names to bindings");
 	const askers = Object.create(null);
 	for (const [name, entry] of Object.entries(registry)) Object.defineProperty(askers, name, {
 		value: parseAskerEntry(name, entry),
@@ -7533,7 +7533,7 @@ const askSection = (raw) => {
 	});
 	return {
 		concurrency: typeof obj.concurrency === "number" && Number.isInteger(obj.concurrency) && obj.concurrency >= 1 ? obj.concurrency : DEFAULT_CONFIG.ask.concurrency,
-		events: { fullAnswers: isPlainObject(obj.events) && obj.events.fullAnswers === true },
+		events: { fullAnswers: isPlainObject$2(obj.events) && obj.events.fullAnswers === true },
 		askers
 	};
 };
@@ -7998,7 +7998,7 @@ function globalConfigDir() {
 	const xdg = process.env.XDG_CONFIG_HOME;
 	return join(typeof xdg === "string" && xdg.trim() !== "" ? xdg : join(homedir(), ".config"), "bro");
 }
-function isPlainObject(v) {
+function isPlainObject$2(v) {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 /** Deep-merge overlay onto base — plain objects merge per key, arrays
@@ -8010,7 +8010,7 @@ function deepMerge(base, overlay) {
 	for (const [k, v] of Object.entries(overlay)) {
 		if (k === "__proto__") continue;
 		const cur = out[k];
-		out[k] = isPlainObject(v) && isPlainObject(cur) ? deepMerge(cur, v) : v;
+		out[k] = isPlainObject$2(v) && isPlainObject$2(cur) ? deepMerge(cur, v) : v;
 	}
 	return out;
 }
@@ -8146,7 +8146,7 @@ function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
 *  both scan IO twins share it. A valid non-object root ("str", […], 42)
 *  is not a config — spreading it would silently produce garbage keys. */
 function absorbLayerRaw(layer, dir, name, path, raw, layers, broken) {
-	if (raw === void 0 || !isPlainObject(raw)) {
+	if (raw === void 0 || !isPlainObject$2(raw)) {
 		if (raw !== void 0) console.error(`${name}: root must be an object — skipping`);
 		broken.push(path);
 		return "broken";
@@ -8222,11 +8222,11 @@ function configFromLayers({ layers, broken }, sections) {
 *  a checkout's local file) would let one repo raise its own ceiling;
 *  warn and pin the global-layer value over whatever the merge made. */
 function pinGlobalFleetCaps(config, layers) {
-	if (layers.some((l) => l.layer !== "global" && isPlainObject(l.raw.fleet) && "providerCaps" in l.raw.fleet)) console.error("bro.config: fleet.providerCaps is global-only operator policy — repo-layer value ignored (set it in the global config)");
+	if (layers.some((l) => l.layer !== "global" && isPlainObject$2(l.raw.fleet) && "providerCaps" in l.raw.fleet)) console.error("bro.config: fleet.providerCaps is global-only operator policy — repo-layer value ignored (set it in the global config)");
 	const globalFleet = layers.find((l) => l.layer === "global")?.raw.fleet;
 	config.fleet = {
 		...config.fleet,
-		providerCaps: fleetProviderCaps(isPlainObject(globalFleet) ? globalFleet.providerCaps : void 0)
+		providerCaps: fleetProviderCaps(isPlainObject$2(globalFleet) ? globalFleet.providerCaps : void 0)
 	};
 }
 /** One routing-chain entry is sound only WITH its model pin — inline,
@@ -10535,6 +10535,45 @@ function taskStoreFromPick(pick, dir) {
 		slotHolder: s.slot === void 0 ? void 0 : (name) => Promise.resolve(s.slot(name)?.holder() ?? null)
 	};
 }
+// packages/core/src/bro-lock.ts
+const isPlainObject$1 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const jsonIndent = (depth) => "  ".repeat(depth);
+function isJsonOmitted(value) {
+	return value === void 0 || typeof value === "function" || typeof value === "symbol";
+}
+/** Emit JSON text directly instead of asking `JSON.stringify` to traverse
+*  plain objects. JavaScript object order is not insertion order for
+*  integer-like keys (`"2"` before `"10"`), while the lock contract is
+*  UTF-8 byte order for every key. Arrays keep their order — ordering
+*  there is semantics (dispatch order), not noise. */
+function emitJsonArray(values, depth) {
+	if (values.length === 0) return "[]";
+	return `[\n${[...values].map((value) => `${jsonIndent(depth + 1)}${emitJsonValue(value, depth + 1) ?? "null"}`).join(",\n")}\n${jsonIndent(depth)}]`;
+}
+function emitJsonObjectRows(value, depth) {
+	return Object.entries(value).sort(([a], [b]) => comparePathBytes(a, b)).flatMap(([key, field]) => {
+		const emitted = emitJsonValue(field, depth + 1);
+		return emitted === void 0 ? [] : [`${jsonIndent(depth + 1)}${JSON.stringify(key)}: ${emitted}`];
+	});
+}
+function emitJsonObject(value, depth) {
+	const rows = emitJsonObjectRows(value, depth);
+	if (rows.length === 0) return "{}";
+	return `{\n${rows.join(",\n")}\n${jsonIndent(depth)}}`;
+}
+function emitJsonValue(value, depth) {
+	if (isJsonOmitted(value)) return void 0;
+	if (Array.isArray(value)) return emitJsonArray(value, depth);
+	if (isPlainObject$1(value)) return emitJsonObject(value, depth);
+	return JSON.stringify(value);
+}
+/** Canonical JSON emission shared with every byte-ordered artifact in the
+*  trust family: byte-sorted keys at every depth — including integer-like
+*  keys, which JavaScript object order would otherwise reorder — two-space
+*  indent, no trailing newline. */
+function canonicalJson(value) {
+	return emitJsonValue(value, 0) ?? "null";
+}
 // packages/core/src/slot-contract.ts
 /**
 * slot-contract — the three slot contract shapes of BRO-63
@@ -10580,6 +10619,13 @@ const SHAPE_RULES = {
 	event: [rule("phases", `must be a non-empty list drawn from ${EVENT_PHASES.join(" | ")}`, (c) => isNonEmptyListOf(c.phases, EVENT_PHASES)), rule("maxReentrancyDepth", "must be 0 or 1", (c) => c.maxReentrancyDepth === 0 || c.maxReentrancyDepth === 1)]
 };
 new Set(Object.keys(SHAPE_RULES));
+Object.freeze(["stdio"]);
+canonicalJson(Object.freeze({
+	type: "object",
+	properties: Object.freeze({ op: Object.freeze({ type: "string" }) }),
+	required: Object.freeze(["op"]),
+	additionalProperties: true
+}));
 new TextDecoder("utf-8", {
 	fatal: true,
 	ignoreBOM: true
@@ -10694,6 +10740,7 @@ const TASK_QUERY_SLOT_CONTRACT = Object.freeze({
 	supportedModes: Object.freeze(["single", "multi"]),
 	merge: "tagged-union",
 	timeoutMs: TASK_QUERY_TIMEOUT_MS,
+	mcp: Object.freeze({ description: "Query discrete work items and dependency state." }),
 	onError: "fail-open-with-provenance"
 });
 /** The complete task-facade slot declaration, in spec-table order. */
@@ -10705,6 +10752,7 @@ const PROJECT_QUERY_SLOT_CONTRACT = Object.freeze({
 	supportedModes: Object.freeze(["single", "multi"]),
 	merge: "tagged-union",
 	timeoutMs: 5e3,
+	mcp: Object.freeze({ description: "Query project structure, rollups, graphs, and blocked work." }),
 	onError: "fail-open-with-provenance"
 });
 /** The complete project-facade slot declaration, in spec-table order. */
@@ -10758,6 +10806,7 @@ const MEMORY_QUERY_SLOT_CONTRACT = Object.freeze({
 	supportedModes: Object.freeze(["single", "multi"]),
 	merge: "tagged-union",
 	timeoutMs: MEMORY_QUERY_TIMEOUT_MS,
+	mcp: Object.freeze({ description: "Query durable memory records across resolved providers." }),
 	onError: "fail-open-with-provenance"
 });
 /** The complete memory-facade slot declaration, in spec-table order. */
@@ -10769,6 +10818,7 @@ const AUDIT_QUERY_SLOT_CONTRACT = Object.freeze({
 	supportedModes: Object.freeze(["single", "multi"]),
 	merge: "tagged-union",
 	timeoutMs: 5e3,
+	mcp: Object.freeze({ description: "Query audit records and implementation provenance." }),
 	onError: "fail-open-with-provenance"
 });
 /** The complete audit-facade slot declaration, in spec-table order. */
