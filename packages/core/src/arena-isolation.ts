@@ -33,6 +33,7 @@ import {
 import { inspectArenaContainedPath } from './arena-artifact.ts';
 import { ARENA_ARMS, isArenaSlug } from './arena-manifest.ts';
 import {
+  type ArenaProcessAbortControl,
   ARENA_PROCESS_TIMEOUT_MAX_MS,
   arenaInfrastructureExecutable,
   spawnArenaProtocolProcess,
@@ -1050,6 +1051,7 @@ export interface ArenaTreatmentActivationInput {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   secrets: readonly { name: string; value: string }[];
+  abort?: ArenaProcessAbortControl;
 }
 
 function arenaTreatmentLauncher(treatmentRoot: string): string {
@@ -1097,7 +1099,12 @@ async function runArenaTreatmentActivation(input: ArenaTreatmentActivationInput,
     cwd: input.workspaceDir,
     env: input.env,
   });
-  return waitArenaProtocolProcess({ proc, done, timeoutMs: input.timeoutMs });
+  return waitArenaProtocolProcess({
+    proc,
+    done,
+    timeoutMs: input.timeoutMs,
+    ...(input.abort === undefined ? {} : { abort: input.abort }),
+  });
 }
 
 function pinnedWorkspaceRevision(workspaceDir: string): string {

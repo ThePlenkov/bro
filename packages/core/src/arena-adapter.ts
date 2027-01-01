@@ -17,7 +17,11 @@ import {
   isArenaSlug,
 } from './arena-manifest.ts';
 import { inspectArenaContainedPath } from './arena-artifact.ts';
-import { spawnArenaProtocolProcess, waitArenaProtocolProcess } from './arena-process.ts';
+import {
+  type ArenaProcessAbortControl,
+  spawnArenaProtocolProcess,
+  waitArenaProtocolProcess,
+} from './arena-process.ts';
 import {
   arenaSha256Schema,
   arenaTextSchema,
@@ -1015,6 +1019,10 @@ export interface ArenaAdapterInvocationResult {
   terminalClass: ArenaTerminalClass;
   exitCode: number | null;
   timedOut: boolean;
+  /** True only when the runner's authoritative explicit-abort probe stopped
+   *  the process tree. Adapter-reported abort evidence remains visible in
+   *  `inspection`; neither source is hidden behind the other. */
+  aborted: boolean;
   inspection: ArenaAdapterOutputInspection;
   secretScan: ArenaSecretScan;
 }
@@ -1048,6 +1056,7 @@ export interface ArenaAdapterInvocationInput {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   secrets: readonly { name: string; value: string }[];
+  abort?: ArenaProcessAbortControl;
 }
 
 function invalidArenaAdapterTimeout(timeoutMs: number): boolean {
@@ -1109,7 +1118,12 @@ async function runAdapterProtocolProcess(input: ArenaAdapterInvocationInput) {
     cwd: input.workspaceDir,
     env: input.env,
   });
-  return waitArenaProtocolProcess({ proc, done, timeoutMs: input.timeoutMs });
+  return waitArenaProtocolProcess({
+    proc,
+    done,
+    timeoutMs: input.timeoutMs,
+    ...(input.abort === undefined ? {} : { abort: input.abort }),
+  });
 }
 
 function adapterInvocationOutcome(input: {
@@ -1130,7 +1144,7 @@ function adapterInvocationOutcome(input: {
           secrets: input.invocation.secrets,
         });
   const secretExposure = secretScan.exposedNames.length > 0;
-  const terminalClass = classifyArenaAdapterOutcome({
+  const classified = classifyArenaAdapterOutcome({
     exitCode: input.wait.completion.code,
     timedOut: input.wait.timedOut,
     inspection: {
@@ -1140,9 +1154,10 @@ function adapterInvocationOutcome(input: {
     secretExposure,
   });
   return {
-    terminalClass,
+    terminalClass: input.wait.aborted ? 'aborted' : classified,
     exitCode: input.wait.completion.code,
     timedOut: input.wait.timedOut,
+    aborted: input.wait.aborted,
     inspection,
     secretScan,
   };

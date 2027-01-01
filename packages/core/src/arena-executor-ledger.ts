@@ -1,0 +1,280 @@
+/** arena-executor-ledger — append-only run-evidence transitions.
+ *
+ *  A run ledger has exactly two writer-owned states: the start row published
+ *  before adapter invocation, and one atomic terminal replacement preserving
+ *  every start-owned identity byte-for-byte semantically. Terminal rows are
+ *  never rewritten. The file replacement is atomic so a runner crash can
+ *  leave either the start row or the terminal row, never a torn JSON row. */
+import { join } from 'node:path';
+import { z } from 'zod';
+import {
+  abortMarkerSchema,
+  ARENA_LEDGER_MAX_BYTES,
+  directoryFacts,
+  isRealDirectoryKind,
+  lstatKindOrNull,
+  UTF8_FATAL,
+} from './arena-bundle.ts';
+import {
+  ARENA_ARMS,
+  ARENA_TERMINAL_CLASSES,
+  canonicalRfc8785Json,
+  isArenaExperimentId,
+  isArenaSlug,
+} from './arena-manifest.ts';
+import type { ArenaRunObservation } from './arena-repetition.ts';
+import { sortedArenaWireIssues, zodArenaIssues, type ArenaWireIssue } from './arena-wire.ts';
+import {
+  ioLstatKind,
+  ioReadRegularFileBytes,
+  ioWriteBytesIfAbsent,
+  ioWritePrivateTextAtomic,
+} from './io.ts';
+
+export class ArenaRunEvidenceError extends Error {
+  readonly code = 'arena.run_evidence_invalid';
+  readonly issues: readonly ArenaWireIssue[];
+
+  constructor(message: string, issues: readonly ArenaWireIssue[]) {
+    super(message);
+    this.name = 'ArenaRunEvidenceError';
+    this.issues = Object.freeze([...issues]);
+  }
+}
+
+function issue(path: string, message: string): ArenaWireIssue {
+  return { path, message };
+}
+
+function evidenceInvalid(input: {
+  path: string;
+  message: string;
+  issues?: readonly ArenaWireIssue[];
+}): never {
+  throw new ArenaRunEvidenceError(`arena run evidence is invalid: ${input.path} ${input.message}`, [
+    ...(input.issues ?? [issue(input.path, input.message)]),
+  ]);
+}
+
+const rfc3339Schema = z
+  .string()
+  .refine(
+    value => z.iso.datetime({ offset: true }).safeParse(value.toUpperCase()).success,
+    'must be a valid RFC 3339 timestamp'
+  );
+const artifactRefsSchema = z
+  .record(z.string(), z.unknown())
+  .refine(value => Object.keys(value).length > 0, 'must name at least one artifact reference');
+
+const ledgerSchema = z.looseObject({
+  schemaVersion: z.literal(1),
+  runId: z.string().refine(isArenaSlug, 'must be a lowercase dashed run id'),
+  cellId: z.string().min(1),
+  arm: z.enum(ARENA_ARMS),
+  repeat: z.number().int().min(1),
+  adapterEnvironment: z.string().refine(isArenaSlug, 'must be a lowercase dashed environment id'),
+  startedAt: rfc3339Schema,
+  artifactRefs: artifactRefsSchema,
+  finishedAt: rfc3339Schema.optional(),
+  terminalClass: z.enum(ARENA_TERMINAL_CLASSES).optional(),
+});
+
+export type ArenaLedgerRow = z.output<typeof ledgerSchema> & Record<string, unknown>;
+
+export interface ArenaRunEvidenceScan {
+  observations: ArenaRunObservation[];
+  /** Planned or unplanned run directories without a ledger. They are not
+   *  startable evidence: reuse would destroy the append-only namespace, and
+   *  treating them as started would fabricate an adapter-start claim. */
+  ledgerlessRunIds: string[];
+}
+
+function decodeLedger(input: { bytes: Buffer; path: string }): unknown {
+  const { bytes, path } = input;
+  let text: string;
+  try {
+    text = UTF8_FATAL.decode(bytes);
+  } catch {
+    evidenceInvalid({ path, message: 'must be valid UTF-8' });
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    evidenceInvalid({ path, message: 'must be strict JSON' });
+  }
+}
+
+function parseLedgerValue(input: { value: unknown; path: string }): ArenaLedgerRow {
+  const { value, path } = input;
+  const parsed = ledgerSchema.safeParse(value);
+  if (!parsed.success)
+    evidenceInvalid({
+      path,
+      message: 'does not match ledger v1',
+      issues: zodArenaIssues(parsed.error, issue),
+    });
+  if (Object.hasOwn(parsed.data, 'terminalClass') && parsed.data.finishedAt === undefined) {
+    evidenceInvalid({ path, message: 'terminal rows require finishedAt' });
+  }
+  return parsed.data as ArenaLedgerRow;
+}
+
+/** Read one ledger if present. Missing ledgers are represented by null; a
+ *  malformed present ledger is never evidence that can be overwritten. */
+export function readArenaRunLedger(runRoot: string): { path: string; row: ArenaLedgerRow } | null {
+  const path = join(runRoot, 'ledger.json');
+  const kind = lstatKindOrNull(path);
+  if (kind === null) return null;
+  if (!kind.regularFile || kind.symbolicLink) {
+    evidenceInvalid({ path, message: 'must be a real regular file' });
+  }
+  let bytes: Buffer;
+  try {
+    bytes = ioReadRegularFileBytes(path, { maxBytes: ARENA_LEDGER_MAX_BYTES }).bytes;
+  } catch (error) {
+    evidenceInvalid({
+      path,
+      message: `must be bounded and readable: ${(error as Error).message}`,
+    });
+  }
+  return { path, row: parseLedgerValue({ value: decodeLedger({ bytes, path }), path }) };
+}
+
+function observationFor(row: ArenaLedgerRow): ArenaRunObservation {
+  return row.terminalClass === undefined
+    ? { runId: row.runId, state: 'started' }
+    : { runId: row.runId, state: 'terminal', terminalClass: row.terminalClass };
+}
+
+/** Scan append-only run roots into reconciliation observations. Unplanned
+ *  rows remain observations too; reconciliation reports them as foreign
+ *  evidence rather than deleting or folding them into a cell. */
+export function scanArenaRunEvidence(runsRoot: string): ArenaRunEvidenceScan {
+  const observations: ArenaRunObservation[] = [];
+  const ledgerlessRunIds: string[] = [];
+  for (const entry of directoryFacts({ path: runsRoot })) {
+    if (!entry.directory)
+      evidenceInvalid({
+        path: join(runsRoot, entry.name),
+        message: 'runs root may contain only directories',
+      });
+    const runRoot = join(runsRoot, entry.name);
+    const kind = ioLstatKind(runRoot);
+    if (!isRealDirectoryKind(kind))
+      evidenceInvalid({ path: runRoot, message: 'must be a real contained directory' });
+    if (!isArenaSlug(entry.name))
+      evidenceInvalid({ path: runRoot, message: 'run root name must be a valid run id' });
+    const ledger = readArenaRunLedger(runRoot);
+    if (ledger === null) {
+      ledgerlessRunIds.push(entry.name);
+      continue;
+    }
+    if (ledger.row.runId !== entry.name) {
+      evidenceInvalid({
+        path: ledger.path,
+        message: `ledger runId must match its run root ${entry.name}`,
+      });
+    }
+    observations.push(observationFor(ledger.row));
+  }
+  return { observations, ledgerlessRunIds };
+}
+
+function canonicalLedgerText(row: Record<string, unknown>): string {
+  return `${canonicalRfc8785Json(row as Parameters<typeof canonicalRfc8785Json>[0])}\n`;
+}
+
+/** Publish the adapter-start claim exactly once. The caller invokes the
+ *  adapter only after this returns true; a false winner belongs to another
+ *  writer and is never overwritten. */
+export function writeArenaStartLedger(input: {
+  runRoot: string;
+  row: Record<string, unknown>;
+}): void {
+  const bytes = Buffer.from(canonicalLedgerText(input.row), 'utf8');
+  if (!ioWriteBytesIfAbsent(join(input.runRoot, 'ledger.json'), bytes, 0o644)) {
+    evidenceInvalid({
+      path: join(input.runRoot, 'ledger.json'),
+      message: 'start ledger already exists and must never be rewritten',
+    });
+  }
+}
+
+const LEDGER_IDENTITY_KEYS = [
+  'schemaVersion',
+  'runId',
+  'cellId',
+  'arm',
+  'repeat',
+  'adapterEnvironment',
+  'startedAt',
+  'artifactRefs',
+] as const;
+
+function ownedIdentityValue(row: object, key: string): unknown {
+  return Object.getOwnPropertyDescriptor(row, key)?.value;
+}
+
+function identityIssues(current: ArenaLedgerRow, start: Record<string, unknown>): ArenaWireIssue[] {
+  return LEDGER_IDENTITY_KEYS.flatMap(key =>
+    canonicalRfc8785Json(
+      ownedIdentityValue(current, key) as Parameters<typeof canonicalRfc8785Json>[0]
+    ) ===
+    canonicalRfc8785Json(
+      ownedIdentityValue(start, key) as Parameters<typeof canonicalRfc8785Json>[0]
+    )
+      ? []
+      : [issue(key, 'terminal transition must preserve the start-ledger identity exactly')]
+  );
+}
+
+/** Atomically complete one start row. Identity preservation is validated
+ *  before replacement, so terminal scoring can append facts but cannot
+ *  repair or rewrite the attempt's identity, start time, or artifact pins. */
+export function terminalizeArenaLedger(input: {
+  runRoot: string;
+  start: Record<string, unknown>;
+  terminal: Record<string, unknown>;
+}): ArenaLedgerRow {
+  const ledger = readArenaRunLedger(input.runRoot);
+  if (ledger === null) {
+    evidenceInvalid({ path: join(input.runRoot, 'ledger.json'), message: 'missing start ledger' });
+  }
+  if (ledger.row.terminalClass !== undefined) {
+    evidenceInvalid({ path: ledger.path, message: 'terminal rows are never rewritten' });
+  }
+  const issues = identityIssues(ledger.row, input.start);
+  if (issues.length > 0) {
+    evidenceInvalid({
+      path: ledger.path,
+      message: 'start ledger identity changed',
+      issues: sortedArenaWireIssues(issues),
+    });
+  }
+  const merged = { ...ledger.row, ...input.terminal };
+  ioWritePrivateTextAtomic({ path: ledger.path, content: canonicalLedgerText(merged) });
+  return parseLedgerValue({ value: merged, path: ledger.path });
+}
+
+/** True only for a schema-valid abort marker naming exactly this experiment
+ *  and run. Malformed or foreign markers are not authoritative intervention
+ *  evidence and therefore cannot stop a process by accident. */
+export function validArenaAbortMarker(input: {
+  runRoot: string;
+  experimentId: string;
+  runId: string;
+}): boolean {
+  if (!isArenaExperimentId(input.experimentId)) return false;
+  const path = join(input.runRoot, 'sidecars', 'control', 'abort.json');
+  try {
+    const bytes = ioReadRegularFileBytes(path, { maxBytes: 64 * 1024 }).bytes;
+    const parsed = abortMarkerSchema.safeParse(JSON.parse(UTF8_FATAL.decode(bytes)) as unknown);
+    return (
+      parsed.success &&
+      parsed.data.experimentId === input.experimentId &&
+      parsed.data.runId === input.runId
+    );
+  } catch {
+    return false;
+  }
+}

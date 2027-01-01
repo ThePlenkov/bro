@@ -80,15 +80,42 @@ function treeRef(input: { root: string; name: string; bytes: string }): {
   return { type: 'path', path, sha256: hashPluginTree(path).treeHash };
 }
 
-function writeArenaConfig(input: { root: string }): string {
-  const artifactRoot = join(input.root, 'input');
-  const ref = (input: { name: string }) =>
-    treeRef({ root: artifactRoot, name: input.name, bytes: `cli-${input.name}` });
-  const config = {
+function writeCliCorpus(artifactRoot: string): { type: 'path'; path: string; sha256: string } {
+  const corpusPath = join(artifactRoot, 'corpus');
+  mkdirSync(join(corpusPath, 'repository'), { recursive: true });
+  writeFileSync(join(corpusPath, 'repository', 'README'), 'not a git object database\n');
+  mkdirSync(join(corpusPath, 'tasks', 'cli-task'), { recursive: true });
+  writeFileSync(join(corpusPath, 'tasks', 'cli-task', 'prompt.md'), 'Repair the CLI fixture.\n');
+  writeFileSync(join(corpusPath, 'tasks', 'cli-task', 'criteria.json'), '{"checks":[]}\n');
+  writeFileSync(
+    join(corpusPath, 'arena-corpus.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      repository: 'repository',
+      tasks: [
+        {
+          taskId: 'cli-task',
+          revision: '0'.repeat(40),
+          package: 'tasks/cli-task',
+          verification: { mode: 'deterministic', verifierId: 'cli-verifier' },
+        },
+      ],
+    })
+  );
+  return { type: 'path', path: corpusPath, sha256: hashPluginTree(corpusPath).treeHash };
+}
+
+function cliArenaConfig(input: {
+  artifactRoot: string;
+  corpusRef: { type: 'path'; path: string; sha256: string };
+}): Record<string, unknown> {
+  const ref = (artifact: { name: string }) =>
+    treeRef({ root: input.artifactRoot, name: artifact.name, bytes: `cli-${artifact.name}` });
+  return {
     schemaVersion: 1,
     seed: 'cli-surface-seed',
     runner: { version: 'cli-runner-v1', artifact: cliRunnerRef() },
-    corpus: { id: 'cli-corpus', artifact: ref({ name: 'corpus' }) },
+    corpus: { id: 'cli-corpus', artifact: input.corpusRef },
     agentEnvironments: [
       {
         id: 'cli-env',
@@ -118,6 +145,11 @@ function writeArenaConfig(input: { root: string }): string {
       minimumValidRuns: 3,
     },
   };
+}
+
+function writeArenaConfig(input: { root: string }): string {
+  const artifactRoot = join(input.root, 'input');
+  const config = cliArenaConfig({ artifactRoot, corpusRef: writeCliCorpus(artifactRoot) });
   const path = join(input.root, 'experiment.json');
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
   return path;
@@ -224,7 +256,6 @@ test('arena surface rejects malformed invocations as usage errors', async () => 
     ['setup', 'config.json', '--unknown'],
     ['setup', 'config.json', '--reason', 'wrong-command'],
     ['abort', 'run-a', '--reason', ''],
-    ['run', 'arena-0123456789abcdef', '--json'],
   ]) {
     await assert.rejects(
       () => runArenaCommand(argv),
@@ -250,13 +281,16 @@ test('arena setup/run/export/abort exercise the frozen control surface', async (
     assert.equal(setup.materialized, true);
     assert.equal(setup.experimentId.startsWith('arena-'), true);
 
-    await assert.rejects(
-      () => runArenaCommand(['run', setup.experimentId, '--root', experiments]),
-      (error: unknown) =>
-        error instanceof CommandError &&
-        error.code === 1 &&
-        error.message.includes('No measurement rows were fabricated')
-    );
+    const outputLines = await captureStdout(async () => {
+      await assert.rejects(
+        () => runArenaCommand(['run', setup.experimentId, '--root', experiments]),
+        (error: unknown) =>
+          error instanceof CommandError &&
+          error.code === 1 &&
+          error.message.includes('no measurement rows were fabricated for them')
+      );
+    });
+    assert.equal(outputLines.includes('unavailable: 9'), true);
 
     const runRoot = join(setup.path, 'runs', 'run-cli');
     writeTerminalRun({ runRoot, runId: 'run-cli' });
