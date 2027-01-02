@@ -180,8 +180,14 @@ not the backend implementation and are never required for a mutation to commit.
 
 | slot | contract |
 | --- | --- |
-| `coordinate.command` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
-| `coordinate.events` | `event` 1.0.0; modes `["multi"]`; phases `["observe"]`; maxReentrancyDepth `0`; timeout 2,000 ms |
+| `coordinate.command` | `command` 2.0.0; modes `["single"]`; timeout 10,000 ms |
+| `coordinate.events` | `event` 2.0.0; modes `["multi"]`; phases `["observe"]`; maxReentrancyDepth `0`; timeout 2,000 ms |
+
+Coordinate contract major 2 is intentionally not backward-compatible with the
+1.x pilot shape: acquire/reclaim inputs require idempotency keys and the event
+shape distinguishes deletion. This spec declares no coordinate `shimMajors`;
+setup must disable a 1.x implementation rather than let missing primitives pass
+as conformance.
 
 ```ts
 type GateKind = "human"|"timer"|"task"|"github_run"|"github_pr";
