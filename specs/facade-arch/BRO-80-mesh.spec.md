@@ -503,8 +503,10 @@ the authenticated fact. Projection is serialized per key in lifecycle causal
 order. Each write uses `baseRevision` compare-and-swap; after a conflict the
 composition rereads and retries only a causally newer fact, while a stale or
 parallel older fact is dropped with provenance. Once a terminal
-`accept`/`reject` fact is written, no result or earlier fact may overwrite
-that key. The watcher then uses `coordinate.state.get` or
+`accept`/`reject` fact is written, the key is immutable: no result,
+causally earlier or parallel fact, or competing terminal verdict may
+overwrite it; conflicting facts are dropped with provenance rather than
+replacing the settled value. The watcher then uses `coordinate.state.get` or
 `coordinate.events` for its bounded wait. Mesh supplies the facts and never
 blocks, polls, decides a verdict, or writes coordinate state. No transport
 implementation calls coordinate. Any future external gate kind requires a

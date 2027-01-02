@@ -232,17 +232,23 @@ type MeterBudgetScope =
   | { kind: "session"; sessionId: string }
   | { kind: "arena"; runId: string };
 type MeterBinding = {
-  role: DecisionRole;
-  scope: MeterBudgetScope;
   idempotencyKey: string;
   target: { providerId: string; modelId: string };
   requestSha256: string;       // RFC 8785 request canonical-form hash
-};
+} & (
+  | { role: "arbiter" | "advisor" | "router"; scope: { kind: "session"; sessionId: string } }
+  | { role: "scorer"; scope: { kind: "arena"; runId: string } }
+);
 type MeterCapability = string; // opaque, unguessable, single-use for dispatch
 type MeterTokenUsage = {
   inputTokens?: number; outputTokens?: number;
   cacheReadTokens?: number; cacheWriteTokens?: number;
 };
+
+type MeterSettlement =
+  | { meterCapability: MeterCapability; outcome: "ok" | "error" | "timeout"; usage?: MeterTokenUsage }
+  | { meterCapability: MeterCapability; outcome: "cancelled"; dispatchStarted: boolean; usage?: MeterTokenUsage }
+  | { meterCapability: MeterCapability; outcome: "replayed" };
 
 interface DecisionMeteringSeam {
   mint(binding: MeterBinding):
@@ -251,11 +257,7 @@ interface DecisionMeteringSeam {
   verify(input: MeterBinding & { meterCapability: MeterCapability }):
     | { status: "ok" }
     | { status: "error"; reason: "foreign" | "reused" | "binding-mismatch" };
-  settle(input: {
-    meterCapability: MeterCapability;
-    outcome: "ok" | "error" | "timeout" | "cancelled" | "replayed";
-    usage?: MeterTokenUsage;
-  }):
+  settle(input: MeterSettlement):
     | { status: "ok" }
     | { status: "error"; reason: "foreign" | "reused" | "invalid-transition" };
 }
@@ -301,34 +303,46 @@ seam as a valid invocation; foreign, reused, or binding-mismatched
 capabilities are rejected by the provider facade as
 `provider.decision_unmetered` per BRO-79.
 
-`settle` is the mandatory post-invocation handoff and closes accounting
+`settle` is the mandatory capability-closing handoff and closes accounting
 exactly once. A minted but never-dispatched capability may settle only as
 `replayed` or `cancelled`; after successful verification any external outcome
 may settle. The provider facade calls it after the external invocation
 reaches `ok`, `error`, `timeout`, or `cancelled`, including incomplete
-outcomes; it must run before the facade returns the invocation outcome. A
-`replayed` settlement charges zero and releases the whole reservation. For
-any other session-scoped outcome, when all four token dimensions are
-provider-reported, their sum replaces the reservation and the unspent
-remainder is released. When any token dimension is absent, usage is unknown
-rather than zero: the full reservation remains charged as a conservative
-failure, and the incomplete usage is recorded with provenance. Failed,
-timed-out, and cancelled attempts follow the same rule because a provider
-may have consumed tokens before failing. Arena-scoped scorer settlement
-instead records reported usage as measurement cost; it has no session
-reservation to release, and incomplete usage remains incomplete measurement
-evidence rather than a working-session charge. Admission is per session scope: another session-scoped call within the
-same scope may be admitted only after that scope's prior capability has
-settled and enough unspent budget remains in that scope under the
-then-current cumulative working-token denominator. An unsettled capability
-in one session scope never blocks admission in an unrelated session scope
-with its own unspent budget. If a
+outcomes; it must run before the facade returns the invocation outcome.
+Cancellation before the capability is handed to the provider facade is
+settled by the decision-role host; cancellation after handoff but before
+external dispatch is settled by the provider facade. Both use
+`dispatchStarted:false`; neither may leave the reservation open merely
+because no external outcome exists.
+
+A `replayed` settlement charges zero and releases the whole reservation. A
+`cancelled` settlement with `dispatchStarted:false` also charges zero and
+releases the whole reservation because no provider invocation occurred;
+`dispatchStarted` becomes true only when the external provider attempt has
+begun. Every reported token dimension must be a finite non-negative
+integer. For any non-cancelled session-scoped outcome, and for cancellation
+after dispatch has started, when all four token dimensions are
+provider-reported and valid, their sum replaces the reservation and the
+unspent remainder is released. When any token dimension is absent or
+invalid, usage is unknown rather than zero or negative: the full
+reservation remains charged as a conservative failure, and the incomplete
+usage is recorded with provenance. Failed, timed-out, and post-dispatch
+cancelled attempts follow the same rule because a provider may have
+consumed tokens before failing. Arena-scoped scorer settlement instead
+records reported usage as measurement cost; it has no session reservation
+to release, and incomplete usage remains incomplete measurement evidence
+rather than a working-session charge. Admission is per session scope:
+another session-scoped call within the same scope may be admitted only
+after that scope's prior capability has settled and enough unspent budget
+remains in that scope under the then-current cumulative working-token
+denominator. An unsettled capability in one session scope never blocks
+admission in an unrelated session scope with its own unspent budget. If a
 process failure prevents settlement, the reservation is never silently
 released; recovery must treat the unsettled attempt as fully charged unless
 durable provider evidence later supplies a complete settlement. Token wire
-format and storage remain deliberately open here; the contract is the opaque
-single-use binding, atomic dispatch consume, and exactly-once settlement
-semantics.
+format and storage remain deliberately open here; the contract is the
+opaque single-use binding, atomic dispatch consume, and exactly-once
+settlement semantics.
 
 ### Arbiter promotion gate
 

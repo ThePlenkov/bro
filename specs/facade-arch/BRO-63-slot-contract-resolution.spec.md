@@ -225,12 +225,12 @@ leave the previous lockfile untouched.
    (`config.exclusivity_violation`) only when the mutually exclusive entries
    are simultaneously active — entries naming inactive or absent plugins are
    inert. Shape law is validated here too, because artifacts may bypass the
-   TypeScript compiler: `owner-targeted` on a query slot or
-   `owner-partitioned` on a command slot fails setup with
-   `resolve.multiDispatch_shape_mismatch`; `mcp` on an event slot or
-   shape-inappropriate `agentSafe`/`projection` metadata fails setup with
-   `resolve.mcp_shape_mismatch`. An empty `active` list is legal: the slot is
-   unfilled, fallback or skill dormancy semantics apply downstream.
+   TypeScript compiler: `multiDispatch` on an event slot,
+   `owner-targeted` on a query slot, or `owner-partitioned` on a command
+   slot fails setup with `resolve.multiDispatch_shape_mismatch`; `mcp` on an
+   event slot or shape-inappropriate `agentSafe`/`projection` metadata fails
+   setup with `resolve.mcp_shape_mismatch`. An empty `active` list is legal:
+   the slot is unfilled, fallback or skill dormancy semantics apply downstream.
 6. **Hook ordering.** For every event slot, the `transform` phase is
    topologically sorted from the config `active` list plus `before`/`after`
    hints; cycles fail setup (`hook.order_cycle`). The output ordering must be
@@ -290,8 +290,9 @@ For every multi command/query slot, setup copies the effective
 `multiDispatch` into the slot row, including explicit `fan-out`; omission in
 a multi row is therefore stale or corrupt input, never the default. Single
 and event rows omit the field. `owner-targeted` is valid only on command
-slots and `owner-partitioned` only on query slots; a mismatch fails setup
-with `resolve.multiDispatch_shape_mismatch`. Runtime dispatch reads this
+slots and `owner-partitioned` only on query slots; any `multiDispatch` on an
+event contract or a shape-inappropriate value fails setup with
+`resolve.multiDispatch_shape_mismatch`. Runtime dispatch reads this
 locked value and never rederives routing law from config or plugin facts.
 
 `projections` is the extension point by which child specs store their
@@ -409,9 +410,11 @@ mechanism's protection; see Open points.
   whether it is fatal to setup or degrades with a recorded diagnostic.
 - The runtime verifier refuses entrypoint mismatch, tampered sibling file,
   dynamically loaded unlisted file, missing lockfile, a pre-revision slot row
-  missing effective routing policy, and a shape-inappropriate routing policy —
-  each with its distinct structured code — while stale config hash produces the
-  specified `config.drift` warning rather than refusal.
+  missing effective routing policy, and a shape-inappropriate routing policy.
+  Both routing-policy defects use the specified `lockfile.contract_mismatch`
+  code; the other integrity failures carry their own distinct structured
+  codes. Stale config hash produces the specified `config.drift` warning
+  rather than refusal.
 - CI boots bootstrap-core with zero plugins green, per BRO-62 invariant 5.
 - The file-tree manifest round-trips: two independent implementations hashing
   the same tree produce the same `treeHash`.

@@ -117,7 +117,12 @@ interface McpToolRowBase {
   slot: string;                // canonical lockfile slot id
   name: string;                // bro_ prefix; @ becomes an extra _, / and . become _
   description: string;         // facade declaration, never plugin prose
-  inputSchema: object;         // canonical BRO-71 op-envelope schema
+  inputSchema: {               // canonical BRO-71 op-envelope schema
+    type: "object";
+    properties: { op: { type: "string" } };
+    required: ["op"];
+    additionalProperties: true;
+  };
   timeoutMs: number;           // copied from the slot contract at setup
 }
 

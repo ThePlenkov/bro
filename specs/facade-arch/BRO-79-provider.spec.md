@@ -171,14 +171,18 @@ type ModelRequest =
 | { kind:"chat"; messages:{ role:"system"|"user"|"assistant"; content:string }[] }
 | { kind:"systemone"; state:unknown; questions:unknown[] };
 
+type DecisionInvocationBinding =
+| { role:"arbiter"|"advisor"|"router";
+    scope:{ kind:"session"; sessionId:string };
+    meterCapability:string }
+| { role:"scorer";
+    scope:{ kind:"arena"; runId:string };
+    meterCapability:string };
+
 type ProviderInvokeInput =
 | { op:"invoke"; target:{ providerId:ProviderId; modelId?:ModelId }; request:ModelRequest; actor:Actor;
     idempotencyKey:string; deadlineMs?:number; purpose?:string;
-    decision?:{
-      role:"arbiter"|"advisor"|"scorer"|"router";
-      scope:{ kind:"session"; sessionId:string } | { kind:"arena"; runId:string };
-      meterCapability:string;
-    } }
+    decision?:DecisionInvocationBinding }
 | { op:"smoke"; providerId:ProviderId; actor:Actor; idempotencyKey:string; deadlineMs?:number }
 | { op:"catalog.refresh"; actor:Actor; providerId?:ProviderId; idempotencyKey:string; deadlineMs?:number };
 
@@ -200,7 +204,7 @@ A role-bearing decision invocation is never caller-asserted. `decision.meterCapa
 
 One ordering rule remains mandatory inside the facade: the idempotency replay check runs before capability validation. This closes the race after the pre-mint check. When replay wins that race and the input nevertheless carries a minted capability, the facade settles that capability as `replayed` with zero usage before returning the stored outcome; there is no second external call or budget charge. Otherwise the facade verifies the token against the seam before ledgering or dispatch, rejecting a missing, foreign, reused, scope-mismatched, or role-mismatched token with `provider.decision_unmetered`. The binding covers role, scope, idempotency key, effective target, and request hash. For a session-scoped token, `actor.session` must equal the bound `sessionId`; for an arena-scoped token, `decision.scope` must present the bound arena run identity exactly. The capability is authentication evidence, not caller semantics: it is excluded from the canonical input used for idempotency comparison, so consuming or reminting a token never manufactures a distinct invocation while the replay check still runs before verification.
 
-After a non-replayed external attempt reaches `ok`, `error`, `timeout`, or `cancelled`, the facade calls BRO-68 `settle` exactly once before returning the invocation outcome, passing the provider-reported token dimensions even when they are incomplete. This post-invocation handoff is part of the enforcement half of BRO-68's "no other path to a provider client for decision-model plugins": decision-model plugins reach a model only through the seam, and the facade refuses role-bearing traffic from anywhere else. Ledger rows record `decisionRole` only for invocations admitted under this rule.
+After a non-replayed external attempt reaches `ok`, `error`, `timeout`, or `cancelled`, the facade calls BRO-68 `settle` exactly once before returning the invocation outcome, passing the provider-reported token dimensions even when they are incomplete; for `cancelled` it also passes `dispatchStarted` according to whether the external provider dispatch began. This post-invocation handoff is part of the enforcement half of BRO-68's "no other path to a provider client for decision-model plugins": decision-model plugins reach a model only through the seam, and the facade refuses role-bearing traffic from anywhere else. Ledger rows record `decisionRole` only for invocations admitted under this rule.
 
 The command slot is not `mcp.agentSafe`; v1 MCP does not expose arbitrary paid model invocation as an agent tool. CLI invocation remains available for explicit agent/operator use. Catalog and health reads may project under BRO-73 subject to normal trust rules — but only in their passive form. Because BRO-73 projects filled query slots by default, this facade legislates two carve-outs that the projection must honor:
 
@@ -337,7 +341,7 @@ A violation is architectural breakage, not a tuning bug: the dependency check mu
 - Every fake invocation, smoke, catalog refresh, and raw-query step writes accepted plus settled rows, with timeout distinct from error and incomplete usage never reported as zero.
 - A forced ledger-write failure prevents dispatch and returns `provider.ledger_unavailable`. A forced settled-row write failure after a completed fake invocation still returns the real outcome to the caller, leaves the accepted row visible through `ledger.open`, emits `provider.ledger_settlement_failed`, and a same-key replay returns the original outcome without a second external call — including after a process restart, rehydrated from the replay journal. Rotation tests prove open accepted rows are never dropped and concurrent processes never interleave partial rows or rotate underneath one another.
 - Setup rejects `provider.ledger.maxBytes` below 1 MiB with `config.provider_ledger_cap`, and rotation never tears or drops the sole surviving row.
-- Role-bearing invocation tests prove a missing, foreign, reused, role-mismatched, or scope-mismatched `meterCapability` fails with `provider.decision_unmetered` before ledgering or dispatch; exact replay does not mint or charge twice; and complete, incomplete, failed, and replayed decision invocations reach BRO-68 settlement exactly once. Only seam-minted invocations carry `decisionRole` into ledger rows.
+- Role-bearing invocation tests prove a missing, foreign, reused, role-mismatched, or scope-mismatched `meterCapability` fails with `provider.decision_unmetered` before ledgering or dispatch. An exact pre-mint replay neither mints nor settles nor charges; a replay race lost after minting settles exactly once as zero-charge `replayed`. Non-replayed complete, incomplete, failed, and cancelled decision invocations reach BRO-68 settlement exactly once. Only seam-minted invocations carry `decisionRole` into ledger rows.
 - MCP projection tests prove the raw-query slot has no agent-facing tool row, and the projected catalog tool is a pure read: refresh exists only as the `catalog.refresh` command operation, whose idempotency replay returns the original probe outcome without a second probe.
 - Single-mode tests prove a second active catalog, health, or invoke implementation fails setup; raw-query tests prove each implementation's envelope contains only its own steps, non-owned steps are refused without connector I/O, and exactly the locked owner executes each step.
 - Raw-query conformance covers UTF-8 output ordering, concurrency cap, per-step failure provenance, GraphQL error versus transport error, mutation rejection after comment/string handling, exact env-policy enforcement, universal secret/endpoint denial, and no task/project/memory writes.
