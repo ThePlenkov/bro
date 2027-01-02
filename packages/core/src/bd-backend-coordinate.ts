@@ -671,7 +671,10 @@ const LOWER_HEX = '0123456789abcdef';
 function leaseStorageFileName(fileName: string): boolean {
   if (fileName.length !== 69) return false;
   if (!fileName.endsWith('.json')) return false;
-  return [...fileName.slice(0, 64)].every(char => LOWER_HEX.includes(char));
+  for (const char of fileName.slice(0, 64)) {
+    if (!LOWER_HEX.includes(char)) return false;
+  }
+  return true;
 }
 const LEASE_LIST_DEFAULT_LIMIT = 100;
 const LEASE_LIST_MAX_LIMIT = 1_000;

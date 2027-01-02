@@ -9670,7 +9670,8 @@ function safeBackendFileName(fileName) {
 	if (fileName.length === 0) return false;
 	if (fileName.length > 200) return false;
 	if (!ASCII_ALNUM.includes(fileName.charAt(0))) return false;
-	return [...fileName.slice(1)].every((char) => SAFE_BACKEND_FILE_SUFFIX_CHARS.includes(char));
+	for (const char of fileName.slice(1)) if (!SAFE_BACKEND_FILE_SUFFIX_CHARS.includes(char)) return false;
+	return true;
 }
 function backendStorageFile(ctx, ref) {
 	if (!safeBackendFileName(ref.fileName)) throwBackend({
@@ -11203,7 +11204,8 @@ const LOWER_HEX = "0123456789abcdef";
 function leaseStorageFileName(fileName) {
 	if (fileName.length !== 69) return false;
 	if (!fileName.endsWith(".json")) return false;
-	return [...fileName.slice(0, 64)].every((char) => LOWER_HEX.includes(char));
+	for (const char of fileName.slice(0, 64)) if (!LOWER_HEX.includes(char)) return false;
+	return true;
 }
 const LEASE_LIST_DEFAULT_LIMIT = 100;
 const LEASE_LIST_MAX_LIMIT = 1e3;

@@ -413,7 +413,10 @@ function safeBackendFileName(fileName: string): boolean {
   if (fileName.length === 0) return false;
   if (fileName.length > 200) return false;
   if (!ASCII_ALNUM.includes(fileName.charAt(0))) return false;
-  return [...fileName.slice(1)].every(char => SAFE_BACKEND_FILE_SUFFIX_CHARS.includes(char));
+  for (const char of fileName.slice(1)) {
+    if (!SAFE_BACKEND_FILE_SUFFIX_CHARS.includes(char)) return false;
+  }
+  return true;
 }
 
 export interface BackendStorageRef {
