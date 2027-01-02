@@ -46,9 +46,10 @@ surface is `bro comms <op> --json` with the BRO-71 invocation envelope
 (`op` discriminator, `actor`, `idempotencyKey` on mutations). Flat spellings
 (`bro notify`, `bro msg`, `bro bus`, `bro sinks`) are permanent aliases
 over these ops per BRO-4 — every existing script,
-hook, and skill keeps working. Each carries `flatDeprecated` pointing at
-its canonical grouped spelling; retirement of any individual spelling is
-a per-name BRO-4 decision, never a bulk retirement.
+hook, and skill keeps working. Alias registration uses `aliasOf` pointing at
+the canonical grouped spelling; no spelling carries `flatDeprecated` unless
+BRO-4 retires that individual flat leaf spelling by per-name decision, never
+a bulk retirement.
 
 | slot | contract |
 | --- | --- |
@@ -399,8 +400,10 @@ mismatch refuses service loudly rather than writing unverified injections.
 - [ ] The lockfile key `bro-77.comms` validates against schema
   `bro-77.comms.v1`; a hand-edited implementation hash fails runtime
   verification and refuses mailbox writes.
-- [ ] Flat spellings (`bro notify`, `bro msg`, `bro bus`, `bro sinks`) emit a
-  deprecation diagnostic on stderr while producing identical stdout.
+- [ ] Flat spellings (`bro notify`, `bro msg`, `bro bus`, `bro sinks`) resolve
+  through `aliasOf` with identical stdout; while permanent aliases they emit no
+  deprecation diagnostic. If BRO-4 later retires an individual spelling with
+  `flatDeprecated`, that spelling alone warns on stderr.
 - [ ] CI boots core with zero comms plugins green; every comms command then
   fails with `unavailable` and provenance, never with a crash.
 

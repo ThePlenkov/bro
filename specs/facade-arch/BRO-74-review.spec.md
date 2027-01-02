@@ -27,7 +27,9 @@ current blob under a facade name.
 ### Scope and migration boundaries
 
 The canonical machine surface is `bro review <op> --json`; old grouped/flat spellings (`bro review act ...`, `bro act ...`, `bro debt ...`)
-are compatibility aliases for one major cycle only. Machine stdout is one result envelope; diagnostics go to stderr. Primitive `op`
+are permanent compatibility aliases or group-member shim paths per BRO-4. Flat leaf aliases register with `aliasOf` pointing at the canonical
+spelling; grouped-path shims are mappings, not flat-plugin spellings, so `flatDeprecated` cannot attach to them. No spelling carries
+`flatDeprecated` unless BRO-4 retires that individual flat leaf spelling by per-name decision, never a bulk retirement. Machine stdout is one result envelope; diagnostics go to stderr. Primitive `op`
 discriminants in the typed unions are canonical operation tokens unless the operation is explicitly sealed below a composite;
 composite canonical operations are `status`, `gate`, `merge`, `debt.collect`, `debt.project`, `debt.prs`, and `drive.decide` (outputs respectively: `ReviewSnapshot`, `ReviewGateVerdict`,
 `LandingEvidence`, `DebtHarvestSummary`, `DebtProjectionSummary`, `DebtPrCoverageRow[]`, and `ReviewDriveAction[]`). Legacy TOML review/debt plans are migration glue that compiles to these same operations; no plan executor is a review slot.
@@ -387,5 +389,5 @@ failure is `unavailable` or `invalid` with provenance, never empty review state.
 3. **Coverage handoff representation.** Non-expiring handoff coverage does not fit a lease cleanly. Coordinate must choose small state versus a coverage object; review must not keep the legacy file store as a parallel contract.
 4. **Richer debt feeds.** SARIF/scanner import scopes are represented, but the boundary between review-native artifact debt and core scanner findings needs one scanner-owner decision before more sources are ratified.
 5. **Full PR-management surface.** Creation, retargeting, general label mutation, body trailers, and stack operations remain connector capabilities used by flow/workspace and are outside this migration contract until their owning facades are specified.
-6. **Cross-facade composition mechanics.** BRO-71 leaves general invocation/cancellation/provenance of facade-to-facade composition to the root architecture. Review uses that mechanism once ratified; it does not invent a private one. Exact composite input payloads (`status`, `gate`, `merge`, `debt.*`, `drive.decide`) remain command-adapter contracts until that root mechanism is ratified.
+6. **Cross-facade composition mechanics.** BRO-71 ratifies facade-level composition through locked slots, with implementations still forbidden from cross-facade calls. Review relies on that direction and does not invent a private mechanism. Exact composite input payloads (`status`, `gate`, `merge`, `debt.*`, `drive.decide`) and the shared invocation/cancellation/provenance envelope remain command-adapter/root-mechanism work.
 7. **Atomic task lifecycle projection.** BRO-71 does not yet provide revision-guarded `close`/`reopen`. Until it does, projection's lifecycle revision check is documented best-effort, not atomic compare-and-swap.

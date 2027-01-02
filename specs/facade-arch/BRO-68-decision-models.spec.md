@@ -41,6 +41,13 @@ in bootstrap-core so the system boots with zero decision-model plugins.
 | scorer | `decide.scorer` | arena evaluation per rubric | medium | per arena run, inside the arena harness only | single; unfilled = verification-grounded (deterministic) scoring only |
 | router | `decide.router` | model/agent/skill/plugin selection | small | per selection event | single, with a hardcoded mechanical default in bootstrap-core (addendum answer 8) |
 
+Router evidence composition follows BRO-71's facade-level arm: the `decide`
+facade or facade runtime may compose provider catalog, health, and ledger
+queries through locked slots and pass an immutable plain-data evidence
+snapshot in the router invocation input. The `decide.router` implementation
+consumes only that input; it never invokes the provider facade or another
+implementation itself.
+
 Standing constraints for all four roles, regardless of version:
 
 1. **Hot path forbidden, structurally.** No code path from a hook into a
@@ -179,10 +186,12 @@ cannot raise:
 - Exhausted means mechanical fallback: arbiter decisions fall back to the
   static priority table, router decisions fall back to the hardcoded
   mechanical default, advisor invocation is refused with a directed fix.
-- `decide` config keys are independent coarse replacement units across
-  layers: `priorityTable` is always replaced as one whole table, while
+- `decide` is the facade-owned top-level config key admitted by BRO-64. Its
+  value carries `priorityTable`, `metaBudgetRatio`, and `shadowLogMaxBytes`;
+  the key's second-level entries are independent coarse replacement units
+  across layers: `priorityTable` is always replaced as one whole table, while
   `metaBudgetRatio` and `shadowLogMaxBytes` replace independently. There is
-  no merge inside any one key.
+  no merge inside any one entry.
 - The cap ratio is operator-config legislation through
   `decide.metaBudgetRatio` with default `0.05`; no plugin, preset, or
   decision model output can raise it. Bet: the vision fixes "~5%" and the
@@ -203,11 +212,142 @@ cannot raise:
   }
   ```
 
-- The scorer is exempt from the session meta-meter: it runs inside the
-  arena harness, where its spend is arena cost attributed to the
-  measurement, not to any working session. Bet: the vision caps
+- The scorer is exempt from the session meta-budget, not from the metering
+  seam: it still mints, verifies, and settles a role-bound capability when
+  it invokes the provider facade, but its meter scope is the arena run and
+  its measured spend is arena cost attributed to the measurement. Session
+  budget exhaustion therefore never refuses a scorer capability, and scorer
+  spend never counts toward any working session cap. Bet: the vision caps
   "decision-model spend" without scoping; counting arena instrumentation
   against a session budget would corrupt both numbers.
+
+### Meter capability mint/verify/settle contract
+
+The metering seam's capability contract is internal bootstrap-core
+machinery — neither a slot nor a plugin-callable provider API:
+
+```ts
+type DecisionRole = "arbiter" | "advisor" | "scorer" | "router";
+type MeterBudgetScope =
+  | { kind: "session"; sessionId: string }
+  | { kind: "arena"; runId: string };
+type MeterBinding = {
+  idempotencyKey: string;
+  target: { providerId: string; modelId: string };
+  requestSha256: string;       // RFC 8785 request canonical-form hash
+} & (
+  | { role: "arbiter" | "advisor" | "router"; scope: { kind: "session"; sessionId: string } }
+  | { role: "scorer"; scope: { kind: "arena"; runId: string } }
+);
+type MeterCapability = string; // opaque, unguessable, single-use for dispatch
+type MeterTokenUsage = {
+  inputTokens?: number; outputTokens?: number;
+  cacheReadTokens?: number; cacheWriteTokens?: number;
+};
+
+type MeterSettlement =
+  | { meterCapability: MeterCapability; outcome: "ok" | "error" | "timeout"; usage?: MeterTokenUsage }
+  | { meterCapability: MeterCapability; outcome: "cancelled"; dispatchStarted: boolean; usage?: MeterTokenUsage }
+  | { meterCapability: MeterCapability; outcome: "replayed" };
+
+interface DecisionMeteringSeam {
+  mint(binding: MeterBinding):
+    | { status: "ok"; meterCapability: MeterCapability }
+    | { status: "error"; code: "decide.meta_budget_exhausted" };
+  verify(input: MeterBinding & { meterCapability: MeterCapability }):
+    | { status: "ok" }
+    | { status: "error"; reason: "foreign" | "reused" | "binding-mismatch" };
+  settle(input: MeterSettlement):
+    | { status: "ok" }
+    | { status: "error"; reason: "foreign" | "reused" | "invalid-transition" };
+}
+```
+
+`mint` is the only capability source. Scope law is role-specific: arbiter,
+advisor, and router bindings use the working `session` scope and are
+admitted under that session's meta-budget; scorer bindings use the `arena`
+scope and bypass the working-session cap while still being metered as arena
+cost. A session-scoped capability is valid only when the provider invocation
+actor carries the same `actor.session`; an arena-scoped capability is valid
+only when the invocation presents the bound arena scope in `decision.scope`.
+The scope is part of the verified binding, so a capability cannot be
+transplanted into another session or arena run.
+
+Before `mint`, the internal decision-role host asks the provider facade's
+replay journal whether the idempotency key plus canonical input already has
+a stored outcome. An exact hit is returned without minting, metering, or a
+new provider invocation. This preflight does not replace the provider-side
+replay check: a race can still produce a replay after minting, and that case
+settles as `replayed` below.
+
+For session-scoped roles, `mint` is one atomic per-scope admission
+transaction. In v1 it conservatively reserves all currently unspent budget
+in the scope while the capability is unsettled. Concurrent mint attempts
+serialize in FIFO order, and a later attempt evaluates budget only after the
+earlier capability settles; two invocations cannot both spend against the
+same unaccounted remainder. **Bet:** serialized decision-model admission is acceptable in v1;
+correct budget accounting beats parallel decision throughput. Scorer minting
+does not use this session reservation because arena measurement has no
+working-session budget to reserve.
+
+`verify` is an atomic check-and-mark-dispatched operation available
+in-process to the provider facade. The binding must match exactly, and
+successful verification makes the capability single-use for dispatch before
+ledgering or dispatch. The seam retains the sealed binding for settlement; a
+second `verify` is `reused`. `target`
+is the effective locked target after BRO-79 default-model resolution. The
+minted capability is handed to exactly one provider invocation envelope and
+is never configuration, an actor claim, or input accepted from CLI/API wire
+callers. A missing capability never reaches this
+seam as a valid invocation; foreign, reused, or binding-mismatched
+capabilities are rejected by the provider facade as
+`provider.decision_unmetered` per BRO-79.
+
+`settle` is the mandatory capability-closing handoff and closes accounting
+exactly once. A minted but never-dispatched capability may settle only as
+`replayed` or `cancelled`; after successful verification any external outcome
+may settle. The provider facade calls it after the external invocation
+reaches `ok`, `error`, `timeout`, or `cancelled`, including incomplete
+outcomes; it must run before the facade returns the invocation outcome.
+Cancellation before the capability is handed to the provider facade is
+settled by the decision-role host; cancellation after handoff but before
+external dispatch is settled by the provider facade. Both use
+`dispatchStarted:false`; neither may leave the reservation open merely
+because no external outcome exists.
+
+A `replayed` settlement charges zero and releases the whole reservation. A
+`cancelled` settlement with `dispatchStarted:false` also charges zero and
+releases the whole reservation because no provider invocation occurred;
+`dispatchStarted` becomes true only when the external provider attempt has
+begun. Every reported token dimension must be a finite non-negative
+integer. For any non-cancelled session-scoped outcome, and for cancellation
+after dispatch has started, when all four token dimensions are
+provider-reported and valid, their sum replaces the reservation and the
+unspent remainder is released. When the valid sum exceeds the reservation,
+the full sum is charged — real provider spend cannot be unspent — and the
+excess draws down the scope's remaining budget; if that charge breaches the
+scope's budget cap, the scope transitions to fail-closed with provenance
+recording the over-reservation spend, and the over-reservation event itself
+is recorded as metering evidence. When any token dimension is absent or
+invalid, usage is unknown rather than zero or negative: the full
+reservation remains charged as a conservative failure, and the incomplete
+usage is recorded with provenance. Failed, timed-out, and post-dispatch
+cancelled attempts follow the same rule because a provider may have
+consumed tokens before failing. Arena-scoped scorer settlement instead
+records reported usage as measurement cost; it has no session reservation
+to release, and incomplete usage remains incomplete measurement evidence
+rather than a working-session charge. Admission is per session scope:
+another session-scoped call within the same scope may be admitted only
+after that scope's prior capability has settled and enough unspent budget
+remains in that scope under the then-current cumulative working-token
+denominator. An unsettled capability in one session scope never blocks
+admission in an unrelated session scope with its own unspent budget. If a
+process failure prevents settlement, the reservation is never silently
+released; recovery must treat the unsettled attempt as fully charged unless
+durable provider evidence later supplies a complete settlement. Token wire
+format and storage remain deliberately open here; the contract is the
+opaque single-use binding, atomic dispatch consume, and exactly-once
+settlement semantics.
 
 ### Arbiter promotion gate
 
@@ -263,6 +403,11 @@ shadow log itself plus the gate arena; there is no other evidence plane.
 - Meta-meter exhaustion produces `decide.meta_budget_exhausted` plus static
   table fallback, with the fallback recorded in the shadow log — never a
   synchronous model call.
+- Meter conformance covers cross-session/cross-arena capability rejection,
+  exact replay before mint and replay-after-mint zero-charge settlement,
+  serialized concurrent session admission, complete/incomplete/failed
+  settlement accounting, and scorer admission after working-session budget
+  exhaustion without scorer spend entering that session's meter.
 - The promotion gate corpus and thresholds are frozen and published before
   the first gate trial; no arbiter plugin exists in any shipped preset
   before a published passing result.

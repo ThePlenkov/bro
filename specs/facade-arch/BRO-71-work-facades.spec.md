@@ -61,7 +61,8 @@ At the implementation boundary, a command implementation returns
 `ImplResult<T>` for the operation's documented `T`; a query implementation
 returns `ImplResult<{items:T[],nextCursor?:string}>`. Implementations never see
 other sources. The facade adds implementation/backend identity and latency,
-performs configured fan-out, converts transport failure to `timeout` or
+performs the locked BRO-63 dispatch (fan-out, owner-targeted, or
+owner-partitioned), converts transport failure to `timeout` or
 `unavailable`, and constructs the `CommandResult`/`QueryResult` envelopes.
 
 `Failure.code` uses `not_found`, `invalid`, `conflict`, `unsupported`,
@@ -212,6 +213,20 @@ Targets are fixed: timer `{notBefore:RFC3339}`, task `{taskId:string}`, human
 `{}`, GitHub run `{repo:string,runId:string}`, GitHub PR `{repo:string,pr:number}`.
 Created gates begin `pending`; `gate.check` reevaluates derived gates. Manual
 satisfy/fail applies only to human gates. Terminal gate states are immutable.
+The `GateKind` union is closed for v1. External federation waits are not a
+hidden sixth gate kind: the ratified composition is coordinate state, with
+`mesh.external` reserved for BRO-80's authenticated external-lifecycle facts
+at opaque key `<rig>/<id>`. The watcher or owning composition interprets that
+state and enforces its own bound; coordinate stores facts and emits state
+events, while mesh never acquires gate semantics through the back door. The
+reservation is enforceable, not advisory: a public `state.put` naming
+`mesh.external` fails before dispatch with `conflict.reserved_dimension`.
+Only the locked in-process external-wait composition identity declared by
+BRO-80 may write that dimension through the coordinate facade runtime, and
+only after validating an authenticated mesh lifecycle fact. Actor fields,
+dimension/key knowledge, or caller-supplied provenance are not authorization
+proof. Adding an external `GateKind` later requires a revision of this spec,
+not a transport-local invention.
 
 Leases are mutual exclusion with fencing tokens encoded as decimal integers
 that strictly increase per key, including across expiry and reclaim. Acquire
@@ -398,7 +413,7 @@ Passing one facade's tests never substitutes for another's.
 | --- | --- |
 | `task` | create/get/defaults; stale revision; same-actor and double-actor claim; release; close/reopen; idempotent retry; link direction; cycle rejection; ready exclusion; comments; delete making `get` miss; tagged multi-source provenance |
 | `project` | fixed two-level tree, diamond dependency, blocked leaf; exact rollup counts; descendant deduplication; legacy cycle reporting; blocked/actionable partition |
-| `coordinate` | truthful capabilities; one winner in competing acquire; wrong-token heartbeat; wrong-owner release; reclaim before/after expiry; merge exclusion; state CAS; timer/human gates; terminal immutability; event names and payloads |
+| `coordinate` | truthful capabilities; one winner in competing acquire; wrong-token heartbeat; wrong-owner release; reclaim before/after expiry; merge exclusion; state CAS; reserved-dimension public-write rejection; timer/human gates; terminal immutability; event names and payloads |
 | `workflow` | interpolation and escaping; validation failures; initial frontier; progressive diamond creation; dependency edges; exact idempotent retry; pending-only cancellation; instance status |
 | `memory` | exactly one write store; key upsert and CAS; substring recall; two-provider tagged fan-out with forced timeout; tombstone; read-only lesson provider; timeout distinct from empty |
 | `audit` | scripted mutations visible in tail/history/provenance; source ordering; actor/object/action/transition fidelity; deletion preserving prior events; no failed mutation in transition history; multi-source provenance |
@@ -423,13 +438,21 @@ Passing one facade's tests never substitutes for another's.
 
 ## Open points
 
-1. **Cross-facade work references.** BRO-62 forbids implementation dependencies
-   but does not define whether a facade may compose another facade. Consequently
-   this spec cannot guarantee that workflow-created work appears in the active
-   `task` view, or that a coordinate task gate can resolve `target.taskId`, when
-   the relevant slots are filled by different implementations. The root
-   architecture or BRO-63 must choose one mechanism: facade-level composition,
-   config-visible pairing requirements, or portable work-reference redirection.
+1. **Cross-facade work references — direction ratified, mechanics open.** The
+   facade-level composition arm is chosen: a facade may compose another facade
+   through the typed contract and locked slots. Implementations remain
+   forbidden from depending on or invoking another facade or implementation.
+   The composing facade or facade runtime uses lockfile state for slot
+   selection and routing, while typed invocation inputs, results, and
+   plain-data evidence may cross the facade boundary as contract data. It must
+   declare the composition in its owning spec, preserve actor, idempotency,
+   and provenance across the boundary, propagate timeout/cancellation
+   explicitly, and surface dependency unavailability or partial results
+   rather than falling back to direct backend access. Config-visible pairing
+   may still be setup validation in a facade spec, but it is not the
+   composition mechanism; portable work-reference redirection is not the v1
+   mechanism. The remaining open work is the exact shared
+   invocation/cancellation/provenance envelope, not which arm to choose.
 2. **Provider-originated coordination events.** The v1 slot taxonomy has observer
    event hooks but no subscription/stream shape by which a backend can originate
    asynchronous events. This spec therefore guarantees events only for

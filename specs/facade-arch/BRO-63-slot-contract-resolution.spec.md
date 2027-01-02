@@ -34,26 +34,38 @@ and no fourth may be added without bumping this spec:
 ```ts
 export type TrustTier = "core" | "verified" | "org" | "local" | "untrusted" | "distilled";
 export type MergeStrategy = "tagged-union" | "first-non-empty" | "concat-dedupe";
+export type CommandMultiDispatch = "fan-out" | "owner-targeted";
+export type QueryMultiDispatch = "fan-out" | "owner-partitioned";
 
 interface BaseSlotContract {
   id: string;                             // dotted, lowercase, e.g. "search.provider"
   semver: string;                         // contract version, e.g. "2.1.0"
   supportedModes: ("single" | "multi")[];
   shimMajors?: number[];                  // older contract majors this facade still honors
-  mcp?: {                                 // BRO-73 projection declaration, never activation policy
-    agentSafe?: boolean;                  // command slots only: explicit agent-exposure safety mark
-    description?: string;                 // facade-owned tool prose
-  };
+}
+
+interface CommandMcpDeclaration {          // BRO-73 projection declaration, never activation policy
+  agentSafe?: boolean;                    // explicit agent-exposure safety mark
+  description?: string;                   // facade-owned tool prose
+}
+
+interface QueryMcpDeclaration {            // BRO-73 projection declaration, never activation policy
+  projection?: "projected" | "projected-readonly" | "operator-only"; // absent means projected
+  description?: string;                   // facade-owned tool prose
 }
 
 export interface CommandSlotContract extends BaseSlotContract {
   shape: "command";
+  mcp?: CommandMcpDeclaration;
+  multiDispatch?: CommandMultiDispatch;    // absent means fan-out
   timeoutMs: number;
 }
 
 export interface QuerySlotContract extends BaseSlotContract {
   shape: "query";
+  mcp?: QueryMcpDeclaration;
   merge: MergeStrategy;
+  multiDispatch?: QueryMultiDispatch;      // absent means fan-out
   timeoutMs: number;
   onError: "fail-open-with-provenance" | "fail-closed";
 }
@@ -97,37 +109,72 @@ Normative field semantics:
   it never changes which implementations fill a slot. Query slots are
   read/resource-like MCP tools by shape. A command slot is MCP-eligible only
   when its facade explicitly sets `mcp.agentSafe: true`; absent or false
-  keeps the command write surface closed. Event slots never project directly,
-  so `mcp` is invalid there even as inert metadata. `description` should be
-  facade-owned prose, but omission has one deterministic setup-time fallback so
-  independent implementations cannot diverge: `Invoke <slot> (<shape>).`
+  keeps the command write surface closed. Query slots carry `mcp.projection`:
+  `projected` and `projected-readonly` both permit agent-facing projection,
+  with `projected-readonly` certifying that every operation in the query union
+  is passive/read-only; `operator-only` suppresses agent-facing MCP projection
+  while leaving CLI and operator server transport available. Absent
+  `projection` means `projected`, preserving the shape-based default. Event
+  slots never project directly, so `mcp` is invalid there even as inert
+  metadata. `description` should be facade-owned prose, but omission has one
+  deterministic setup-time fallback so independent implementations cannot
+  diverge: `Invoke <slot> (<shape>).`
 
-Command slots in `multi` mode mean fan-out: all active implementations
+Command slots in `multi` mode default to fan-out: all active implementations
 execute in `active` order and per-implementation outcomes (ok / error /
 timeout) are aggregated with provenance; the command fails only if every
-implementation failed. **Bet:** this is the only coherent reading of a multi
-command slot; the sources do not say.
+implementation failed. A command contract may instead declare
+`multiDispatch:"owner-targeted"`. That is exceptional facade-owned routing,
+never a plugin fact or config choice: the owning facade spec must define a
+deterministic owner selection using only invocation input and lockfile
+projections. Before serialization the facade selects exactly one active owner
+and delivers the payload only to that implementation. This is dispatch inside
+the locked active set, not runtime resolution or rebinding. The owner's
+outcome is the command outcome with provenance; there is no fan-out
+aggregation and no non-owner outcome row. Failure to select the owner fails
+loudly under the facade's contract, and any non-owner receipt of the payload
+is dispatcher breakage even when the implementation defensively skips it.
+
+Query slots in `multi` mode default to fan-out of the same input envelope. A
+query contract may instead declare `multiDispatch:"owner-partitioned"`. The
+owning facade spec must define item ownership deterministically from input
+plus lockfile projections; the facade partitions before serialization and
+invokes only implementations whose partition is non-empty. Each invoked
+implementation receives only the items it owns; no unowned payload crosses a
+plugin boundary, and an uninvoked empty partition is not reported as empty
+success. Merge strategies then apply to the invoked owners in `active`
+order. This too is routing within the locked active set, never runtime
+discovery.
 
 Query merge strategies are exactly:
 
 - `tagged-union` — the result is a list of
   `{ source: pluginRef, status: "ok" | "empty" | "timeout" | "error", value? }`,
-  one entry per active implementation, always in `active` order. This is the
-  default a query facade must choose unless it can justify another.
+  one entry per active implementation in fan-out dispatch, or per invoked
+  non-empty owner in owner-partitioned dispatch, always in `active` order.
+  This is the default a query facade must choose unless it can justify another.
 - `first-non-empty` — implementations are queried sequentially in `active`
-  order; the first non-empty result wins and later implementations are not
-  invoked. The result records which implementations were consulted.
-- `concat-dedupe` — all implementations are queried; item lists are
-  concatenated in `active` order and deduplicated, keeping the first
-  occurrence. The facade's item shape must define the dedupe key; if it does
-  not, the key is the canonical JSON serialization of the item.
+  order; under owner-partitioned dispatch the sequence skips empty partitions
+  before invocation. The first non-empty result wins and later
+  implementations are not invoked. The result records which implementations
+  were consulted.
+- `concat-dedupe` — all fan-out implementations, or all non-empty owners
+  under owner-partitioned dispatch, are queried; item lists are concatenated
+  in `active` order and deduplicated, keeping the first occurrence. The
+  facade's item shape must define the dedupe key; if it does not, the key is
+  the canonical JSON serialization of the item.
 
-`onError` governs a single implementation's failure inside fan-out:
+`onError` governs implementation failure in both single and multi query
+dispatch. In single mode there is no partial merge:
+`fail-open-with-provenance` returns the BRO-71 query envelope with the sole
+source carrying status `error` or `timeout`, no fabricated items, and
+envelope-level `incomplete: true`. In multi mode,
 `fail-open-with-provenance` degrades to a tagged partial result (never
-silently); `fail-closed` fails the whole query on the first implementation
-error. Event slot phase semantics, ordering hints, and reentrancy enforcement
-are owned by BRO-67; this spec owns only the contract fields and the
-setup-time ordering output they feed.
+silently). In either mode, `fail-closed` returns no partial `QueryResult`:
+the query invocation itself fails with the first failing implementation's
+`Failure` in locked `active` order. Event slot phase semantics, ordering
+hints, and reentrancy enforcement are owned by BRO-67; this spec owns only
+the contract fields and the setup-time ordering output they feed.
 
 Implementations declare facts only: plugin id, version, artifact origin, and
 `implements: <slot-id>@^N` entries. An implementation must never declare a
@@ -177,8 +224,13 @@ leave the previous lockfile untouched.
    (`config.single_violation`); `exclusiveWith` fails setup
    (`config.exclusivity_violation`) only when the mutually exclusive entries
    are simultaneously active — entries naming inactive or absent plugins are
-   inert. An empty `active` list is legal: the slot is unfilled, fallback or
-   skill dormancy semantics apply downstream.
+   inert. Shape law is validated here too, because artifacts may bypass the
+   TypeScript compiler: `multiDispatch` on an event slot,
+   `owner-targeted` on a query slot, or `owner-partitioned` on a command
+   slot fails setup with `resolve.multiDispatch_shape_mismatch`; `mcp` on an
+   event slot or shape-inappropriate `agentSafe`/`projection` metadata fails
+   setup with `resolve.mcp_shape_mismatch`. An empty `active` list is legal:
+   the slot is unfilled, fallback or skill dormancy semantics apply downstream.
 6. **Hook ordering.** For every event slot, the `transform` phase is
    topologically sorted from the config `active` list plus `before`/`after`
    hints; cycles fail setup (`hook.order_cycle`). The output ordering must be
@@ -198,6 +250,18 @@ git-tracked, because it embeds local-layer config hashes that are themselves
 gitignored; the sources do not fix a location.
 
 ```ts
+interface BroLockSlotRowBase {
+  active: string[];                       // plugin refs, resolved dispatch order
+  disabled: { plugin: string; code: string; reason: string }[];
+}
+
+type BroLockSlotRow =
+  | (BroLockSlotRowBase & { shape: "command"; mode: "single"; multiDispatch?: never })
+  | (BroLockSlotRowBase & { shape: "command"; mode: "multi"; multiDispatch: CommandMultiDispatch })
+  | (BroLockSlotRowBase & { shape: "query"; mode: "single"; multiDispatch?: never })
+  | (BroLockSlotRowBase & { shape: "query"; mode: "multi"; multiDispatch: QueryMultiDispatch })
+  | (BroLockSlotRowBase & { shape: "event"; mode: "single" | "multi"; multiDispatch?: never });
+
 interface BroLock {
   lockVersion: 1;
   generatedAt: string;                    // RFC 3339
@@ -209,11 +273,7 @@ interface BroLock {
     treeHash: string;                     // sha256 hex of the file-tree manifest
     manifest: { path: string; sha256: string; mode: "644" | "755" }[];
   }>;
-  slots: Record<string, {                 // key: fully-namespaced slot id
-    mode: "single" | "multi";
-    active: string[];                     // plugin refs, resolved dispatch order
-    disabled: { plugin: string; code: string; reason: string }[];
-  }>;
+  slots: Record<string, BroLockSlotRow>;    // key: fully-namespaced slot id
   hooks: Record<string, {                 // key: event slot id
     validate: string[];
     transform: string[];                  // total order from step 6
@@ -225,6 +285,15 @@ interface BroLock {
   projections: Record<string, unknown>;   // namespaced child-spec outputs
 }
 ```
+
+For every multi command/query slot, setup copies the effective
+`multiDispatch` into the slot row, including explicit `fan-out`; omission in
+a multi row is therefore stale or corrupt input, never the default. Single
+and event rows omit the field. `owner-targeted` is valid only on command
+slots and `owner-partitioned` only on query slots; any `multiDispatch` on an
+event contract or a shape-inappropriate value fails setup with
+`resolve.multiDispatch_shape_mismatch`. Runtime dispatch reads this
+locked value and never rederives routing law from config or plugin facts.
 
 `projections` is the extension point by which child specs store their
 setup-time outputs without breaking lockfile-only runtime: keys are
@@ -271,14 +340,21 @@ a file is first read from a plugin tree during a session, runtime verifies:
 
 1. The file is present in the plugin's embedded manifest. Loading a file not
    in the manifest — including a dynamically-imported sibling added after
-   setup — is an integrity failure.
+   setup — refuses the load with `lockfile.unlisted_file`, tagged with plugin
+   ref and path.
 2. The file's SHA-256 matches the manifest entry. Any mismatch refuses the
    load with `lockfile.integrity_mismatch`, tagged with plugin ref and path.
    There is no fallback, no retry, and no partial load of that plugin.
 3. The lockfile exists. A missing lockfile means zero plugins load
    (`lockfile.missing`, fix: `bro setup`); bootstrap-core commands including
    safe mode remain fully operational.
-4. Config file hashes are recomputed (hashing only — never evaluating) and
+4. Every slot row satisfies the locked shape/mode discriminant: multi
+   command/query rows carry an effective `multiDispatch` valid for their
+   shape, and single/event rows carry none. A row missing the effective
+   routing policy — including a pre-revision lockfile — or carrying a
+   shape-inappropriate value rejects the lockfile with
+   `lockfile.contract_mismatch` (fix: `bro setup`) before any plugin dispatch.
+5. Config file hashes are recomputed (hashing only — never evaluating) and
    compared to `configHashes`. A mismatch means the resolution is stale:
    runtime keeps using the last locked `bro.lock` and emits one structured
    stderr warning `config.drift` (fix: `bro setup`) per invocation — it never
@@ -301,7 +377,6 @@ mechanism's protection; see Open points.
 ## Explicit bets (working assumptions, triggers to revisit)
 
 - `shimMajors` as an explicit contract field concretizes "shims N-1 within reason".
-- Multi-mode command slots mean ordered fan-out with per-implementation provenance.
 - `bro.lock` lives at `<repo>/.bro/bro.lock`, untracked, because it embeds local-layer hashes.
 - Plugin manifests embed in the lockfile in full; self-containment beats size.
 - Symlinks are banned in plugin trees rather than hash-followed.
@@ -334,9 +409,15 @@ mechanism's protection; see Open points.
   `bro.lock` for identical inputs, and atomically replaces the lockfile.
 - Each of the seven steps has a named failure code and the spec says for each
   whether it is fatal to setup or degrades with a recorded diagnostic.
-- The runtime verifier refuses: entrypoint mismatch, tampered sibling file,
-  dynamically loaded unlisted file, missing lockfile, and stale config hash —
-  each with its distinct structured code.
+- The runtime verifier refuses entrypoint mismatch, tampered sibling file,
+  dynamically loaded unlisted file, missing lockfile, a pre-revision slot row
+  missing effective routing policy, and a shape-inappropriate routing policy.
+  Both routing-policy defects use the specified `lockfile.contract_mismatch`
+  code; hash mismatches (entrypoint or tampered sibling) use the specified
+  `lockfile.integrity_mismatch` code, an unlisted file uses
+  `lockfile.unlisted_file`, and a missing lockfile uses `lockfile.missing`.
+  Stale config hash produces the specified `config.drift` warning
+  rather than refusal.
 - CI boots bootstrap-core with zero plugins green, per BRO-62 invariant 5.
 - The file-tree manifest round-trips: two independent implementations hashing
   the same tree produce the same `treeHash`.

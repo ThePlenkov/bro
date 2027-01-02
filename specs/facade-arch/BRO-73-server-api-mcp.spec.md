@@ -30,8 +30,11 @@ do. Server endpoints and MCP tools are **projections** of that table:
 
 - a filled command-shape slot projects to an API endpoint and, where the
   facade marks it agent-safe, an MCP tool;
-- a filled query-shape slot projects to a read endpoint / MCP resource-like
-  tool;
+- a filled query-shape slot projects to a read endpoint and, when its
+  effective BRO-63 `mcp.projection` policy is `projected` or
+  `projected-readonly` — absent metadata means `projected` — an MCP
+  resource-like tool; `operator-only` suppresses the MCP row while leaving
+  CLI/server operator transport intact;
 - event-shape slots never project directly — they are internal, but their
   observe-phase may emit externally (webhooks, mirror plugins).
 
@@ -110,26 +113,45 @@ The MCP projection lives at key `"bro-73.mcpTools"` and has schema
 `"bro-73.mcpTools.v1"`:
 
 ```ts
+interface McpToolRowBase {
+  slot: string;                // canonical lockfile slot id
+  name: string;                // bro_ prefix; @ becomes an extra _, / and . become _
+  description: string;         // facade declaration, never plugin prose
+  inputSchema: {               // canonical BRO-71 op-envelope schema
+    type: "object";
+    properties: { op: { type: "string" } };
+    required: ["op"];
+    additionalProperties: true;
+  };
+  timeoutMs: number;           // copied from the slot contract at setup
+}
+
+type McpToolRow =
+  | (McpToolRowBase & { shape: "command"; projectionPolicy?: never })
+  | (McpToolRowBase & {
+      shape: "query";
+      projectionPolicy: "projected" | "projected-readonly"; // required effective BRO-63 policy
+    });
+
 interface McpToolsProjection {
   schema: "bro-73.mcpTools.v1";
   protocolVersion: "2025-11-25";
   transports: ["stdio"];
-  tools: {
-    slot: string;              // canonical lockfile slot id
-    shape: "command" | "query";
-    name: string;              // bro_ prefix; @ becomes an extra _, / and . become _
-    description: string;       // facade declaration, never plugin prose
-    inputSchema: object;       // canonical BRO-71 op-envelope schema
-    timeoutMs: number;         // copied from the slot contract at setup
-  }[];
+  tools: McpToolRow[];
 }
 ```
 
 Rows are unique and sorted by UTF-8 byte order of `slot`. A row exists for
-a filled query slot, and for a filled command slot only when its facade
-contract explicitly carries `mcp.agentSafe: true` (BRO-63). Event slots,
-unfilled slots, and unmarked command slots never have rows. The v1
-protocol version is exactly MCP `2025-11-25`. If a client offers an older
+a filled query slot whose effective BRO-63 `mcp.projection` is `projected`
+or `projected-readonly` (absent metadata means `projected`), and for a
+filled command slot only when its facade contract explicitly carries
+`mcp.agentSafe: true` (BRO-63). Event slots, unfilled slots,
+`operator-only` query slots, and unmarked command slots never have rows.
+A query row copies the effective query projection policy rather than
+rederiving it, so the mounted surface is auditable against the facade
+declaration; command rows omit that field.
+
+The v1 protocol version is exactly MCP `2025-11-25`. If a client offers an older
 dialect, the server answers with the locked v1 version rather than silently
 downgrading the projection; MCP-standard client negotiation then decides
 whether the client can continue. That boundary never rederives or alters the

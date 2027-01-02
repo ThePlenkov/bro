@@ -17,7 +17,7 @@ types are the checker, presets compose instead of copy-paste — and a deliberat
 risk decision: a git-tracked `bro.config.ts` is code that every contributor's
 agent would otherwise execute on first checkout. Config must therefore be
 treated as part of the trust boundary, not as data. This spec owns the config
-surface end to end: `defineConfig`, per-slot layered replacement, composition,
+surface end to end: `defineConfig`, coarse layered replacement, composition,
 the trust-on-first-use lifecycle, non-interactive behavior, safe-mode
 isolation, and import restriction. It must honor BRO-62 invariants 2, 3, 5,
 and 6: resolution at setup time only, law lives in config, safe mode boots
@@ -67,6 +67,8 @@ export default defineConfig({
     },
   },
   aliases?: Record<string, string>,      // operator rebinding, resolved into bro.lock
+  // plus `sources` (typed by BRO-65) and facade-owned keys such as
+  // `decide`, `skills`, `session`, and `provider` (typed by their owning specs)
 });
 ```
 
@@ -74,11 +76,20 @@ Validation is the typecheck plus setup-time semantic checks: every `mode`
 within the facade's `supportedModes`, every `active` entry resolvable in the
 plugin set, every `exclusiveWith` violation a loud setup failure before any
 runtime. Unknown slot ids fail setup with `config.unknown_slot` — a typo must
-never silently legislate nothing. There is no other top-level config
-vocabulary in v1; marketplace `sources` are owned by BRO-65 and plug into this
-same object without changing its semantics.
+never silently legislate nothing. The core top-level vocabulary is `slots`,
+`aliases`, and marketplace `sources` owned by BRO-65. A facade spec may
+additionally legislate one facade-named top-level key; in v1 those keys are
+`decide` (BRO-68), `skills` (BRO-69), `session` (BRO-75), and `provider`
+(BRO-79). The owning facade spec types and validates its key. Any other
+unknown top-level key
+fails setup with `config.unknown_key` — forward invention is a spec revision,
+never silent pass-through. Across layers, each facade-owned key is a coarse
+replacement unit; when the owning spec declares independent second-level
+replacement units, each such unit is defined wholly by the highest-precedence
+layer that defines it. There is no implicit deep merge or array concatenation
+inside facade-owned keys.
 
-### Layering semantics: per-slot replacement
+### Layering semantics: coarse replacement
 
 Across layers, replacement is per slot key, coarse and total: for each
 `slots[<id>]`, the highest-precedence layer that defines the key defines all
@@ -97,8 +108,11 @@ export default composeConfig(brojectPreset, {
 ```
 
 `composeConfig(...configs)` is a bootstrap-core helper with one rule: later
-arguments replace earlier ones per `slots[<id>]` key and per alias name,
-exactly the layering rule applied inside one file. It performs no deep merge.
+arguments replace earlier ones per `slots[<id>]` key, per alias name, per
+whole `sources` key, and per facade-owned replacement unit declared by the
+owning spec, exactly the layering rule applied inside one file. It performs
+no deep merge.
+
 A preset is an ordinary exported config object or a zero-argument function
 returning one; functions are evaluated once at setup.
 
@@ -232,9 +246,9 @@ hostile (exfiltrating-on-import) `bro.config.ts` present must both pass.
 - Setup with a config violating `supportedModes`, an unknown slot id, an
   unscannable dynamic import, or a forbidden import fails loudly before any
   runtime, with the named error codes.
-- A three-layer fixture demonstrates per-slot replacement: a `slots[<id>]`
-  key present in two layers yields exactly the higher layer's value, with no
-  field bleed.
+- A three-layer fixture demonstrates coarse replacement: a `slots[<id>]` key
+  or facade-owned second-level unit present in two layers yields exactly the
+  higher layer's value, with no field bleed.
 - Hash test: modifying any transitively imported relative file changes
   `configHash` and invalidates trust.
 - Import restriction test: project config may import only (a) relative files
