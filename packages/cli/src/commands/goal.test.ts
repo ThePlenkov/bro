@@ -35,9 +35,57 @@ function goalFile(dir: string, session: string): string {
   return join(dir, '.git', 'bro', 'hooks', 'goal', `${session}.json`);
 }
 
-function writeRaw(dir: string, session: string, rec: unknown): void {
-  mkdirSync(join(dir, '.git', 'bro', 'hooks', 'goal'), { recursive: true });
-  writeFileSync(goalFile(dir, session), JSON.stringify(rec));
+interface RawGoalWrite {
+  dir: string;
+  session: string;
+  rec: unknown;
+}
+
+function writeRaw(write: RawGoalWrite): void {
+  mkdirSync(join(write.dir, '.git', 'bro', 'hooks', 'goal'), { recursive: true });
+  writeFileSync(goalFile(write.dir, write.session), JSON.stringify(write.rec));
+}
+
+const GOAL_TEST_ACTOR = { kind: 'agent', id: 'goal-test', session: 'test' } as const;
+
+function goalTestCoordinate(dir: string): ReturnType<typeof createCoordinateFacade> {
+  return createCoordinateFacade({
+    cwd: dir,
+    beadsDir: join(dir, '.git', 'bro', 'hooks', 'goal', 'coordinate-store'),
+  });
+}
+
+interface GoalStateProbe {
+  dir: string;
+  session: string;
+}
+
+function coordinateGoalEnvelope(probe: GoalStateProbe): { gateId?: unknown } {
+  const state = goalTestCoordinate(probe.dir).commandSync({
+    op: 'state.get',
+    dimension: 'bro.work.goal.v1',
+    key: probe.session,
+    actor: GOAL_TEST_ACTOR,
+  });
+  assert.equal(state.status, 'ok');
+  const stateOk = state as Extract<typeof state, { status: 'ok' }>;
+  return stateOk.value.value as { gateId?: unknown };
+}
+
+interface GateStatusProbe {
+  dir: string;
+  gateId: string;
+}
+
+function coordinateGateStatus(probe: GateStatusProbe): string {
+  const gate = goalTestCoordinate(probe.dir).commandSync({
+    op: 'gate.check',
+    id: probe.gateId,
+    actor: GOAL_TEST_ACTOR,
+  });
+  assert.equal(gate.status, 'ok');
+  const gateOk = gate as Extract<typeof gate, { status: 'ok' }>;
+  return gateOk.value.status;
 }
 
 const ACTIVE: GoalRecord = {
@@ -51,7 +99,7 @@ const ACTIVE: GoalRecord = {
 describe('readGoal/sessionGoal', () => {
   test('round-trip: written record reads back', () => {
     const dir = repo();
-    writeRaw(dir, 's1', ACTIVE);
+    writeRaw({ dir, session: 's1', rec: ACTIVE });
     const g = readGoal(dir, 's1');
     assert.equal(g?.condition, 'tests pass');
     assert.equal(g?.status, 'active');
@@ -66,9 +114,30 @@ describe('readGoal/sessionGoal', () => {
     assert.equal(readGoal(dir, 's1'), null);
   });
 
+  test('outside git, status reads preserve the no-goal result without writes', () => {
+    const dir = tmpDir('bro-goal-nogit-');
+    assert.equal(readGoal(dir, 's1'), null);
+    assert.equal(existsSync(join(dir, '.beads')), false);
+  });
+
+  test('empty repository status reads do not create coordinate state', () => {
+    const dir = repo();
+    assert.equal(readGoal(dir, 's1'), null);
+    assert.equal(existsSync(join(dir, '.git', 'bro', 'hooks', 'goal', 'coordinate-store')), false);
+    assert.equal(existsSync(join(dir, '.beads')), false);
+  });
+
+  test('coordinate goal state remains scoped to its repository', () => {
+    const first = repo();
+    const second = repo();
+    writeRaw({ dir: first, session: 's1', rec: ACTIVE });
+    assert.equal(readGoal(first, 's1')?.condition, ACTIVE.condition);
+    assert.equal(readGoal(second, 's1'), null);
+  });
+
   test('seed materializes into the first session that evaluates it', () => {
     const dir = repo();
-    writeRaw(dir, '_default', { ...ACTIVE, condition: 'empty bd ready' });
+    writeRaw({ dir, session: '_default', rec: { ...ACTIVE, condition: 'empty bd ready' } });
     const g = sessionGoal(dir, 'sess-A');
     assert.equal(g?.condition, 'empty bd ready');
     // materialized as the session's own coordinate-state copy — the seed is
@@ -82,8 +151,8 @@ describe('readGoal/sessionGoal', () => {
 
   test('session record wins over the seed', () => {
     const dir = repo();
-    writeRaw(dir, 's1', { ...ACTIVE, condition: 'mine' });
-    writeRaw(dir, '_default', { ...ACTIVE, condition: 'seed' });
+    writeRaw({ dir, session: 's1', rec: { ...ACTIVE, condition: 'mine' } });
+    writeRaw({ dir, session: '_default', rec: { ...ACTIVE, condition: 'seed' } });
     assert.equal(sessionGoal(dir, 's1')?.condition, 'mine');
   });
 });
@@ -96,7 +165,7 @@ describe('goalStopLines', () => {
 
   test('active goal without judge → plain reminder', async () => {
     const dir = repo();
-    writeRaw(dir, 's1', ACTIVE);
+    writeRaw({ dir, session: 's1', rec: ACTIVE });
     const lines = await goalStopLines(dir, 's1', { trace: 'trace' });
     assert.equal(lines.length, 1);
     assert.match(lines[0]!, /goal: "tests pass"/);
@@ -105,15 +174,15 @@ describe('goalStopLines', () => {
 
   test('paused goal → silence (a per-stop reminder re-wakes the host in a loop); resolved goal → silence', async () => {
     const dir = repo();
-    writeRaw(dir, 's1', { ...ACTIVE, status: 'paused' });
+    writeRaw({ dir, session: 's1', rec: { ...ACTIVE, status: 'paused' } });
     assert.deepEqual(await goalStopLines(dir, 's1', { trace: 't' }), []);
-    writeRaw(dir, 's1', { ...ACTIVE, status: 'achieved' });
+    writeRaw({ dir, session: 's1', rec: { ...ACTIVE, status: 'achieved' } });
     assert.deepEqual(await goalStopLines(dir, 's1', { trace: 't' }), []);
   });
 
   test('no session id → reminder only, never a judge call or a write', async () => {
     const dir = repo();
-    writeRaw(dir, '_default', ACTIVE);
+    writeRaw({ dir, session: '_default', rec: ACTIVE });
     const lines = await goalStopLines(dir, '', { trace: 'trace' });
     assert.equal(lines.length, 1);
     assert.match(lines[0]!, /goal: "tests pass"/);
@@ -124,9 +193,9 @@ describe('goalStopLines', () => {
     // judge.mode: shadow enters the judged path; decide() throws without
     // a provider, so the eval lands in the fail-open recheck
     writeFileSync(join(dir, 'bro.config.json'), JSON.stringify({ judge: { mode: 'shadow' } }));
-    writeRaw(dir, 's1', ACTIVE);
+    writeRaw({ dir, session: 's1', rec: ACTIVE });
     const pause = Promise.resolve().then(() => {
-      writeRaw(dir, 's1', { ...ACTIVE, status: 'paused' });
+      writeRaw({ dir, session: 's1', rec: { ...ACTIVE, status: 'paused' } });
       return 'ctx';
     });
     assert.deepEqual(await goalStopLines(dir, 's1', { trace: 't', context: pause }), []);
@@ -185,7 +254,7 @@ describe('goalStopLines', () => {
     const judge = await verdictJudge('blocked');
     try {
       wireJudge(dir, judge.port);
-      writeRaw(dir, 's1', ACTIVE);
+      writeRaw({ dir, session: 's1', rec: ACTIVE });
       const lines = await goalStopLines(dir, 's1', { trace: 'trace' });
       assert.equal(lines.length, 1);
       assert.match(lines[0]!, /blocked on external action/);
@@ -206,7 +275,7 @@ describe('goalStopLines', () => {
     const judge = await verdictJudge('not_met');
     try {
       wireJudge(dir, judge.port);
-      writeRaw(dir, 's1', ACTIVE);
+      writeRaw({ dir, session: 's1', rec: ACTIVE });
       const lines = await goalStopLines(dir, 's1', { trace: 'trace' });
       assert.equal(lines.length, 1);
       assert.match(lines[0]!, /not yet met/);
@@ -220,15 +289,15 @@ describe('goalStopLines', () => {
 describe('goalContextLines', () => {
   test('active goal rehydrates; cleared does not', () => {
     const dir = repo();
-    writeRaw(dir, 's1', ACTIVE);
+    writeRaw({ dir, session: 's1', rec: ACTIVE });
     assert.match(goalContextLines(dir, 's1')[0]!, /goal \[active/);
-    writeRaw(dir, 's1', { ...ACTIVE, status: 'cleared' });
+    writeRaw({ dir, session: 's1', rec: { ...ACTIVE, status: 'cleared' } });
     assert.deepEqual(goalContextLines(dir, 's1'), []);
   });
 
   test('no session → the repo seed still surfaces', () => {
     const dir = repo();
-    writeRaw(dir, '_default', ACTIVE);
+    writeRaw({ dir, session: '_default', rec: ACTIVE });
     assert.match(goalContextLines(dir, '')[0]!, /tests pass/);
   });
 });
@@ -277,27 +346,52 @@ describe('runGoalCommand', () => {
       assert.equal(g?.maxTurns, 10);
       const st = capture(() => runGoalCommand([]));
       assert.match(st, /make it green/);
-      const coordinate = createCoordinateFacade({ cwd: process.cwd() });
-      const state = coordinate.commandSync({
-        op: 'state.get',
-        dimension: 'bro.work.goal.v1',
-        key: '_default',
-        actor: { kind: 'agent', id: 'goal-test', session: 'test' },
-      });
-      assert.equal(state.status, 'ok');
-      const stateOk = state as Extract<typeof state, { status: 'ok' }>;
-      const envelope = stateOk.value.value as { gateId?: unknown };
+      const envelope = coordinateGoalEnvelope({ dir: process.cwd(), session: '_default' });
       assert.equal(typeof envelope.gateId, 'string');
       capture(() => runGoalCommand(['clear']));
       assert.equal(readGoal(process.cwd(), '_default')?.status, 'cleared');
-      const gate = coordinate.commandSync({
-        op: 'gate.check',
-        id: envelope.gateId as string,
-        actor: { kind: 'agent', id: 'goal-test', session: 'test' },
+      assert.equal(
+        coordinateGateStatus({ dir: process.cwd(), gateId: envelope.gateId as string }),
+        'cancelled'
+      );
+    });
+  });
+
+  test('a terminal state read reconciles a gate orphaned by a crash', () => {
+    inRepo(() => {
+      capture(() => runGoalCommand(['crash', 'window', '--session', 'scrash']));
+      const envelope = coordinateGoalEnvelope({ dir: process.cwd(), session: 'scrash' });
+      const goal = readGoal(process.cwd(), 'scrash');
+      assert.equal(goal?.status, 'active');
+      const written = goalTestCoordinate(process.cwd()).commandSync({
+        op: 'state.put',
+        dimension: 'bro.work.goal.v1',
+        key: 'scrash',
+        value: { goal: { ...goal, status: 'cleared' }, gateId: envelope.gateId },
+        actor: GOAL_TEST_ACTOR,
       });
-      assert.equal(gate.status, 'ok');
-      const gateOk = gate as Extract<typeof gate, { status: 'ok' }>;
-      assert.equal(gateOk.value.status, 'cancelled');
+      assert.equal(written.status, 'ok');
+      assert.equal(readGoal(process.cwd(), 'scrash')?.status, 'cleared');
+      assert.equal(
+        coordinateGateStatus({ dir: process.cwd(), gateId: envelope.gateId as string }),
+        'cancelled'
+      );
+    });
+  });
+
+  test('resume after terminal resolution creates a fresh pending gate', () => {
+    inRepo(() => {
+      capture(() => runGoalCommand(['reopen', 'me', '--session', 'sgate']));
+      const before = coordinateGoalEnvelope({ dir: process.cwd(), session: 'sgate' });
+      capture(() => runGoalCommand(['clear', '--session', 'sgate']));
+      capture(() => runGoalCommand(['resume', '--session', 'sgate']));
+      const after = coordinateGoalEnvelope({ dir: process.cwd(), session: 'sgate' });
+      assert.notEqual(after.gateId, before.gateId);
+      assert.equal(typeof after.gateId, 'string');
+      assert.equal(
+        coordinateGateStatus({ dir: process.cwd(), gateId: after.gateId as string }),
+        'pending'
+      );
     });
   });
 
@@ -333,7 +427,11 @@ describe('runGoalCommand', () => {
   test('pause then resume resets evals', () => {
     inRepo(() => {
       capture(() => runGoalCommand(['work', '--session', 's9']));
-      writeRaw(process.cwd(), 's9', { ...readGoal(process.cwd(), 's9'), evals: 7 });
+      writeRaw({
+        dir: process.cwd(),
+        session: 's9',
+        rec: { ...readGoal(process.cwd(), 's9'), evals: 7 },
+      });
       capture(() => runGoalCommand(['pause', '--session', 's9']));
       assert.equal(readGoal(process.cwd(), 's9')?.status, 'paused');
       capture(() => runGoalCommand(['resume', '--session', 's9']));

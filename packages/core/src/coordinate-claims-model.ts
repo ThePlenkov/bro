@@ -51,37 +51,76 @@ export class RetryIndexMutation extends Error {
   }
 }
 
+/** Normalize implementation exceptions without losing failures that already
+ *  carry a coordinate/claim-plane code. */
+export function asCoordinateClaimError(error: unknown): CoordinateClaimError {
+  if (error instanceof CoordinateClaimError) return error;
+  return new CoordinateClaimError(
+    'unavailable',
+    error instanceof Error ? error.message : String(error)
+  );
+}
+
+/** A release racing expiry/another cleanup pass is already released for all
+ *  practical purposes; every other failure must surface. */
+export const TOLERATED_LEASE_RELEASE_MISS: ReadonlySet<string> = new Set(['not_found', 'conflict']);
+
 type RowValidator = (row: Record<string, unknown>) => boolean;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function fieldValue(row: Record<string, unknown>, name: string): unknown {
-  return Object.getOwnPropertyDescriptor(row, name)?.value;
+type FieldKind = 'string' | 'boolean' | 'number' | 'optional-string' | 'optional-number';
+
+interface FieldRule {
+  name: string;
+  kind: FieldKind;
 }
 
-function stringField(name: string): RowValidator {
-  return row => typeof fieldValue(row, name) === 'string';
+function optionalValue(value: unknown): boolean {
+  return value === undefined || value === null;
 }
 
-function booleanField(name: string): RowValidator {
-  return row => typeof fieldValue(row, name) === 'boolean';
+function validOptionalField(value: unknown, kind: FieldKind): boolean {
+  if (!optionalValue(value)) {
+    return kind === 'optional-string'
+      ? typeof value === 'string'
+      : typeof value === 'number' && Number.isFinite(value);
+  }
+  return true;
 }
 
-function numberField(name: string): RowValidator {
-  return row => typeof fieldValue(row, name) === 'number';
+function validField(row: Record<string, unknown>, rule: FieldRule): boolean {
+  const value = Object.getOwnPropertyDescriptor(row, rule.name)?.value;
+  if (rule.kind === 'optional-string' || rule.kind === 'optional-number') {
+    return validOptionalField(value, rule.kind);
+  }
+  if (rule.kind === 'string') return typeof value === 'string';
+  return rule.kind === 'boolean' ? typeof value === 'boolean' : typeof value === 'number';
 }
 
-const STORED_ROW_VALIDATORS: readonly RowValidator[] = [
-  stringField('resource'),
-  stringField('host'),
-  stringField('sid'),
-  booleanField('exclusive'),
-  numberField('claimedAt'),
-  stringField('leaseKey'),
-  stringField('token'),
+function validatorFor(rule: FieldRule): RowValidator {
+  return row => validField(row, rule);
+}
+
+const STORED_ROW_RULES: readonly FieldRule[] = [
+  { name: 'resource', kind: 'string' },
+  { name: 'host', kind: 'string' },
+  { name: 'sid', kind: 'string' },
+  { name: 'exclusive', kind: 'boolean' },
+  { name: 'claimedAt', kind: 'number' },
+  { name: 'leaseKey', kind: 'string' },
+  { name: 'token', kind: 'string' },
+  { name: 'project', kind: 'optional-string' },
+  { name: 'leaseUntil', kind: 'optional-number' },
+  { name: 'pid', kind: 'optional-number' },
+  { name: 'pidStart', kind: 'optional-string' },
+  { name: 'ttlMs', kind: 'optional-number' },
+  { name: 'detail', kind: 'optional-string' },
 ];
+
+const STORED_ROW_VALIDATORS: readonly RowValidator[] = STORED_ROW_RULES.map(validatorFor);
 
 function validStoredRowShape(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && STORED_ROW_VALIDATORS.every(valid => valid(value));
@@ -145,10 +184,17 @@ export interface ClaimSessionKey {
   sid: string;
 }
 
+export interface ClaimSessionLiveness {
+  state: string;
+  lastSeen: number;
+}
+
 export interface LivenessProbe {
   now: number;
   pidAliveFn?: (pid: number, pidStart?: string) => boolean;
   fallbackPidAlive: (pid: number, pidStart?: string) => boolean;
+  session?: ClaimSessionLiveness;
+  bootTimeMs?: number;
 }
 
 export function sameSession(row: ClaimSessionKey, session: ClaimSessionKey): boolean {
@@ -160,9 +206,34 @@ function deadPid(row: StoredClaimRow, probe: LivenessProbe): boolean {
   return !(probe.pidAliveFn ?? probe.fallbackPidAlive)(row.pid, row.pidStart ?? undefined);
 }
 
+const CLAIM_SESSION_FRESH_MS = 24 * 60 * 60 * 1000;
+
+function deadSession(probe: LivenessProbe): boolean {
+  const session = probe.session;
+  if (session === undefined) return false;
+  if (session.state === 'ended' || session.state === 'interrupted') return true;
+  return (
+    session.state === 'live' &&
+    probe.bootTimeMs !== undefined &&
+    session.lastSeen < probe.bootTimeMs
+  );
+}
+
+function freshSession(probe: LivenessProbe): boolean {
+  return (
+    probe.session !== undefined && probe.session.lastSeen >= probe.now - CLAIM_SESSION_FRESH_MS
+  );
+}
+
 export function live(row: StoredClaimRow, probe: LivenessProbe): boolean {
-  if (deadPid(row, probe)) return false;
-  return row.leaseUntil === null || row.leaseUntil > probe.now;
+  if (deadSession(probe) || deadPid(row, probe)) return false;
+  // A provably live holder pid is the stronger legacy liveness proof: it
+  // survives TTL expiry because its hook/heartbeat path is expected to renew.
+  if (typeof row.pid === 'number') return true;
+  if (row.leaseUntil === null || row.leaseUntil > probe.now) return true;
+  // Legacy heartbeat freshness keeps a pid-less row alive past its nominal
+  // TTL; without a fresh session row the expiry is authoritative.
+  return freshSession(probe);
 }
 
 export function blocks(row: StoredClaimRow, session: ClaimSessionKey, exclusive: boolean): boolean {

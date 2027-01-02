@@ -5,8 +5,9 @@
  */
 import type { Lease } from './coordinate-facade.ts';
 import type { CoordinateFacade } from './coordinate-runtime.ts';
-import type { Actor } from './work-envelope.ts';
+import type { Actor, CommandResult } from './work-envelope.ts';
 import {
+  asCoordinateClaimError,
   CoordinateClaimError,
   type ClaimsIndex,
   type IndexMutation,
@@ -14,6 +15,7 @@ import {
   parseIndex,
   RetryIndexMutation,
   type StoredClaimRow,
+  TOLERATED_LEASE_RELEASE_MISS,
 } from './coordinate-claims-model.ts';
 
 const CLAIMS_DIMENSION = 'bro.fleet.claims.v1';
@@ -21,6 +23,8 @@ const CLAIMS_INDEX_KEY = 'index';
 const CLAIMS_INDEX_LEASE_KEY = 'bro.fleet.claims.v1.index';
 const CLAIMS_INDEX_LEASE_TTL_MS = 5_000;
 const CLAIMS_INDEX_WAIT_MS = 5_500;
+const CLAIMS_INDEX_RETRY_MS = 25;
+const CLAIMS_INDEX_MAX_ATTEMPTS = Math.ceil(CLAIMS_INDEX_WAIT_MS / CLAIMS_INDEX_RETRY_MS) + 1;
 const INDEX_WRITE_RETRIES = 8;
 const INDEX_RETRY = Symbol('claims-index-retry');
 
@@ -29,7 +33,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function backoff(attempt: number): Promise<void> {
-  return sleep(25 * (attempt + 1));
+  return sleep(CLAIMS_INDEX_RETRY_MS * (attempt + 1));
 }
 
 export function lockActor(): Actor {
@@ -101,17 +105,31 @@ async function acquireIndexLease(
   actor: Actor
 ): Promise<IndexLeaseAcquisition> {
   const started = Date.now();
-  for (;;) {
-    const acquired = await coordinate.command({
-      op: 'lease.acquire',
-      key: CLAIMS_INDEX_LEASE_KEY,
-      ttlMs: CLAIMS_INDEX_LEASE_TTL_MS,
-      actor,
-    });
+  for (let attempt = 0; attempt < CLAIMS_INDEX_MAX_ATTEMPTS; attempt += 1) {
+    let acquired: CommandResult<Lease>;
+    try {
+      acquired = await coordinate.command({
+        op: 'lease.acquire',
+        key: CLAIMS_INDEX_LEASE_KEY,
+        ttlMs: CLAIMS_INDEX_LEASE_TTL_MS,
+        actor,
+      });
+    } catch (error) {
+      throw asCoordinateClaimError(error);
+    }
     if (acquired.status === 'ok') return { lease: acquired.value };
     const conflict = indexLeaseConflict(acquired.error.code, acquired.error.message, started);
     if (conflict !== undefined) return { conflict };
-    await sleep(25);
+    await sleep(CLAIMS_INDEX_RETRY_MS);
+  }
+  return {
+    conflict: new CoordinateClaimError('conflict', 'claims index lease wait exhausted'),
+  };
+}
+
+function checkIndexLeaseRelease(result: CommandResult<unknown>): void {
+  if (result.status === 'error' && !TOLERATED_LEASE_RELEASE_MISS.has(result.error.code)) {
+    throw new CoordinateClaimError(result.error.code, result.error.message);
   }
 }
 
@@ -120,12 +138,30 @@ async function releaseIndexLease(
   lease: Lease,
   actor: Actor
 ): Promise<void> {
-  await coordinate.command({
-    op: 'lease.release',
-    key: CLAIMS_INDEX_LEASE_KEY,
-    token: lease.token,
-    actor,
-  });
+  try {
+    const released = await coordinate.command({
+      op: 'lease.release',
+      key: CLAIMS_INDEX_LEASE_KEY,
+      token: lease.token,
+      actor,
+    });
+    checkIndexLeaseRelease(released);
+  } catch (error) {
+    throw asCoordinateClaimError(error);
+  }
+}
+
+async function releaseAfterOperationFailure(
+  coordinate: CoordinateFacade,
+  lease: Lease,
+  actor: Actor
+): Promise<void> {
+  try {
+    await releaseIndexLease(coordinate, lease, actor);
+  } catch {
+    // The operation's failure is primary. This lease is short-lived, so a
+    // secondary cleanup failure converges at expiry instead of masking it.
+  }
 }
 
 async function withIndexLock<T>(
@@ -138,11 +174,15 @@ async function withIndexLock<T>(
   if (acquisition.lease === undefined) {
     throw new CoordinateClaimError('unavailable', 'claims index lease did not resolve');
   }
+  let result: T;
   try {
-    return await operation(actor);
-  } finally {
-    await releaseIndexLease(coordinate, acquisition.lease, actor);
+    result = await operation(actor);
+  } catch (error) {
+    await releaseAfterOperationFailure(coordinate, acquisition.lease, actor);
+    throw error;
   }
+  await releaseIndexLease(coordinate, acquisition.lease, actor);
+  return result;
 }
 
 /** Ensure the index row exists. This lease protects only compare-and-create;

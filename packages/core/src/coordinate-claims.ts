@@ -27,15 +27,19 @@ import {
   actorFor,
   claimIndexMutation,
   releaseCreatedRowLease,
+  sessionLivenessMap,
   sweepRows,
+  type SessionLivenessLookup,
 } from './coordinate-claims-lease.ts';
 import {
+  asCoordinateClaimError,
   CoordinateClaimError,
   type IndexMutation,
   type RowLeaseState,
   sameSession,
   type StoredClaimRow,
   stripLease,
+  TOLERATED_LEASE_RELEASE_MISS,
 } from './coordinate-claims-model.ts';
 import { ledgerDbPath } from './ledger-store.ts';
 import type { TaskCommandImplementation } from './task-facade.ts';
@@ -46,7 +50,6 @@ import type { ImplResult } from './work-envelope.ts';
  *  silently inventing a non-expiring lease primitive the facade lacks. */
 const NO_EXPIRY_LEASE_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const TASK_PREFIX = 'task:';
-const TOLERATED_RELEASE_MISS = new Set(['not_found', 'conflict']);
 
 type ClaimSession = Parameters<ClaimFacade['claim']>[1];
 
@@ -57,6 +60,14 @@ export interface CoordinateClaimsOptions {
    *  Preserve that delegation exactly; coordinate leases govern the resource
    *  URI families this pilot actually migrates. */
   taskClaims?: Pick<ClaimFacade, 'claim' | 'release'>;
+  /** Session-metadata enrichment seam. The coordinate plane does not own the
+   *  session ledger, but the legacy claim contract defaults row.project from
+   *  the claimant's session row when the caller did not pass one. */
+  projectForSession?: (session: ClaimSession) => Promise<string | null | undefined>;
+  /** Minimal ledger-liveness projection used to preserve the legacy release
+   *  rules without making the coordinate plane own session storage. */
+  sessionFor?: SessionLivenessLookup;
+  bootTimeMs?: () => number;
   now?: () => number;
   pidAliveFn?: (pid: number, pidStart?: string) => boolean;
 }
@@ -72,9 +83,13 @@ function taskId(resource: string): string {
 async function taskResult(
   result: ImplResult<unknown> | Promise<ImplResult<unknown>>
 ): Promise<void> {
-  const resolved = await result;
-  if (resolved.status === 'error') {
-    throw new CoordinateClaimError(resolved.error.code, resolved.error.message);
+  try {
+    const resolved = await result;
+    if (resolved.status === 'error') {
+      throw new CoordinateClaimError(resolved.error.code, resolved.error.message);
+    }
+  } catch (error) {
+    throw asCoordinateClaimError(error);
   }
 }
 
@@ -120,32 +135,30 @@ async function releaseTask(
   );
 }
 
-type TaskResourceInput = {
+interface TaskResourceInput {
   options: CoordinateClaimsOptions;
   uri: string;
   session: ClaimSession;
-} & (
-  | { op: 'claim'; claimOptions: ClaimOptions }
-  | { op: 'release'; releaseOptions: ClaimReleaseOptions }
-);
+}
 
-function typedTaskFallback(input: TaskResourceInput): Promise<ClaimResult | void> {
-  if (input.op === 'claim') {
-    return claimTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
+function claimTaskResource(
+  input: TaskResourceInput,
+  claimOptions: ClaimOptions
+): Promise<ClaimResult> {
+  if (input.options.taskClaims !== undefined) {
+    return input.options.taskClaims.claim(input.uri, input.session, claimOptions);
+  }
+  return claimTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
+}
+
+function releaseTaskResource(
+  input: TaskResourceInput,
+  releaseOptions: ClaimReleaseOptions
+): Promise<void> {
+  if (input.options.taskClaims !== undefined) {
+    return input.options.taskClaims.release(input.uri, input.session, releaseOptions);
   }
   return releaseTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
-}
-
-function delegatedTask(input: TaskResourceInput): Promise<ClaimResult | void> | undefined {
-  if (input.options.taskClaims === undefined) return undefined;
-  if (input.op === 'claim') {
-    return input.options.taskClaims.claim(input.uri, input.session, input.claimOptions);
-  }
-  return input.options.taskClaims.release(input.uri, input.session, input.releaseOptions);
-}
-
-function taskResource(input: TaskResourceInput): Promise<ClaimResult | void> {
-  return delegatedTask(input) ?? typedTaskFallback(input);
 }
 
 interface ResourceClaimInput {
@@ -168,6 +181,8 @@ function mutationInput(input: ResourceClaimInput, leaseState: RowLeaseState) {
     claimOptions: input.claimOptions,
     now: input.now,
     pidAliveFn: input.options.pidAliveFn,
+    sessionFor: input.options.sessionFor,
+    bootTimeMs: input.options.bootTimeMs,
     leaseState,
   };
 }
@@ -183,7 +198,14 @@ async function claimResource(input: ResourceClaimInput): Promise<ClaimResult> {
     if (!outcome.ok) await releaseCreatedLease();
     return outcome;
   } catch (error) {
-    await releaseCreatedLease();
+    try {
+      await releaseCreatedLease();
+    } catch (releaseError) {
+      throw new AggregateError(
+        [error, releaseError],
+        'claim failed and created-lease cleanup failed'
+      );
+    }
     throw error;
   }
 }
@@ -202,26 +224,30 @@ interface ReleaseInput {
 
 function failedLeaseRelease(result: ImplResult<unknown>): boolean {
   if (result.status !== 'error') return false;
-  return !TOLERATED_RELEASE_MISS.has(result.error.code);
+  return !TOLERATED_LEASE_RELEASE_MISS.has(result.error.code);
 }
 
 async function releaseRowLease(row: StoredClaimRow, input: ReleaseInput): Promise<void> {
-  const released = await input.coordinate.command({
-    op: 'lease.release',
-    key: row.leaseKey,
-    token: row.token,
-    actor: actorFor(input.session.host, input.session.sid),
-  });
-  if (failedLeaseRelease(released)) {
-    const failure = released as Extract<ImplResult<unknown>, { status: 'error' }>;
-    throw new CoordinateClaimError(failure.error.code, failure.error.message);
+  try {
+    const released = await input.coordinate.command({
+      op: 'lease.release',
+      key: row.leaseKey,
+      token: row.token,
+      actor: actorFor(input.session.host, input.session.sid),
+    });
+    if (failedLeaseRelease(released)) {
+      const failure = released as Extract<ImplResult<unknown>, { status: 'error' }>;
+      throw new CoordinateClaimError(failure.error.code, failure.error.message);
+    }
+  } catch (error) {
+    throw asCoordinateClaimError(error);
   }
 }
 
 async function releaseIndexMutation(
   input: ReleaseInput,
   storedRows: StoredClaimRow[]
-): Promise<IndexMutation<void>> {
+): Promise<IndexMutation<undefined>> {
   const row = storedRows.find(
     candidate => candidate.resource === input.uri && sameSession(candidate, input.session)
   );
@@ -242,6 +268,18 @@ function claimListFilters(row: ClaimRow, q: ClaimQuery): boolean {
   return q.resource === undefined || row.resource.startsWith(q.resource);
 }
 
+async function resourceClaimOptions(
+  options: CoordinateClaimsOptions,
+  session: ClaimSession,
+  claimOptions: ClaimOptions
+): Promise<ClaimOptions> {
+  if (claimOptions.project !== undefined || options.projectForSession === undefined) {
+    return claimOptions;
+  }
+  const project = await options.projectForSession(session);
+  return project === null || project === undefined ? claimOptions : { ...claimOptions, project };
+}
+
 /** ClaimFacade over coordinate leases/state. The public behavior is the
  *  existing claim contract; the storage and exclusion path is BRO-71 typed. */
 export function createClaimsFacadeFromCoordinate(options: CoordinateClaimsOptions): ClaimFacade {
@@ -251,60 +289,82 @@ export function createClaimsFacadeFromCoordinate(options: CoordinateClaimsOption
       const uri = resource.trim();
       validateClaimInput(uri, session);
       if (uri.startsWith(TASK_PREFIX)) {
-        return taskResource({
-          options,
-          uri,
-          session,
-          op: 'claim',
-          claimOptions: o,
-        }) as Promise<ClaimResult>;
+        return claimTaskResource({ options, uri, session }, o);
       }
-      return claimResource({ options, uri, session, claimOptions: o, now });
+      const claimOptions = await resourceClaimOptions(options, session, o);
+      return claimResource({ options, uri, session, claimOptions, now });
     },
 
     async release(resource, session, releaseOptions: ClaimReleaseOptions = {}) {
       const uri = resource.trim();
       if (uri === '') return;
       if (uri.startsWith(TASK_PREFIX)) {
-        await taskResource({ options, uri, session, op: 'release', releaseOptions });
+        await releaseTaskResource({ options, uri, session }, releaseOptions);
         return;
       }
       const input = { coordinate: options.coordinate, uri, session };
-      await mutateIndex<void>(options.coordinate, storedRows =>
-        releaseIndexMutation(input, storedRows)
-      );
+      await mutateIndex(options.coordinate, storedRows => releaseIndexMutation(input, storedRows));
     },
 
     async list(q: ClaimQuery = {}) {
       const snapshot = await readIndex(options.coordinate, lockActor());
-      return sweepRows(snapshot.rows, now, options.pidAliveFn)
+      const sessions = await sessionLivenessMap(snapshot.rows, options.sessionFor);
+      return sweepRows({
+        rows: snapshot.rows,
+        now,
+        ...(options.pidAliveFn !== undefined ? { pidAliveFn: options.pidAliveFn } : {}),
+        ...(sessions !== undefined ? { sessions } : {}),
+        ...(options.bootTimeMs !== undefined ? { bootTimeMs: options.bootTimeMs() } : {}),
+      })
         .liveRows.map(stripLease)
         .filter(row => claimListFilters(row, q));
     },
   };
 }
 
+/** Convert the claim-plane epoch-ms test clock to the backend's Date clock. */
+function backendClock(now: (() => number) | undefined): (() => Date) | undefined {
+  return now === undefined ? undefined : () => new Date(now());
+}
+
 /** Production composition root for the pilot. It instantiates the locked
  *  reference work plugin once and exposes only ClaimFacade to the command. */
 export function createCoordinateClaimsFacade(
   options: Omit<CoordinateFacadeOptions, 'now'> &
-    Pick<CoordinateClaimsOptions, 'now' | 'pidAliveFn' | 'taskClaims'> = {}
+    Pick<
+      CoordinateClaimsOptions,
+      'now' | 'pidAliveFn' | 'taskClaims' | 'projectForSession' | 'sessionFor' | 'bootTimeMs'
+    > = {}
 ): ClaimFacade {
-  const { now: claimNow, pidAliveFn, taskClaims, ...backendOptions } = options;
+  const {
+    now: claimNow,
+    pidAliveFn,
+    taskClaims,
+    projectForSession,
+    sessionFor,
+    bootTimeMs,
+    ...backendOptions
+  } = options;
   const store =
     backendOptions.beadsDir === undefined && backendOptions.cwd === undefined
       ? { ...backendOptions, beadsDir: join(dirname(ledgerDbPath()), 'coordinate-claims') }
       : backendOptions;
-  const implementations = createReferenceWorkImplementations(store);
+  const implementations = createReferenceWorkImplementations({
+    ...store,
+    now: backendClock(claimNow),
+  });
   const coordinate = createCoordinateFacadeFromImplementation(implementations.coordinateCommand, {
-    implementation: options.implementationRef ?? BD_BACKEND_PLUGIN_REF,
-    backend: options.backend ?? BD_BACKEND_ID,
+    implementation: BD_BACKEND_PLUGIN_REF,
+    backend: BD_BACKEND_ID,
   });
   return createClaimsFacadeFromCoordinate({
     coordinate,
     taskCommand: implementations.taskCommand,
-    ...(taskClaims !== undefined ? { taskClaims } : {}),
-    ...(claimNow !== undefined ? { now: claimNow } : {}),
-    ...(pidAliveFn !== undefined ? { pidAliveFn } : {}),
+    taskClaims,
+    projectForSession,
+    sessionFor,
+    bootTimeMs,
+    now: claimNow,
+    pidAliveFn,
   });
 }

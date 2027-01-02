@@ -36,12 +36,13 @@ import {
 } from './claims.ts';
 import { createCoordinateClaimsFacade } from './coordinate-claims.ts';
 import { resolveHookSpoolPath } from './hook-spool.ts';
-import type { SessionKey, SessionRow } from './ledger.ts';
+import type { LedgerFacade, SessionKey, SessionRow } from './ledger.ts';
 import {
   type ClaimDbRow,
   drainIntoStore,
   type LedgerStore,
   ledgerDbPath,
+  ledgerFacade,
   openLedgerStore,
 } from './ledger-store.ts';
 import { pidAlive } from './proc.ts';
@@ -478,6 +479,32 @@ export function createTaskClaimDelegate(
   return legacyClaimsFacade(opts);
 }
 
+async function ledgerSessionRow(
+  ledger: LedgerFacade,
+  session: SessionKey
+): Promise<SessionRow | undefined> {
+  return (await ledger.sessions({ host: session.host, sid: session.sid })).at(0);
+}
+
+async function ledgerProjectForSession(
+  ledger: LedgerFacade,
+  session: SessionKey
+): Promise<string | null | undefined> {
+  return (await ledgerSessionRow(ledger, session))?.project;
+}
+
+async function ledgerLivenessForSession(
+  ledger: LedgerFacade,
+  session: SessionKey
+): Promise<{ state: string; lastSeen: number } | undefined> {
+  const row = await ledgerSessionRow(ledger, session);
+  return row === undefined ? undefined : { state: row.state, lastSeen: row.lastSeen };
+}
+
+function defaultBootTimeMs(): number {
+  return Date.now() - Math.floor(uptime() * 1000);
+}
+
 /** Default production claims provider. Explicit dbPath remains the legacy
  *  sqlite test/store seam; otherwise non-task resource claims use the BRO-71
  *  coordinate lease/state implementation. The task-plane delegate above is
@@ -488,13 +515,18 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
     return legacyClaimsFacade(opts);
   }
   const env = opts.env ?? process.env;
+  const dbPath = ledgerDbPath(env);
+  const ledger = ledgerFacade({ env, dbPath });
   return createCoordinateClaimsFacade({
-    beadsDir: join(dirname(ledgerDbPath(env)), 'coordinate-claims'),
+    beadsDir: join(dirname(dbPath), 'coordinate-claims'),
     taskClaims: createTaskClaimDelegate({
       ...opts,
       env,
-      dbPath: ledgerDbPath(env),
+      dbPath,
     }),
+    projectForSession: session => ledgerProjectForSession(ledger, session),
+    sessionFor: session => ledgerLivenessForSession(ledger, session),
+    bootTimeMs: opts.bootTimeMs ?? defaultBootTimeMs,
     ...(opts.now !== undefined ? { now: opts.now } : {}),
     ...(opts.pidAliveFn !== undefined ? { pidAliveFn: opts.pidAliveFn } : {}),
   });

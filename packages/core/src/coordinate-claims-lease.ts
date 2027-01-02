@@ -10,8 +10,10 @@ type ClaimSession = Parameters<ClaimFacade['claim']>[1];
 import type { Lease } from './coordinate-facade.ts';
 import type { CoordinateFacade } from './coordinate-runtime.ts';
 import {
+  asCoordinateClaimError,
   blocks,
   CoordinateClaimError,
+  type ClaimSessionLiveness,
   type IndexMutation,
   live,
   RetryIndexMutation,
@@ -19,6 +21,7 @@ import {
   sameSession,
   type StoredClaimRow,
   stripLease,
+  TOLERATED_LEASE_RELEASE_MISS,
 } from './coordinate-claims-model.ts';
 import { pidAlive } from './proc.ts';
 import type { Actor } from './work-envelope.ts';
@@ -28,23 +31,56 @@ export function actorFor(host: string, sid: string): Actor {
 }
 
 function leaseKeyFor(resource: string, host: string, sid: string): string {
-  const digest = createHash('sha256').update(`${resource}\0${host}\0${sid}`, 'utf8').digest('hex');
+  const digest = createHash('sha256')
+    .update(JSON.stringify([resource, host, sid]), 'utf8')
+    .digest('hex');
   return `bro.fleet.claim.${digest}`;
 }
 
-export function sweepRows(
-  rows: StoredClaimRow[],
-  now: () => number,
-  pidAliveFn: ((pid: number, pidStart?: string) => boolean) | undefined
-): { liveRows: StoredClaimRow[]; changed: boolean } {
-  const liveRows = rows.filter(row =>
+export interface SweepRowsInput {
+  rows: StoredClaimRow[];
+  now: () => number;
+  pidAliveFn?: (pid: number, pidStart?: string) => boolean;
+  sessions?: ReadonlyMap<string, ClaimSessionLiveness>;
+  bootTimeMs?: number;
+}
+
+function sessionKey(host: string, sid: string): string {
+  return JSON.stringify([host, sid]);
+}
+
+export function sweepRows(input: SweepRowsInput): { liveRows: StoredClaimRow[]; changed: boolean } {
+  const liveRows = input.rows.filter(row =>
     live(row, {
-      now: now(),
-      ...(pidAliveFn !== undefined ? { pidAliveFn } : {}),
+      now: input.now(),
+      ...(input.pidAliveFn !== undefined ? { pidAliveFn: input.pidAliveFn } : {}),
       fallbackPidAlive: pidAlive,
+      ...(input.sessions?.get(sessionKey(row.host, row.sid)) !== undefined
+        ? { session: input.sessions.get(sessionKey(row.host, row.sid)) }
+        : {}),
+      ...(input.bootTimeMs !== undefined ? { bootTimeMs: input.bootTimeMs } : {}),
     })
   );
-  return { liveRows, changed: liveRows.length !== rows.length };
+  return { liveRows, changed: liveRows.length !== input.rows.length };
+}
+
+export type SessionLivenessLookup = (
+  session: ClaimSession
+) => Promise<ClaimSessionLiveness | null | undefined>;
+
+export async function sessionLivenessMap(
+  rows: StoredClaimRow[],
+  lookup: SessionLivenessLookup | undefined
+): Promise<ReadonlyMap<string, ClaimSessionLiveness> | undefined> {
+  if (lookup === undefined) return undefined;
+  const unique = [...new Map(rows.map(row => [sessionKey(row.host, row.sid), row] as const))];
+  const entries = await Promise.all(
+    unique.map(async ([key, row]) => {
+      const session = await lookup({ host: row.host, sid: row.sid });
+      return session === null || session === undefined ? undefined : ([key, session] as const);
+    })
+  );
+  return new Map(entries.filter(entry => entry !== undefined));
 }
 
 interface RowLeaseRequest {
@@ -105,13 +141,20 @@ export async function releaseCreatedRowLease(
   state: RowLeaseState
 ): Promise<void> {
   if (!state.createdLease || state.lease === undefined) return;
-  await coordinate.command({
-    op: 'lease.release',
-    key: state.lease.key,
-    token: state.lease.token,
-    actor: actorFor(session.host, session.sid),
-  });
-  state.createdLease = false;
+  try {
+    const released = await coordinate.command({
+      op: 'lease.release',
+      key: state.lease.key,
+      token: state.lease.token,
+      actor: actorFor(session.host, session.sid),
+    });
+    if (released.status === 'error' && !TOLERATED_LEASE_RELEASE_MISS.has(released.error.code)) {
+      throw new CoordinateClaimError(released.error.code, released.error.message);
+    }
+    state.createdLease = false;
+  } catch (error) {
+    throw asCoordinateClaimError(error);
+  }
 }
 
 export interface ClaimMutationInput {
@@ -124,17 +167,20 @@ export interface ClaimMutationInput {
   claimOptions: ClaimOptions;
   now: () => number;
   pidAliveFn: ((pid: number, pidStart?: string) => boolean) | undefined;
+  sessionFor: SessionLivenessLookup | undefined;
+  bootTimeMs: (() => number) | undefined;
   leaseState: RowLeaseState;
 }
 
 function blockedMutation(
-  storedRows: StoredClaimRow[],
-  blocker: StoredClaimRow
+  rows: StoredClaimRow[],
+  blocker: StoredClaimRow,
+  write: boolean
 ): IndexMutation<ClaimResult> {
   return {
-    rows: storedRows,
+    rows,
     result: { ok: false, conflict: stripLease(blocker) } satisfies ClaimResult,
-    write: false,
+    write,
   };
 }
 
@@ -162,11 +208,24 @@ function leaseMutationError(error: unknown, existing: StoredClaimRow | undefined
   return error instanceof Error ? error : new Error(String(error));
 }
 
+function reusableCreatedLease(state: RowLeaseState, existing: StoredClaimRow | undefined): boolean {
+  return state.lease !== undefined && existing === undefined && state.createdLease;
+}
+
+function staleHeartbeatLease(state: RowLeaseState, existing: StoredClaimRow | undefined): boolean {
+  return state.lease !== undefined && existing === undefined && !state.createdLease;
+}
+
 async function ensureMutationLease(
   input: ClaimMutationInput,
   existing: StoredClaimRow | undefined
 ): Promise<void> {
-  if (input.leaseState.lease !== undefined && existing === undefined) return;
+  // A lease carried across a CAS retry is safe to republish only when this
+  // mutation created it for a row that was never committed. If it began as a
+  // heartbeat of an indexed row and that row disappeared, the disappearing
+  // row may already have released the lease: acquire a fresh fence instead.
+  if (reusableCreatedLease(input.leaseState, existing)) return;
+  if (staleHeartbeatLease(input.leaseState, existing)) input.leaseState.lease = undefined;
   try {
     input.leaseState.lease = await acquireRowLease({
       coordinate: input.coordinate,
@@ -197,7 +256,7 @@ function recordedTtl(requestedTtl: number): number | null {
 function projectFallback(resource: string): string | null {
   if (!resource.startsWith('role:')) return null;
   const at = resource.lastIndexOf('@');
-  return at >= 0 ? resource.slice(at + 1) : null;
+  return at > 'role:'.length ? resource.slice(at + 1) : null;
 }
 
 function buildClaimRow(
@@ -251,6 +310,35 @@ function successfulMutation(
   };
 }
 
+function sweptRows(before: StoredClaimRow[], after: StoredClaimRow[]): StoredClaimRow[] {
+  return before.filter(row => !after.includes(row));
+}
+
+async function releaseSweptRowLeases(
+  coordinate: CoordinateFacade,
+  rows: StoredClaimRow[]
+): Promise<void> {
+  try {
+    for (const row of rows) {
+      const released = await coordinate.command({
+        op: 'lease.release',
+        key: row.leaseKey,
+        token: row.token,
+        // The row is already proven dead by claim-plane liveness evidence. Its
+        // stored owner identity is the only actor the lease backend will match;
+        // using it here is cleanup of that dead owner's lease, not authority
+        // delegation to the claimant.
+        actor: actorFor(row.host, row.sid),
+      });
+      if (released.status === 'error' && !TOLERATED_LEASE_RELEASE_MISS.has(released.error.code)) {
+        throw new CoordinateClaimError(released.error.code, released.error.message);
+      }
+    }
+  } catch (error) {
+    throw asCoordinateClaimError(error);
+  }
+}
+
 /** One index-mutation attempt for a resource claim. The outer CAS retry can
  *  rerun this after another writer commits; conflict policy is therefore
  *  re-read every attempt while the lease slot carries the row lease forward. */
@@ -258,9 +346,18 @@ export async function claimIndexMutation(
   input: ClaimMutationInput,
   storedRows: StoredClaimRow[]
 ): Promise<IndexMutation<ClaimResult>> {
-  const rows = sweepRows(storedRows, input.now, input.pidAliveFn).liveRows;
+  const sessions = await sessionLivenessMap(storedRows, input.sessionFor);
+  const sweep = sweepRows({
+    rows: storedRows,
+    now: input.now,
+    ...(input.pidAliveFn !== undefined ? { pidAliveFn: input.pidAliveFn } : {}),
+    ...(sessions !== undefined ? { sessions } : {}),
+    ...(input.bootTimeMs !== undefined ? { bootTimeMs: input.bootTimeMs() } : {}),
+  });
+  await releaseSweptRowLeases(input.coordinate, sweptRows(storedRows, sweep.liveRows));
+  const rows = sweep.liveRows;
   const match = matchingClaimRows(rows, input);
-  if (match.blocker !== undefined) return blockedMutation(storedRows, match.blocker);
+  if (match.blocker !== undefined) return blockedMutation(rows, match.blocker, sweep.changed);
   await ensureMutationLease(input, match.existing);
   return successfulMutation(rows, input, match.existing);
 }

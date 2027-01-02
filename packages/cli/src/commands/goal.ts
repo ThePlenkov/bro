@@ -183,19 +183,25 @@ function readLegacyGoal(dir: string, session: string): GoalRecord | null {
 }
 
 const GOAL_STATE_DIMENSION = 'bro.work.goal.v1';
-const coordinateFacades = new Map<string, ReturnType<typeof createCoordinateFacade>>();
-
 interface CoordinateGoalState {
   goal: GoalRecord | null;
   gateId?: string;
 }
 
+function coordinateStoreRoot(dir: string): string | null {
+  const root = goalDir(dir);
+  return root === null ? null : join(root, 'coordinate-store');
+}
+
 function goalCoordinate(dir: string): ReturnType<typeof createCoordinateFacade> {
-  const cached = coordinateFacades.get(dir);
-  if (cached !== undefined) return cached;
-  const facade = createCoordinateFacade({ cwd: dir });
-  coordinateFacades.set(dir, facade);
-  return facade;
+  const storeRoot = coordinateStoreRoot(dir);
+  if (storeRoot === null) {
+    throw new Error('not inside a git worktree — goal state needs the common git dir');
+  }
+  // Goal state is repository-scoped even when BEADS_DIR points at a shared
+  // task store. The facade still owns every state/gate operation; this root
+  // only supplies the same repository boundary the legacy files had.
+  return createCoordinateFacade({ cwd: dir, beadsDir: storeRoot });
 }
 
 function goalActor(session: string): { kind: 'agent'; id: string; session: string } {
@@ -219,7 +225,18 @@ function parseCoordinateGoalState(raw: unknown): CoordinateGoalState {
   return { goal: parseGoalRecord(row as Partial<GoalRecord>) };
 }
 
+function reconcileTerminalGoalGate(dir: string, session: string, state: CoordinateGoalState): void {
+  if (state.goal === null || state.gateId === undefined) return;
+  if (!terminalGoalStatus(state.goal.status)) return;
+  transitionGoalGate(dir, session, state.gateId, state.goal.status);
+}
+
 function readCoordinateGoalState(dir: string, session: string): CoordinateGoalState {
+  const storeRoot = coordinateStoreRoot(dir);
+  // A bare status read must not create repository coordination state as a
+  // side effect. Once a writer has created the root, reads stay typed.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- coordinateStoreRoot is bro's own repo-scoped goal store path; existence probe only
+  if (storeRoot === null || !existsSync(storeRoot)) return { goal: null };
   const result = goalCoordinate(dir).commandSync({
     op: 'state.get',
     dimension: GOAL_STATE_DIMENSION,
@@ -230,7 +247,12 @@ function readCoordinateGoalState(dir: string, session: string): CoordinateGoalSt
     if (result.error.code === 'not_found') return { goal: null };
     throw new Error(`goal coordinate state unavailable: ${result.error.message}`);
   }
-  return parseCoordinateGoalState(result.value.value);
+  const state = parseCoordinateGoalState(result.value.value);
+  // state and gate lifecycle are separate facade operations. If a crash
+  // lands between a terminal state write and its transition, the next typed
+  // read converges the durable gate instead of leaving it pending forever.
+  reconcileTerminalGoalGate(dir, session, state);
+  return state;
 }
 
 function writeCoordinateGoalState(dir: string, session: string, state: CoordinateGoalState): void {
@@ -269,13 +291,21 @@ function gateStatus(
   return result.value.status;
 }
 
-function createGoalGate(dir: string, session: string, goal: GoalRecord): string {
+function createGoalGate(
+  dir: string,
+  session: string,
+  goal: GoalRecord,
+  priorGateId: string | undefined
+): string {
   const result = goalCoordinate(dir).commandSync({
     op: 'gate.create',
     kind: 'human',
     target: {},
     actor: goalActor(session),
-    idempotencyKey: `bro.work.goal.v1:${session}:${goal.createdAt}`,
+    // The lineage seed makes retry/migration copies idempotent while a
+    // resumed/replaced goal after a terminal gate receives a fresh pending
+    // gate instead of replaying the terminal idempotency hit.
+    idempotencyKey: `bro.work.goal.v1:${session}:${goal.createdAt}:${priorGateId ?? 'initial'}`,
   });
   if (result.status === 'error') {
     throw new Error(`goal completion gate create failed: ${result.error.message}`);
@@ -293,7 +323,7 @@ function ensureGoalGate(
   gateId: string | undefined
 ): string {
   if (gateId !== undefined && gateStatus(dir, session, gateId) === 'pending') return gateId;
-  return createGoalGate(dir, session, goal);
+  return createGoalGate(dir, session, goal, gateId);
 }
 
 function transitionGoalGate(
@@ -350,10 +380,13 @@ function readCoordinateGoal(dir: string, session: string): GoalRecord | null {
  *  resolution still writes its normal terminal GoalRecord. */
 function clearCoordinateGoal(dir: string, session: string): void {
   const prior = readCoordinateGoalState(dir, session);
-  writeCoordinateGoalState(dir, session, { goal: null });
+  // Transition before tombstoning: if this operation fails, the seed remains
+  // available for a retry instead of losing the only gate id needed for
+  // recovery. Terminal transition is idempotent through the gate lifecycle.
   if (prior.gateId !== undefined) {
     transitionGoalGate(dir, session, prior.gateId, 'cleared');
   }
+  writeCoordinateGoalState(dir, session, { goal: null });
 }
 
 function removeLegacyGoal(dir: string, session: string): void {
@@ -363,18 +396,30 @@ function removeLegacyGoal(dir: string, session: string): void {
   }
 }
 
+function migrateLegacyGoal(dir: string, session: string): GoalRecord | null {
+  const legacy = readLegacyGoal(dir, session);
+  if (legacy === null) return null;
+  // Migration is a write, so it joins the same re-entrant goal critical
+  // section as set/pause/clear/eval. Re-read inside the lock: a completed
+  // concurrent writer may already have retired the file, and must not be
+  // overwritten by the stale record observed before locking.
+  return withGoalLock(dir, session, () => {
+    const current = readLegacyGoal(dir, session);
+    if (current === null) return null;
+    writeCanonicalGoal(dir, session, current);
+    removeLegacyGoal(dir, session);
+    return current;
+  });
+}
+
 export function readGoal(dir: string, session: string): GoalRecord | null {
+  if (goalDir(dir) === null) return null;
   // A legacy file is always migration input, even when canonical state
   // already exists: a concurrently running pre-migration bro can still write
   // one. Importing and retiring it preserves downgrade/interop truth without
   // letting the file remain a second writable store.
-  const legacy = readLegacyGoal(dir, session);
-  if (legacy !== null) {
-    writeCanonicalGoal(dir, session, legacy);
-    removeLegacyGoal(dir, session);
-    return legacy;
-  }
-  return readCoordinateGoal(dir, session);
+  const migrated = migrateLegacyGoal(dir, session);
+  return migrated ?? readCoordinateGoal(dir, session);
 }
 
 function writeGoal(dir: string, session: string, goal: GoalRecord): void {
@@ -682,7 +727,7 @@ function parseGoalArgs(argv: string[]): GoalArgs {
 
   const si = head.indexOf('--session');
   const ti = head.indexOf('--turns');
-  const valueOf = (i: number, flag: string): string => {
+  const flagValue = (i: number, flag: string): string => {
     const v = head[i + 1] as string | undefined;
     if (v === undefined || v.startsWith('--')) {
       console.error(`error: ${flag} requires a value`);
@@ -692,7 +737,7 @@ function parseGoalArgs(argv: string[]): GoalArgs {
   };
   let turns: number | undefined;
   if (ti >= 0) {
-    const n = Number(valueOf(ti, '--turns'));
+    const n = Number(flagValue(ti, '--turns'));
     if (!Number.isInteger(n) || n < 0) {
       console.error(
         `error: --turns expects a non-negative integer — got ${JSON.stringify(head[ti + 1])}`
@@ -704,7 +749,7 @@ function parseGoalArgs(argv: string[]): GoalArgs {
   const valueIdx = new Set([si, ti].filter(i => i >= 0).map(i => i + 1));
   const verbatim = tail.length > 0;
   return {
-    session: si >= 0 ? valueOf(si, '--session') : sessionFromEnv(process.env),
+    session: si >= 0 ? flagValue(si, '--session') : sessionFromEnv(process.env),
     turns,
     asJson: head.includes('--json'),
     positional: verbatim

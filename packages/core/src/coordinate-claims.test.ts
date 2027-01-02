@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createCoordinateClaimsFacade } from './coordinate-claims.ts';
 import { createCoordinateFacade } from './coordinate-runtime.ts';
+import { claimsFacade } from './claims-store.ts';
+import { ledgerFacade } from './ledger-store.ts';
+import { createEmptyLock, writeBroLockAtomic } from './bro-lock.ts';
+import { testGit } from './testkit.ts';
 import type { ClaimFacade } from './claims.ts';
 
 interface ClaimsFixture {
@@ -31,6 +35,30 @@ test('coordinate facade envelopes carry implementation provenance', async t => {
   assert.equal(typeof result.provenance.latencyMs, 'number');
 });
 
+test('locked external coordinate implementations and malformed locks fail loudly', t => {
+  const root = mkdtempSync(join(tmpdir(), 'bro-coordinate-lock-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  testGit(['init', '-q'], { cwd: root });
+  mkdirSync(join(root, '.bro'), { recursive: true });
+  writeFileSync(join(root, '.bro', 'bro.lock'), '{');
+  assert.throws(
+    () => createCoordinateFacade({ cwd: root, beadsDir: join(root, 'store') }),
+    /invalid bro\.lock/
+  );
+
+  const lock = createEmptyLock('test');
+  lock.slots['coordinate.command'] = {
+    mode: 'single',
+    active: ['@example/external'],
+    disabled: [],
+  };
+  writeBroLockAtomic(join(root, '.bro', 'bro.lock'), lock);
+  assert.throws(
+    () => createCoordinateFacade({ cwd: root, beadsDir: join(root, 'store') }),
+    /cannot load external work-facade plugins/
+  );
+});
+
 test('resource claims use coordinate leases/state across acquire, list, release', async t => {
   const fixture = realClaims(t);
   const session = { host: 'test', sid: 's1' };
@@ -44,6 +72,33 @@ test('resource claims use coordinate leases/state across acquire, list, release'
   assert.equal(typeof rows[0]?.leaseUntil, 'number');
   await fixture.claims.release('worktree:/tmp/resource', session);
   assert.deepEqual(await fixture.claims.list(), []);
+});
+
+test('session project fallback is stored and explicit project wins', async t => {
+  const fixture = realClaims(t);
+  const claims = createCoordinateClaimsFacade({
+    beadsDir: join(fixture.root, '.beads'),
+    projectForSession: async () => 'project-from-session',
+  });
+  const session = { host: 'test', sid: 'projected' };
+  assert.deepEqual(await claims.claim('worktree:/tmp/projected', session), { ok: true });
+  assert.equal((await claims.list({ project: 'project-from-session' })).length, 1);
+  assert.deepEqual(
+    await claims.claim('worktree:/tmp/explicit', session, { project: 'explicit-project' }),
+    { ok: true }
+  );
+  assert.equal((await claims.list({ project: 'explicit-project' })).length, 1);
+});
+
+test('the production composition reads the session-row project fallback', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'bro-coordinate-claims-production-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { HOME: root, XDG_STATE_HOME: join(root, 'state'), BRO_HOOK_SPOOL: '0' };
+  const session = { host: 'test', sid: 'ledger-projected' };
+  await ledgerFacade({ env }).registerSession?.({ ...session, project: 'ledger-project' });
+  const claims = claimsFacade({ env });
+  assert.deepEqual(await claims.claim('worktree:/tmp/ledger-projected', session), { ok: true });
+  assert.equal((await claims.list({ project: 'ledger-project' })).length, 1);
 });
 
 test('separate facade instances share the machine-scoped claim rows', async t => {
@@ -78,6 +133,54 @@ test('exclusive claims conflict, shared claims coexist, and same-session claims 
   );
   assert.equal((await fixture.claims.list({ resource: 'worktree:' })).length, 2);
   assert.equal(after?.claimedAt, before?.claimedAt);
+});
+
+test('a live holder pid survives TTL expiry while a dead pid is swept', async t => {
+  let clock = 1_000;
+  const fixture = realClaims(t);
+  const claims = createCoordinateClaimsFacade({
+    beadsDir: join(fixture.root, '.beads'),
+    now: () => clock,
+    pidAliveFn: pid => pid === 22,
+  });
+  const session = { host: 'test', sid: 'pid-liveness' };
+  await claims.claim('pr:dead', session, { ttlMs: 10, pid: 11 });
+  await claims.claim('pr:live', session, { ttlMs: 10, pid: 22 });
+  clock += 20;
+  assert.deepEqual(
+    (await claims.list({ resource: 'pr:' })).map(row => row.resource),
+    ['pr:live']
+  );
+});
+
+test('a restarted session recovers its dead-pid row lease', async t => {
+  let deadPid = 0;
+  const fixture = realClaims(t);
+  const claims = createCoordinateClaimsFacade({
+    beadsDir: join(fixture.root, '.beads'),
+    pidAliveFn: pid => pid !== deadPid,
+  });
+  const session = { host: 'test', sid: 'restartable' };
+  assert.deepEqual(await claims.claim('role:restart@p1', session, { pid: 44 }), { ok: true });
+  deadPid = 44;
+  assert.deepEqual(await claims.claim('role:restart@p1', session, { pid: 45 }), { ok: true });
+  assert.equal((await claims.list({ resource: 'role:restart@p1' })).length, 1);
+});
+
+test('an ended holder session releases a pid-less no-expiry role claim', async t => {
+  let state = 'live';
+  const fixture = realClaims(t);
+  const claims = createCoordinateClaimsFacade({
+    beadsDir: join(fixture.root, '.beads'),
+    sessionFor: async () => ({ state, lastSeen: 1_000 }),
+    bootTimeMs: () => 0,
+  });
+  const holder = { host: 'test', sid: 'ended-holder' };
+  assert.deepEqual(await claims.claim('role:ended@p1', holder, { ttlMs: 0 }), { ok: true });
+  state = 'ended';
+  assert.deepEqual(await claims.claim('role:ended@p1', { host: 'test', sid: 'successor' }), {
+    ok: true,
+  });
 });
 
 test('racing exclusive claims have exactly one winner', async t => {

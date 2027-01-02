@@ -9569,7 +9569,7 @@ function parseJson(text) {
 }
 function malformedKvGet(result) {
 	if (result.code !== 0) {
-		if (/\bnot set\b/.test(result.err)) return ok(void 0);
+		if (/\(not set\)/.test(result.err)) return ok(void 0);
 		return bdCommandFailure(result);
 	}
 	return failureResult({
@@ -9586,6 +9586,11 @@ function kvStoredValue(encoded, key) {
 		message: `bd kv value for ${key} is malformed backend JSON`
 	});
 }
+function kvPayloadKind(parsed, key) {
+	if (!(property(parsed, "key") === key && property(parsed, "schema_version") === 1)) return "raw";
+	if (property(parsed, "found") === false) return "miss";
+	return property(parsed, "found") === true ? "hit" : "raw";
+}
 function kvGetJson(ctx, key) {
 	const result = runBd(ctx, [
 		"kv",
@@ -9601,9 +9606,10 @@ function kvGetJson(ctx, key) {
 	const stdout = parseJson(result.out);
 	if (!stdout.parsed) return malformedKvGet(result);
 	const parsed = stdout.value;
-	if (property(parsed, "found") === false) return ok(void 0);
+	const kind = kvPayloadKind(parsed, key);
+	if (kind === "miss") return ok(void 0);
 	if (result.code !== 0) return bdCommandFailure(result);
-	if (property(parsed, "found") !== true) return ok(parsed);
+	if (kind === "raw") return ok(parsed);
 	return kvStoredValue(property(parsed, "value"), key);
 }
 function kvSetJson(ctx, key, value) {
@@ -10682,7 +10688,8 @@ function validGateShape(row, id) {
 		() => GATE_KINDS.has(row.kind),
 		() => typeof row.createdAt === "string",
 		() => GATE_STATUSES.has(String(row.status)),
-		() => objectValue(target) !== void 0
+		() => objectValue(target) !== void 0,
+		() => objectValue(target) !== void 0 && validGateTarget(row.kind, objectValue(target))
 	].every((valid) => valid());
 }
 function isStoredGate(value, id) {
@@ -11052,11 +11059,16 @@ function statePairId(ref) {
 function stateFileName(ref) {
 	return `${createHash("sha256").update(statePairId(ref), "utf8").digest("hex")}.json`;
 }
+function validRevision(value) {
+	if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) return false;
+	const numeric = Number(value);
+	return Number.isSafeInteger(numeric) && String(numeric) === value;
+}
 function validStateShape(row, ref) {
 	return [
 		() => row.dimension === ref.dimension,
 		() => row.key === ref.key,
-		() => typeof row.revision === "string",
+		() => validRevision(row.revision),
 		() => Object.hasOwn(row, "value") && jsonData(row.value)
 	].every((valid) => valid());
 }
@@ -12608,6 +12620,18 @@ function createBdWorkflowCommand(ctx, port) {
 	};
 	return implementation;
 }
+// packages/core/src/bd-backend.ts
+/**
+* bd-backend — BRO-71's reference backend implementation.
+*
+* The backend fills the bd-implementable work slots behind the facade
+* contracts. It is not a rewire of existing CLI commands: callers receive
+* typed implementation functions selected at setup time, while this module's
+* only backend-selection input is the already-resolved bd store location.
+* `coordinate.events` is deliberately absent from the implementation facts:
+* that slot is for event observers, not for the mutating backend itself.
+*/
+const BD_BACKEND_PLUGIN_REF = "@broject/bd-backend";
 Object.freeze([
 	{
 		slot: "task.command",
@@ -12800,13 +12824,6 @@ function readBroLockDetailed(request) {
 			reason: "invalid JSON"
 		};
 	}
-}
-/** Read a lockfile back. Returns null when the file is absent or not a
-*  lockfile at all — both are zero-plugin runtime states, never crashes.
-*  Shape validation beyond `lockVersion` belongs to the runtime verifier. */
-function readBroLock(path) {
-	const result = readBroLockDetailed({ path });
-	return result.status === "ok" ? result.lock : null;
 }
 // packages/core/src/modes.ts
 /** `$XDG_STATE_HOME/bro` (`~/.local/state/bro` fallback) — the machine
@@ -13478,12 +13495,26 @@ function exceptionEnvelope(error, provenance) {
 		provenance
 	};
 }
-function lockedCoordinatePlugin(cwd) {
-	try {
-		return readBroLock(defaultBroLockPath(cwd))?.slots["coordinate.command"]?.active[0];
-	} catch {
-		return;
-	}
+function validLockedSlot(value) {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+	const active = Object.getOwnPropertyDescriptor(value, "active")?.value;
+	return Array.isArray(active) && active.every((plugin) => typeof plugin === "string");
+}
+function lockedWorkPlugin(cwd, slot) {
+	const result = readBroLockDetailed({ path: defaultBroLockPath(cwd) });
+	if (result.status === "invalid") throw new Error(`invalid bro.lock while resolving ${slot}: ${result.reason}`);
+	if (result.status === "missing") return void 0;
+	const slotsValue = result.lock.slots;
+	if (typeof slotsValue !== "object" || slotsValue === null || Array.isArray(slotsValue)) throw new Error(`invalid bro.lock while resolving ${slot}: slots must be an object`);
+	const slots = slotsValue;
+	const locked = slot === "coordinate.command" ? slots["coordinate.command"] : slots["task.command"];
+	if (locked === void 0) return void 0;
+	if (!validLockedSlot(locked)) throw new Error(`invalid bro.lock while resolving ${slot}: slot binding is malformed`);
+	return locked.active[0];
+}
+function validateReferenceBinding(cwd, slot) {
+	const locked = lockedWorkPlugin(cwd, slot);
+	if (locked !== void 0 && locked !== "@broject/bd-backend") throw new Error(`${slot} is locked to ${locked}, but this runtime cannot load external work-facade plugins yet`);
 }
 /** Instantiate the reference work plugin after joining the lockfile binding.
 *  This narrow composition seam exists for sibling work-facade compositions
@@ -13491,8 +13522,8 @@ function lockedCoordinatePlugin(cwd) {
 *  not receive this object. */
 function createReferenceWorkImplementations(options = {}) {
 	const cwd = options.cwd ?? process.cwd();
-	const locked = lockedCoordinatePlugin(cwd);
-	if (locked !== void 0 && locked !== "@broject/bd-backend") throw new Error(`coordinate.command is locked to ${locked}, but this runtime cannot load external work-facade plugins yet`);
+	validateReferenceBinding(cwd, "coordinate.command");
+	validateReferenceBinding(cwd, "task.command");
 	return createBdBackend({
 		...options.beadsDir !== void 0 ? { beadsDir: options.beadsDir } : { cwd },
 		...options.now !== void 0 ? { now: options.now } : {}
@@ -13561,30 +13592,88 @@ var RetryIndexMutation = class extends Error {
 		this.name = "RetryIndexMutation";
 	}
 };
+/** Normalize implementation exceptions without losing failures that already
+*  carry a coordinate/claim-plane code. */
+function asCoordinateClaimError(error) {
+	if (error instanceof CoordinateClaimError) return error;
+	return new CoordinateClaimError("unavailable", error instanceof Error ? error.message : String(error));
+}
+/** A release racing expiry/another cleanup pass is already released for all
+*  practical purposes; every other failure must surface. */
+const TOLERATED_LEASE_RELEASE_MISS = /* @__PURE__ */ new Set(["not_found", "conflict"]);
 function isRecord$1(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function fieldValue(row, name) {
-	return Object.getOwnPropertyDescriptor(row, name)?.value;
+function optionalValue(value) {
+	return value === void 0 || value === null;
 }
-function stringField(name) {
-	return (row) => typeof fieldValue(row, name) === "string";
+function validOptionalField(value, kind) {
+	if (!optionalValue(value)) return kind === "optional-string" ? typeof value === "string" : typeof value === "number" && Number.isFinite(value);
+	return true;
 }
-function booleanField(name) {
-	return (row) => typeof fieldValue(row, name) === "boolean";
+function validField(row, rule) {
+	const value = Object.getOwnPropertyDescriptor(row, rule.name)?.value;
+	if (rule.kind === "optional-string" || rule.kind === "optional-number") return validOptionalField(value, rule.kind);
+	if (rule.kind === "string") return typeof value === "string";
+	return rule.kind === "boolean" ? typeof value === "boolean" : typeof value === "number";
 }
-function numberField(name) {
-	return (row) => typeof fieldValue(row, name) === "number";
+function validatorFor(rule) {
+	return (row) => validField(row, rule);
 }
 const STORED_ROW_VALIDATORS = [
-	stringField("resource"),
-	stringField("host"),
-	stringField("sid"),
-	booleanField("exclusive"),
-	numberField("claimedAt"),
-	stringField("leaseKey"),
-	stringField("token")
-];
+	{
+		name: "resource",
+		kind: "string"
+	},
+	{
+		name: "host",
+		kind: "string"
+	},
+	{
+		name: "sid",
+		kind: "string"
+	},
+	{
+		name: "exclusive",
+		kind: "boolean"
+	},
+	{
+		name: "claimedAt",
+		kind: "number"
+	},
+	{
+		name: "leaseKey",
+		kind: "string"
+	},
+	{
+		name: "token",
+		kind: "string"
+	},
+	{
+		name: "project",
+		kind: "optional-string"
+	},
+	{
+		name: "leaseUntil",
+		kind: "optional-number"
+	},
+	{
+		name: "pid",
+		kind: "optional-number"
+	},
+	{
+		name: "pidStart",
+		kind: "optional-string"
+	},
+	{
+		name: "ttlMs",
+		kind: "optional-number"
+	},
+	{
+		name: "detail",
+		kind: "optional-string"
+	}
+].map(validatorFor);
 function validStoredRowShape(value) {
 	return isRecord$1(value) && STORED_ROW_VALIDATORS.every((valid) => valid(value));
 }
@@ -13640,9 +13729,21 @@ function deadPid(row, probe) {
 	if (typeof row.pid !== "number") return false;
 	return !(probe.pidAliveFn ?? probe.fallbackPidAlive)(row.pid, row.pidStart ?? void 0);
 }
+const CLAIM_SESSION_FRESH_MS$1 = 864e5;
+function deadSession(probe) {
+	const session = probe.session;
+	if (session === void 0) return false;
+	if (session.state === "ended" || session.state === "interrupted") return true;
+	return session.state === "live" && probe.bootTimeMs !== void 0 && session.lastSeen < probe.bootTimeMs;
+}
+function freshSession(probe) {
+	return probe.session !== void 0 && probe.session.lastSeen >= probe.now - CLAIM_SESSION_FRESH_MS$1;
+}
 function live(row, probe) {
-	if (deadPid(row, probe)) return false;
-	return row.leaseUntil === null || row.leaseUntil > probe.now;
+	if (deadSession(probe) || deadPid(row, probe)) return false;
+	if (typeof row.pid === "number") return true;
+	if (row.leaseUntil === null || row.leaseUntil > probe.now) return true;
+	return freshSession(probe);
 }
 function blocks(row, session, exclusive) {
 	if (sameSession(row, session)) return false;
@@ -13658,13 +13759,15 @@ const CLAIMS_INDEX_KEY = "index";
 const CLAIMS_INDEX_LEASE_KEY = "bro.fleet.claims.v1.index";
 const CLAIMS_INDEX_LEASE_TTL_MS = 5e3;
 const CLAIMS_INDEX_WAIT_MS = 5500;
+const CLAIMS_INDEX_RETRY_MS = 25;
+const CLAIMS_INDEX_MAX_ATTEMPTS = Math.ceil(CLAIMS_INDEX_WAIT_MS / CLAIMS_INDEX_RETRY_MS) + 1;
 const INDEX_WRITE_RETRIES = 8;
 const INDEX_RETRY = Symbol("claims-index-retry");
 function sleep(ms) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 function backoff(attempt) {
-	return sleep(25 * (attempt + 1));
+	return sleep(CLAIMS_INDEX_RETRY_MS * (attempt + 1));
 }
 function lockActor() {
 	return {
@@ -13709,37 +13812,59 @@ function indexLeaseConflict(code, message, started) {
 }
 async function acquireIndexLease(coordinate, actor) {
 	const started = Date.now();
-	for (;;) {
-		const acquired = await coordinate.command({
-			op: "lease.acquire",
-			key: CLAIMS_INDEX_LEASE_KEY,
-			ttlMs: CLAIMS_INDEX_LEASE_TTL_MS,
-			actor
-		});
+	for (let attempt = 0; attempt < CLAIMS_INDEX_MAX_ATTEMPTS; attempt += 1) {
+		let acquired;
+		try {
+			acquired = await coordinate.command({
+				op: "lease.acquire",
+				key: CLAIMS_INDEX_LEASE_KEY,
+				ttlMs: CLAIMS_INDEX_LEASE_TTL_MS,
+				actor
+			});
+		} catch (error) {
+			throw asCoordinateClaimError(error);
+		}
 		if (acquired.status === "ok") return { lease: acquired.value };
 		const conflict = indexLeaseConflict(acquired.error.code, acquired.error.message, started);
 		if (conflict !== void 0) return { conflict };
-		await sleep(25);
+		await sleep(CLAIMS_INDEX_RETRY_MS);
 	}
+	return { conflict: new CoordinateClaimError("conflict", "claims index lease wait exhausted") };
+}
+function checkIndexLeaseRelease(result) {
+	if (result.status === "error" && !TOLERATED_LEASE_RELEASE_MISS.has(result.error.code)) throw new CoordinateClaimError(result.error.code, result.error.message);
 }
 async function releaseIndexLease(coordinate, lease, actor) {
-	await coordinate.command({
-		op: "lease.release",
-		key: CLAIMS_INDEX_LEASE_KEY,
-		token: lease.token,
-		actor
-	});
+	try {
+		checkIndexLeaseRelease(await coordinate.command({
+			op: "lease.release",
+			key: CLAIMS_INDEX_LEASE_KEY,
+			token: lease.token,
+			actor
+		}));
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
+}
+async function releaseAfterOperationFailure(coordinate, lease, actor) {
+	try {
+		await releaseIndexLease(coordinate, lease, actor);
+	} catch {}
 }
 async function withIndexLock(coordinate, operation) {
 	const actor = lockActor();
 	const acquisition = await acquireIndexLease(coordinate, actor);
 	if (acquisition.conflict !== void 0) throw acquisition.conflict;
 	if (acquisition.lease === void 0) throw new CoordinateClaimError("unavailable", "claims index lease did not resolve");
+	let result;
 	try {
-		return await operation(actor);
-	} finally {
-		await releaseIndexLease(coordinate, acquisition.lease, actor);
+		result = await operation(actor);
+	} catch (error) {
+		await releaseAfterOperationFailure(coordinate, acquisition.lease, actor);
+		throw error;
 	}
+	await releaseIndexLease(coordinate, acquisition.lease, actor);
+	return result;
 }
 /** Ensure the index row exists. This lease protects only compare-and-create;
 *  once the row exists every mutation is fenced by state.put baseRevision CAS. */
@@ -13814,18 +13939,39 @@ function actorFor(host, sid) {
 	};
 }
 function leaseKeyFor(resource, host, sid) {
-	return `bro.fleet.claim.${createHash("sha256").update(`${resource}\0${host}\0${sid}`, "utf8").digest("hex")}`;
+	return `bro.fleet.claim.${createHash("sha256").update(JSON.stringify([
+		resource,
+		host,
+		sid
+	]), "utf8").digest("hex")}`;
 }
-function sweepRows(rows, now, pidAliveFn) {
-	const liveRows = rows.filter((row) => live(row, {
-		now: now(),
-		...pidAliveFn !== void 0 ? { pidAliveFn } : {},
-		fallbackPidAlive: pidAlive
+function sessionKey(host, sid) {
+	return JSON.stringify([host, sid]);
+}
+function sweepRows(input) {
+	const liveRows = input.rows.filter((row) => live(row, {
+		now: input.now(),
+		...input.pidAliveFn !== void 0 ? { pidAliveFn: input.pidAliveFn } : {},
+		fallbackPidAlive: pidAlive,
+		...input.sessions?.get(sessionKey(row.host, row.sid)) !== void 0 ? { session: input.sessions.get(sessionKey(row.host, row.sid)) } : {},
+		...input.bootTimeMs !== void 0 ? { bootTimeMs: input.bootTimeMs } : {}
 	}));
 	return {
 		liveRows,
-		changed: liveRows.length !== rows.length
+		changed: liveRows.length !== input.rows.length
 	};
+}
+async function sessionLivenessMap(rows, lookup) {
+	if (lookup === void 0) return void 0;
+	const unique = [...new Map(rows.map((row) => [sessionKey(row.host, row.sid), row]))];
+	const entries = await Promise.all(unique.map(async ([key, row]) => {
+		const session = await lookup({
+			host: row.host,
+			sid: row.sid
+		});
+		return session === null || session === void 0 ? void 0 : [key, session];
+	}));
+	return new Map(entries.filter((entry) => entry !== void 0));
 }
 function heartbeatFailure(result) {
 	return !result.error.code.startsWith("conflict") && result.error.code !== "not_found";
@@ -13858,22 +14004,27 @@ async function acquireRowLease(request) {
 }
 async function releaseCreatedRowLease(coordinate, session, state) {
 	if (!state.createdLease || state.lease === void 0) return;
-	await coordinate.command({
-		op: "lease.release",
-		key: state.lease.key,
-		token: state.lease.token,
-		actor: actorFor(session.host, session.sid)
-	});
-	state.createdLease = false;
+	try {
+		const released = await coordinate.command({
+			op: "lease.release",
+			key: state.lease.key,
+			token: state.lease.token,
+			actor: actorFor(session.host, session.sid)
+		});
+		if (released.status === "error" && !TOLERATED_LEASE_RELEASE_MISS.has(released.error.code)) throw new CoordinateClaimError(released.error.code, released.error.message);
+		state.createdLease = false;
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
 }
-function blockedMutation(storedRows, blocker) {
+function blockedMutation(rows, blocker, write) {
 	return {
-		rows: storedRows,
+		rows,
 		result: {
 			ok: false,
 			conflict: stripLease(blocker)
 		},
-		write: false
+		write
 	};
 }
 function matchingClaimRows(rows, input) {
@@ -13892,8 +14043,15 @@ function leaseMutationError(error, existing) {
 	if (retryableFirstClaim(error, existing)) return new RetryIndexMutation();
 	return error instanceof Error ? error : new Error(String(error));
 }
+function reusableCreatedLease(state, existing) {
+	return state.lease !== void 0 && existing === void 0 && state.createdLease;
+}
+function staleHeartbeatLease(state, existing) {
+	return state.lease !== void 0 && existing === void 0 && !state.createdLease;
+}
 async function ensureMutationLease(input, existing) {
-	if (input.leaseState.lease !== void 0 && existing === void 0) return;
+	if (reusableCreatedLease(input.leaseState, existing)) return;
+	if (staleHeartbeatLease(input.leaseState, existing)) input.leaseState.lease = void 0;
 	try {
 		input.leaseState.lease = await acquireRowLease({
 			coordinate: input.coordinate,
@@ -13920,7 +14078,7 @@ function recordedTtl(requestedTtl) {
 function projectFallback(resource) {
 	if (!resource.startsWith("role:")) return null;
 	const at = resource.lastIndexOf("@");
-	return at >= 0 ? resource.slice(at + 1) : null;
+	return at > 5 ? resource.slice(at + 1) : null;
 }
 function buildClaimRow(input, existing, lease, current) {
 	return {
@@ -13952,13 +14110,40 @@ function successfulMutation(rows, input, existing) {
 		write: true
 	};
 }
+function sweptRows(before, after) {
+	return before.filter((row) => !after.includes(row));
+}
+async function releaseSweptRowLeases(coordinate, rows) {
+	try {
+		for (const row of rows) {
+			const released = await coordinate.command({
+				op: "lease.release",
+				key: row.leaseKey,
+				token: row.token,
+				actor: actorFor(row.host, row.sid)
+			});
+			if (released.status === "error" && !TOLERATED_LEASE_RELEASE_MISS.has(released.error.code)) throw new CoordinateClaimError(released.error.code, released.error.message);
+		}
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
+}
 /** One index-mutation attempt for a resource claim. The outer CAS retry can
 *  rerun this after another writer commits; conflict policy is therefore
 *  re-read every attempt while the lease slot carries the row lease forward. */
 async function claimIndexMutation(input, storedRows) {
-	const rows = sweepRows(storedRows, input.now, input.pidAliveFn).liveRows;
+	const sessions = await sessionLivenessMap(storedRows, input.sessionFor);
+	const sweep = sweepRows({
+		rows: storedRows,
+		now: input.now,
+		...input.pidAliveFn !== void 0 ? { pidAliveFn: input.pidAliveFn } : {},
+		...sessions !== void 0 ? { sessions } : {},
+		...input.bootTimeMs !== void 0 ? { bootTimeMs: input.bootTimeMs() } : {}
+	});
+	await releaseSweptRowLeases(input.coordinate, sweptRows(storedRows, sweep.liveRows));
+	const rows = sweep.liveRows;
 	const match = matchingClaimRows(rows, input);
-	if (match.blocker !== void 0) return blockedMutation(storedRows, match.blocker);
+	if (match.blocker !== void 0) return blockedMutation(rows, match.blocker, sweep.changed);
 	await ensureMutationLease(input, match.existing);
 	return successfulMutation(rows, input, match.existing);
 }
@@ -15224,15 +15409,18 @@ function ledgerFacade(opts = {}) {
 *  silently inventing a non-expiring lease primitive the facade lacks. */
 const NO_EXPIRY_LEASE_TTL_MS = 31536e7;
 const TASK_PREFIX$1 = "task:";
-const TOLERATED_RELEASE_MISS = /* @__PURE__ */ new Set(["not_found", "conflict"]);
 function taskId(resource) {
 	const id = resource.slice(5);
 	if (id === "" || id.includes(":")) throw new Error(`malformed task claim resource: ${JSON.stringify(resource)}`);
 	return id;
 }
 async function taskResult(result) {
-	const resolved = await result;
-	if (resolved.status === "error") throw new CoordinateClaimError(resolved.error.code, resolved.error.message);
+	try {
+		const resolved = await result;
+		if (resolved.status === "error") throw new CoordinateClaimError(resolved.error.code, resolved.error.message);
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
 }
 function requireTaskCommand(taskCommand) {
 	if (taskCommand === void 0) throw new Error("task claims require the locked task.command implementation");
@@ -15258,17 +15446,13 @@ async function releaseTask(taskCommand, resource, host, sid) {
 		actor: actorFor(host, sid)
 	}));
 }
-function typedTaskFallback(input) {
-	if (input.op === "claim") return claimTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
+function claimTaskResource(input, claimOptions) {
+	if (input.options.taskClaims !== void 0) return input.options.taskClaims.claim(input.uri, input.session, claimOptions);
+	return claimTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
+}
+function releaseTaskResource(input, releaseOptions) {
+	if (input.options.taskClaims !== void 0) return input.options.taskClaims.release(input.uri, input.session, releaseOptions);
 	return releaseTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
-}
-function delegatedTask(input) {
-	if (input.options.taskClaims === void 0) return void 0;
-	if (input.op === "claim") return input.options.taskClaims.claim(input.uri, input.session, input.claimOptions);
-	return input.options.taskClaims.release(input.uri, input.session, input.releaseOptions);
-}
-function taskResource(input) {
-	return delegatedTask(input) ?? typedTaskFallback(input);
 }
 function mutationInput(input, leaseState) {
 	const requestedTtl = input.claimOptions.ttlMs ?? 864e5;
@@ -15282,6 +15466,8 @@ function mutationInput(input, leaseState) {
 		claimOptions: input.claimOptions,
 		now: input.now,
 		pidAliveFn: input.options.pidAliveFn,
+		sessionFor: input.options.sessionFor,
+		bootTimeMs: input.options.bootTimeMs,
 		leaseState
 	};
 }
@@ -15293,7 +15479,11 @@ async function claimResource(input) {
 		if (!outcome.ok) await releaseCreatedLease();
 		return outcome;
 	} catch (error) {
-		await releaseCreatedLease();
+		try {
+			await releaseCreatedLease();
+		} catch (releaseError) {
+			throw new AggregateError([error, releaseError], "claim failed and created-lease cleanup failed");
+		}
 		throw error;
 	}
 }
@@ -15306,18 +15496,22 @@ function validateClaimInput(uri, session) {
 }
 function failedLeaseRelease(result) {
 	if (result.status !== "error") return false;
-	return !TOLERATED_RELEASE_MISS.has(result.error.code);
+	return !TOLERATED_LEASE_RELEASE_MISS.has(result.error.code);
 }
 async function releaseRowLease(row, input) {
-	const released = await input.coordinate.command({
-		op: "lease.release",
-		key: row.leaseKey,
-		token: row.token,
-		actor: actorFor(input.session.host, input.session.sid)
-	});
-	if (failedLeaseRelease(released)) {
-		const failure = released;
-		throw new CoordinateClaimError(failure.error.code, failure.error.message);
+	try {
+		const released = await input.coordinate.command({
+			op: "lease.release",
+			key: row.leaseKey,
+			token: row.token,
+			actor: actorFor(input.session.host, input.session.sid)
+		});
+		if (failedLeaseRelease(released)) {
+			const failure = released;
+			throw new CoordinateClaimError(failure.error.code, failure.error.message);
+		}
+	} catch (error) {
+		throw asCoordinateClaimError(error);
 	}
 }
 async function releaseIndexMutation(input, storedRows) {
@@ -15339,6 +15533,14 @@ function claimListFilters(row, q) {
 	if (q.session !== void 0 && !sameSession(row, q.session)) return false;
 	return q.resource === void 0 || row.resource.startsWith(q.resource);
 }
+async function resourceClaimOptions(options, session, claimOptions) {
+	if (claimOptions.project !== void 0 || options.projectForSession === void 0) return claimOptions;
+	const project = await options.projectForSession(session);
+	return project === null || project === void 0 ? claimOptions : {
+		...claimOptions,
+		project
+	};
+}
 /** ClaimFacade over coordinate leases/state. The public behavior is the
 *  existing claim contract; the storage and exclusion path is BRO-71 typed. */
 function createClaimsFacadeFromCoordinate(options) {
@@ -15347,18 +15549,16 @@ function createClaimsFacadeFromCoordinate(options) {
 		async claim(resource, session, o = {}) {
 			const uri = resource.trim();
 			validateClaimInput(uri, session);
-			if (uri.startsWith(TASK_PREFIX$1)) return taskResource({
+			if (uri.startsWith(TASK_PREFIX$1)) return claimTaskResource({
 				options,
 				uri,
-				session,
-				op: "claim",
-				claimOptions: o
-			});
+				session
+			}, o);
 			return claimResource({
 				options,
 				uri,
 				session,
-				claimOptions: o,
+				claimOptions: await resourceClaimOptions(options, session, o),
 				now
 			});
 		},
@@ -15366,13 +15566,11 @@ function createClaimsFacadeFromCoordinate(options) {
 			const uri = resource.trim();
 			if (uri === "") return;
 			if (uri.startsWith(TASK_PREFIX$1)) {
-				await taskResource({
+				await releaseTaskResource({
 					options,
 					uri,
-					session,
-					op: "release",
-					releaseOptions
-				});
+					session
+				}, releaseOptions);
 				return;
 			}
 			const input = {
@@ -15383,27 +15581,45 @@ function createClaimsFacadeFromCoordinate(options) {
 			await mutateIndex(options.coordinate, (storedRows) => releaseIndexMutation(input, storedRows));
 		},
 		async list(q = {}) {
-			return sweepRows((await readIndex(options.coordinate, lockActor())).rows, now, options.pidAliveFn).liveRows.map(stripLease).filter((row) => claimListFilters(row, q));
+			const snapshot = await readIndex(options.coordinate, lockActor());
+			const sessions = await sessionLivenessMap(snapshot.rows, options.sessionFor);
+			return sweepRows({
+				rows: snapshot.rows,
+				now,
+				...options.pidAliveFn !== void 0 ? { pidAliveFn: options.pidAliveFn } : {},
+				...sessions !== void 0 ? { sessions } : {},
+				...options.bootTimeMs !== void 0 ? { bootTimeMs: options.bootTimeMs() } : {}
+			}).liveRows.map(stripLease).filter((row) => claimListFilters(row, q));
 		}
 	};
+}
+/** Convert the claim-plane epoch-ms test clock to the backend's Date clock. */
+function backendClock(now) {
+	return now === void 0 ? void 0 : () => new Date(now());
 }
 /** Production composition root for the pilot. It instantiates the locked
 *  reference work plugin once and exposes only ClaimFacade to the command. */
 function createCoordinateClaimsFacade(options = {}) {
-	const { now: claimNow, pidAliveFn, taskClaims, ...backendOptions } = options;
-	const implementations = createReferenceWorkImplementations(backendOptions.beadsDir === void 0 && backendOptions.cwd === void 0 ? {
-		...backendOptions,
-		beadsDir: join(dirname(ledgerDbPath()), "coordinate-claims")
-	} : backendOptions);
+	const { now: claimNow, pidAliveFn, taskClaims, projectForSession, sessionFor, bootTimeMs, ...backendOptions } = options;
+	const implementations = createReferenceWorkImplementations({
+		...backendOptions.beadsDir === void 0 && backendOptions.cwd === void 0 ? {
+			...backendOptions,
+			beadsDir: join(dirname(ledgerDbPath()), "coordinate-claims")
+		} : backendOptions,
+		now: backendClock(claimNow)
+	});
 	return createClaimsFacadeFromCoordinate({
 		coordinate: createCoordinateFacadeFromImplementation(implementations.coordinateCommand, {
-			implementation: options.implementationRef ?? "@broject/bd-backend",
-			backend: options.backend ?? "bd"
+			implementation: BD_BACKEND_PLUGIN_REF,
+			backend: "bd"
 		}),
 		taskCommand: implementations.taskCommand,
-		...taskClaims !== void 0 ? { taskClaims } : {},
-		...claimNow !== void 0 ? { now: claimNow } : {},
-		...pidAliveFn !== void 0 ? { pidAliveFn } : {}
+		taskClaims,
+		projectForSession,
+		sessionFor,
+		bootTimeMs,
+		now: claimNow,
+		pidAliveFn
 	});
 }
 // packages/core/src/claims-store.ts
@@ -15720,6 +15936,25 @@ function legacyClaimsFacade(opts = {}) {
 function createTaskClaimDelegate(opts = {}) {
 	return legacyClaimsFacade(opts);
 }
+async function ledgerSessionRow(ledger, session) {
+	return (await ledger.sessions({
+		host: session.host,
+		sid: session.sid
+	})).at(0);
+}
+async function ledgerProjectForSession(ledger, session) {
+	return (await ledgerSessionRow(ledger, session))?.project;
+}
+async function ledgerLivenessForSession(ledger, session) {
+	const row = await ledgerSessionRow(ledger, session);
+	return row === void 0 ? void 0 : {
+		state: row.state,
+		lastSeen: row.lastSeen
+	};
+}
+function defaultBootTimeMs() {
+	return Date.now() - Math.floor(uptime() * 1e3);
+}
 /** Default production claims provider. Explicit dbPath remains the legacy
 *  sqlite test/store seam; otherwise non-task resource claims use the BRO-71
 *  coordinate lease/state implementation. The task-plane delegate above is
@@ -15728,13 +15963,21 @@ function createTaskClaimDelegate(opts = {}) {
 function claimsFacade(opts = {}) {
 	if (opts.dbPath !== void 0) return legacyClaimsFacade(opts);
 	const env = opts.env ?? process.env;
+	const dbPath = ledgerDbPath(env);
+	const ledger = ledgerFacade({
+		env,
+		dbPath
+	});
 	return createCoordinateClaimsFacade({
-		beadsDir: join(dirname(ledgerDbPath(env)), "coordinate-claims"),
+		beadsDir: join(dirname(dbPath), "coordinate-claims"),
 		taskClaims: createTaskClaimDelegate({
 			...opts,
 			env,
-			dbPath: ledgerDbPath(env)
+			dbPath
 		}),
+		projectForSession: (session) => ledgerProjectForSession(ledger, session),
+		sessionFor: (session) => ledgerLivenessForSession(ledger, session),
+		bootTimeMs: opts.bootTimeMs ?? defaultBootTimeMs,
 		...opts.now !== void 0 ? { now: opts.now } : {},
 		...opts.pidAliveFn !== void 0 ? { pidAliveFn: opts.pidAliveFn } : {}
 	});

@@ -21,7 +21,6 @@ import type { Actor, ImplResult } from './work-envelope.ts';
 import {
   appendAudit,
   compareUtf8,
-  backendKvKey,
   captureBackend,
   idempotent,
   jsonBytes,
@@ -181,6 +180,9 @@ function validGateShape(row: Record<string, unknown>, id: string): boolean {
     () => typeof row.createdAt === 'string',
     () => GATE_STATUSES.has(String(row.status)),
     () => objectValue(target) !== undefined,
+    () =>
+      objectValue(target) !== undefined &&
+      validGateTarget(row.kind as GateKind, objectValue(target) as Record<string, unknown>),
   ];
   return validators.every(valid => valid());
 }
@@ -630,11 +632,17 @@ function stateFileName(ref: StateRef): string {
   return `${digest}.json`;
 }
 
+function validRevision(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value)) return false;
+  const numeric = Number(value);
+  return Number.isSafeInteger(numeric) && String(numeric) === value;
+}
+
 function validStateShape(row: Record<string, unknown>, ref: StateRef): boolean {
   const validators = [
     () => row.dimension === ref.dimension,
     () => row.key === ref.key,
-    () => typeof row.revision === 'string',
+    () => validRevision(row.revision),
     () => Object.hasOwn(row, 'value') && jsonData(row.value),
   ];
   return validators.every(valid => valid());

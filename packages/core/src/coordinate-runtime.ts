@@ -24,7 +24,7 @@ import type {
   CoordinateCommandOp,
   CoordinateCommandOutput,
 } from './coordinate-facade.ts';
-import { readBroLock } from './bro-lock.ts';
+import { readBroLockDetailed } from './bro-lock.ts';
 import { defaultBroLockPath } from './resolution.ts';
 import type { CommandResult, Failure, Provenance } from './work-envelope.ts';
 
@@ -45,9 +45,6 @@ export interface CoordinateFacade {
 export interface CoordinateFacadeOptions {
   cwd?: string;
   beadsDir?: string;
-  implementation?: CoordinateCommandImplementation;
-  implementationRef?: string;
-  backend?: string;
   now?: () => Date;
 }
 
@@ -76,14 +73,41 @@ function exceptionEnvelope<T>(error: unknown, provenance: Provenance): CommandRe
   };
 }
 
-function lockedCoordinatePlugin(cwd: string): string | undefined {
-  try {
-    const lock = readBroLock(defaultBroLockPath(cwd));
-    return lock?.slots['coordinate.command']?.active[0];
-  } catch {
-    // A lock-path probe must never break the legacy command surface. The
-    // transitional binding below remains explicit in provenance.
-    return undefined;
+function validLockedSlot(value: unknown): value is { active: string[] } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const active = Object.getOwnPropertyDescriptor(value, 'active')?.value;
+  return Array.isArray(active) && active.every(plugin => typeof plugin === 'string');
+}
+
+function lockedWorkPlugin(
+  cwd: string,
+  slot: 'coordinate.command' | 'task.command'
+): string | undefined {
+  const result = readBroLockDetailed({ path: defaultBroLockPath(cwd) });
+  if (result.status === 'invalid') {
+    throw new Error(`invalid bro.lock while resolving ${slot}: ${result.reason}`);
+  }
+  if (result.status === 'missing') return undefined;
+  const slotsValue: unknown = (result.lock as { slots?: unknown }).slots;
+  if (typeof slotsValue !== 'object' || slotsValue === null || Array.isArray(slotsValue)) {
+    throw new Error(`invalid bro.lock while resolving ${slot}: slots must be an object`);
+  }
+  const slots = slotsValue as Record<'coordinate.command' | 'task.command', unknown>;
+  const locked: unknown =
+    slot === 'coordinate.command' ? slots['coordinate.command'] : slots['task.command'];
+  if (locked === undefined) return undefined;
+  if (!validLockedSlot(locked)) {
+    throw new Error(`invalid bro.lock while resolving ${slot}: slot binding is malformed`);
+  }
+  return locked.active[0];
+}
+
+function validateReferenceBinding(cwd: string, slot: 'coordinate.command' | 'task.command'): void {
+  const locked = lockedWorkPlugin(cwd, slot);
+  if (locked !== undefined && locked !== BD_BACKEND_PLUGIN_REF) {
+    throw new Error(
+      `${slot} is locked to ${locked}, but this runtime cannot load external work-facade plugins yet`
+    );
   }
 }
 
@@ -95,23 +119,12 @@ export function createReferenceWorkImplementations(
   options: CoordinateFacadeOptions = {}
 ): BdBackendImplementations {
   const cwd = options.cwd ?? process.cwd();
-  const locked = lockedCoordinatePlugin(cwd);
-  if (locked !== undefined && locked !== BD_BACKEND_PLUGIN_REF) {
-    throw new Error(
-      `coordinate.command is locked to ${locked}, but this runtime cannot load external work-facade plugins yet`
-    );
-  }
+  validateReferenceBinding(cwd, 'coordinate.command');
+  validateReferenceBinding(cwd, 'task.command');
   return createBdBackend({
     ...(options.beadsDir !== undefined ? { beadsDir: options.beadsDir } : { cwd }),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
-}
-
-function resolveCoordinateImplementation(
-  options: CoordinateFacadeOptions
-): CoordinateCommandImplementation {
-  if (options.implementation !== undefined) return options.implementation;
-  return createReferenceWorkImplementations(options).coordinateCommand;
 }
 
 /** Wrap one typed implementation in the BRO-71 command envelope. The facade
@@ -173,8 +186,11 @@ export function createCoordinateFacadeFromImplementation(
  *  The backend object returned by createBdBackend is deliberately not exposed:
  *  callers receive only coordinate.command, never storage or bd operations. */
 export function createCoordinateFacade(options: CoordinateFacadeOptions = {}): CoordinateFacade {
-  return createCoordinateFacadeFromImplementation(resolveCoordinateImplementation(options), {
-    implementation: options.implementationRef ?? BD_BACKEND_PLUGIN_REF,
-    backend: options.backend ?? BD_BACKEND_ID,
-  });
+  return createCoordinateFacadeFromImplementation(
+    createReferenceWorkImplementations(options).coordinateCommand,
+    {
+      implementation: BD_BACKEND_PLUGIN_REF,
+      backend: BD_BACKEND_ID,
+    }
+  );
 }
