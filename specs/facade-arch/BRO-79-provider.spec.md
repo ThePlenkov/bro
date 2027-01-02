@@ -222,7 +222,7 @@ A ledger write failure fails the invoking operation before dispatch with `provid
 
 ```ts
 type ProviderHealthQueryInput =
-| { op:"health"; actor:Actor; providerId?:ProviderId; modelId?:ModelId; windowHours?:number; probe?:boolean }
+| { op:"health"; actor:Actor; providerId?:ProviderId; modelId?:ModelId; windowHours?:number }
 | { op:"ledger.tail"; actor:Actor; since?:string; providerId?:ProviderId; operation?:ProviderLedgerEvent["operation"]; limit:number }
 | { op:"ledger.open"; actor:Actor; olderThanMs?:number; limit:number };
 
@@ -240,7 +240,7 @@ type ProviderNativeHealth = {
 // In both health item types, implementation is the locked provider/connector owner; query-source provenance identifies the reducer.
 ```
 
-`windowHours` defaults to 24 and must be in `[1,2160]`; ledger `limit` is required and must be in `[1,1000]`. With `probe` absent or false, `health` derives only from ledger rows and implementation-passive facts already available locally; it performs no network or process I/O. This is the only form `decide.router` may consume during selection. With `probe:true`, the caller explicitly requests a smoke probe; that probe is ledgered and the health answer is tagged as refreshed.
+`windowHours` defaults to 24 and must be in `[1,2160]`; ledger `limit` is required and must be in `[1,1000]`. `health` derives only from ledger rows and implementation-passive facts already available locally; it performs no network or process I/O, ever. A query operation must not carry a side effect: an explicit probe is a mutation of the external world with a ledger row and possible cost, so it lives on the command surface as `smoke` on `provider.invoke` — where the BRO-71 `idempotencyKey` rule makes a retry exactly-once — and never inside this query slot. The health answer reflects ledgered probes on the next read; callers wanting fresh evidence invoke `smoke` first, then read `health`. This is the only form `decide.router` may consume during selection.
 
 The reduction algorithm is facade-owned and deterministic; every health implementation must reproduce it exactly rather than inventing a vendor-specific score. It considers only `invoke` and `smoke` rows for the target route; catalog probes and raw connector traffic never contaminate model-route health. Within the requested window, `errors` includes cancelled invocations, `attempts` is `ok + errors + timeouts`, and `successRate` is `ok / attempts`. Zero attempts means `unknown`; otherwise `failing` means three or more consecutive latest failures/timeouts or success rate below 0.5, `degraded` means success rate below 0.9 or timeout share above 0.1, and anything else is `healthy`. Token totals sum only provider-reported values; `complete` is false when any included row is incomplete. Implementation-native health facts use exactly the `ProviderNativeHealth` envelope and may be additional tagged query items, but they must not alter the facade-defined baseline state. Health never decides a route by itself; it is evidence input to `decide.router`.
 

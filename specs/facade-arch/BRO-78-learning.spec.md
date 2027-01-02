@@ -120,7 +120,7 @@ type LearningCommandInput =
   | { op: "retro.close"; id: ID; actor: Actor }
   | { op: "retro.prevent.update"; retroId: ID; actionId: ID; state: "projected" | "rejected" | "done"; projection?: { facade: "task"; id: ID }; actor: Actor }
   // lessons
-  | { op: "lesson.add"; title: string; body: string; tags?: string[]; scope: Lesson["scope"]; actor: Actor; idempotencyKey: string }
+  | { op: "lesson.add"; title: string; body: string; tags?: string[]; scope: Lesson["scope"]; source?: { kind: "manual" | "capture" | "distill"; frameId?: ID; retroId?: ID }; actor: Actor; idempotencyKey: string }
   | { op: "lesson.promote"; id: ID; actor: Actor }
   | { op: "lesson.retire" | "lesson.forget"; id: ID; actor: Actor; reason?: string }
   // drill frames
@@ -155,8 +155,18 @@ agents never touch trackers directly, and neither do facade implementations
 on an agent's behalf. `skill`/`rule`/`config` actions are proposed artifacts
 for other planes; v1 records them without projecting.
 
-`lesson.add` creates a `draft` (source `manual`) or `quarantined` (source
-`capture`/`distill`) lesson. `lesson.promote` is the BRO-66 approval gate:
+`lesson.add` carries explicit provenance in `source` because provenance
+determines the initial state: an absent `source` or `kind:"manual"` creates
+a `draft` lesson; `kind:"capture"` or `kind:"distill"` creates a
+`quarantined` one. `capture` may carry the originating `retroId`; `distill`
+must carry the originating `frameId` — a distill source without one fails
+`invalid`, and unknown frame/retro references fail `not_found`. The input
+provenance is copied verbatim into the stored `Lesson.source`; a caller
+cannot launder captured or distilled content into `draft` by omitting or
+rewriting provenance, and implementations must reject a `manual` source
+carrying `frameId`/`retroId` as `invalid`. `frame.distill` output enters the
+store through this same operation with `kind:"distill"` provenance, never
+through a private write path. `lesson.promote` is the BRO-66 approval gate:
 it moves a lesson to `active`, records `promotedBy`, and is the only path to
 `active`. `lesson.forget` tombstones; deletion never erases audit.
 

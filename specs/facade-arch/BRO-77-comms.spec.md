@@ -32,7 +32,7 @@ is the contract.
 
 Two boundaries keep the facade small. The local event bus is machine-local
 pub/sub only: federation, peer identity, and cross-machine envelopes belong to
-`mesh` (BRO-73, gap spec), never to comms. Outbound sinks are observe-phase
+`mesh` (BRO-80), never to comms. Outbound sinks are observe-phase
 projections of the hook event plane (BRO-67), not a write path: a sink can
 never mutate bro state.
 
@@ -50,6 +50,7 @@ retire after one major cycle per ratified decision 4.
 | slot | contract |
 | --- | --- |
 | `comms.mailbox` | `command` 1.0.0; modes `["single"]`; timeout 5,000 ms |
+| `comms.mailbox.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
 | `comms.message` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
 | `comms.bus` | `command` 1.0.0; modes `["single"]`; timeout 5,000 ms |
 | `comms.sinks` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
@@ -74,12 +75,17 @@ type MailItem = {
   writerTier: TrustTier;         // tier at write time, copied into the record
   at: string;
   drainedAt?: string;
+  quarantined: boolean;          // true while admission-quarantined
+  releasedBy?: Actor;            // who released the quarantine, when released
+  releasedAt?: string;
 };
 type MailboxCommandInput =
   | { op: "write"; session: SessionRef; body: string; priority?: MailPriority; actor: Actor; idempotencyKey: string }
   | { op: "drain"; session: SessionRef; actor: Actor }
-  | { op: "list"; session: SessionRef; actor: Actor }
+  | { op: "release"; id: ID; actor: Actor }
   | { op: "drop"; id: ID; actor: Actor; reason?: string };
+type MailboxQueryInput =
+  | { op: "list"; session: SessionRef };
 ```
 
 The mailbox is a per-session injection queue. Draining is performed by the
@@ -93,11 +99,16 @@ Admission law, enforced by the facade at write time against BRO-66 tiers:
   blocking items bypass every attention mechanism (BRO-62 invariant 7) and
   therefore must never be forgeable by untrusted writers.
 - `normal` and `low` may be written by any tier, but items written by
-  `untrusted` or `distilled` tier writers are stored **quarantined**: they are
-  visible in `list` with a quarantine flag, are never returned by `drain`,
-  and become drainable only after an explicit operator or owning-session
-  release. This mirrors the distilled-artifact quarantine of BRO-62 invariant
-  4.
+  `untrusted` or `distilled` tier writers are stored **quarantined**
+  (`quarantined: true`): they are visible in `list` with the quarantine flag,
+  are never returned by `drain`, and become drainable only after an explicit
+  `release`. Release is an operator or owning-session act per BRO-66: the
+  actor must be `actor.kind:"human"` or the owning session's own actor; any
+  other actor fails `trust.tier_denied` and the item stays quarantined.
+  Release records `releasedBy`/`releasedAt`, is idempotent for an already
+  released item, and never applies to a drained or dropped item
+  (`conflict.state`). This mirrors the distilled-artifact quarantine of
+  BRO-62 invariant 4.
 - Every drained item carries `writer` and `writerTier` into the drain output.
   The draining hook must render provenance alongside the body. An item without
   provenance is a contract violation in the implementation, never a
@@ -105,7 +116,10 @@ Admission law, enforced by the facade at write time against BRO-66 tiers:
 
 `write` returns the stored `MailItem`; `drain` returns the items drained
 and marks them `drainedAt` atomically — a second drain never re-delivers;
-`drop` removes an undrained item and is idempotent. Mailbox retention after
+`drop` removes an undrained item and is idempotent. `list` is a query, never
+a mutation: it yields the session's `MailItem` rows including quarantined
+ones, sorted by UTF-8 byte order of `id`, so an operator can always see what
+is being held back before deciding on release. Mailbox retention after
 drain is backend business, never facade surface.
 
 ### Session-directed messages
@@ -195,7 +209,7 @@ Setup writes the comms resolution at key `"bro-77.comms"` with schema
 ```ts
 interface CommsProjection {
   schema: "bro-77.comms.v1";
-  mailbox: { implementation: string; quarantineTiers: TrustTier[] };
+  mailbox: { implementation: string; queryImplementations: string[]; quarantineTiers: TrustTier[] };
   message: { implementation: string; maxTimeoutMs: number };
   bus: { implementation: string; bind: "loopback"; retainedLogBytes: number };
   sinks: { implementations: string[]; declared: SinkDecl[] };
@@ -230,7 +244,9 @@ mismatch refuses service loudly rather than writing unverified injections.
 - [ ] `bro comms notify --json` round-trips through `comms.mailbox` and the
   drained output carries `writer` + `writerTier` for every item.
 - [ ] A write from an `untrusted` tier actor lands quarantined: present in
-  `list`, absent from `drain`, drainable after explicit release only.
+  `list` with `quarantined: true`, absent from `drain`, drainable after an
+  explicit `release` by a human or owning-session actor only; release by any
+  other actor fails `trust.tier_denied` and changes nothing.
 - [ ] `blocking` priority from a non-`core`/`verified` writer fails with
   `invalid.priority` and writes nothing.
 - [ ] `bro comms msg --wait` resolves targets through the session facade;

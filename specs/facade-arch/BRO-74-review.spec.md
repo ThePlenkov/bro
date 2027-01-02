@@ -266,7 +266,10 @@ bd or a ledger-specific sync plugin. Unprojected open/claimed records create one
 `blocking`, otherwise `task`; task priority `1`/`2`/`3`/`3`/`4` for `blocking`/`human`/`nit`/`scan`/`noise`; labels are exactly the locked projection labels. The body carries thread URL,
 source PR URL, author, path/line, fingerprint, and debt id. Success attaches `{backend,id,projectedRevision}`.
 
-Later projection closes terminal debt (`done`→`done`, `wontfix`→`wontdo`, `duplicate`→`duplicate`) and reopens reopened debt. If task
+Later projection closes terminal debt and reopens reopened debt. Closure uses the `task.command` close operation, so the mapping is
+into BRO-71's `CloseResolution` vocabulary (`"done"|"wontdo"|"duplicate"|"superseded"`), never into task status directly: debt `done`
+closes with resolution `done`, debt `wontfix` with resolution `wontdo`, and debt `duplicate` with resolution `duplicate`. These are
+close resolutions on a `closed` task, exactly as BRO-71 defines them; projection never writes a resolution word as a task status. If task
 revision differs from `projectedRevision`, projection reports `conflict.projection` and does not overwrite unless `force:true`. Task
 edits never write back. Conflicts sort by UTF-8 byte order of `debtId`. The ledger remains authoritative; task is a derived work view.
 
