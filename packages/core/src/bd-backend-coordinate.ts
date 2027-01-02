@@ -546,23 +546,12 @@ interface LeaseAcquireInput {
   actor: Actor;
 }
 
-const MAX_LEASE_KEY_BYTES = 1_024;
-
-function requireLeaseKey(key: string): void {
-  if (Buffer.byteLength(key, 'utf8') <= MAX_LEASE_KEY_BYTES) return;
-  throwBackend({
-    code: 'invalid',
-    message: `lease key exceeds ${MAX_LEASE_KEY_BYTES} UTF-8 bytes`,
-  });
-}
-
 function acquireLeaseNow(
   ctx: BdBackendContext,
   input: LeaseAcquireInput,
   space: LeaseSpace
 ): Lease {
   requirePositiveTtl(input.ttlMs);
-  requireLeaseKey(input.key);
   const prior = readLeaseRow(ctx, input.key, space);
   if (activeLease(prior, nowMs(ctx)))
     throwBackend({ code: 'conflict', message: 'lease is active' });

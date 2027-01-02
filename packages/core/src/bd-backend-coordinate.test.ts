@@ -411,20 +411,6 @@ test('lease enumeration rejects a symlinked storage directory', t => {
   assert.equal(result.code, 'unavailable');
 });
 
-test('lease acquisition bounds keys so generated cursors remain readable', t => {
-  const { backend } = coordinateStore(t);
-  const tooLong = failure(
-    backend.coordinateCommand({
-      op: 'lease.acquire',
-      key: 'x'.repeat(1_025),
-      ttlMs: 1_000,
-      actor,
-    })
-  );
-  assert.equal(tooLong.code, 'invalid');
-  assert.equal(acquireLease({ backend, key: 'x'.repeat(1_024) }).token, '1');
-});
-
 interface NormalLeaseSeed {
   root: string;
   key: string;
