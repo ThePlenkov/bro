@@ -10,11 +10,12 @@
  *   bro goal clear          resolve (aliases: stop, off, reset, none, cancel)
  *                           [--json] everywhere
  *
- * State: `<git-common-dir>/bro/hooks/goal/<session>.json` — a `goal/`
- * SUBDIR of the hooks state dir, never flat: readArmed scans
- * `<session>.*` files as gate aspects, so a flat `<session>.goal` would
- * arm a phantom aspect on every goal write (same rule as hinted/,
- * trace/, perf/).
+ * State: canonical rows in the typed coordinate facade dimension
+ * `bro.work.goal.v1`. Pre-facade files under
+ * `<git-common-dir>/bro/hooks/goal/` are imported once and retired; the
+ * sibling `<session>.json.lock` remains the eval/update critical-section
+ * lock; completion lifecycle is mirrored into coordinate human gates, while
+ * the lock serializes process-local read/eval/write interleavings.
  *
  * Session resolution: `--session` > env (BRO_SESSION_ID, DEVIN_SESSION_ID,
  * CLAUDE_CODE_SESSION_ID, CLAUDE_SESSION_ID, CODEX_SESSION_ID,
@@ -26,9 +27,10 @@
  * `decision: block` (judge shadow contract; gates not loops).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
+  createCoordinateFacade,
   hasHelpFlag,
   loadConfig,
   LockTimeout,
@@ -127,43 +129,260 @@ const withGoalLock = <T>(dir: string, target: string, fn: () => T): T => {
   }
 };
 
-export function readGoal(dir: string, session: string): GoalRecord | null {
+function validGoalCondition(raw: Partial<GoalRecord> | null): string | null {
+  if (raw === null) return null;
+  if (typeof raw.condition !== 'string') return null;
+  return raw.condition === '' ? null : raw.condition;
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' ? value : fallback;
+}
+
+function goalStatusOrDefault(value: unknown): GoalStatus {
+  return (typeof value === 'string' ? value : 'active') as GoalStatus;
+}
+
+function optionalGoalFields(
+  raw: Partial<GoalRecord> | null
+): Pick<GoalRecord, 'lastVerdict' | 'lastReason' | 'resolvedAt'> {
+  const fields: Partial<GoalRecord> = {};
+  if (raw?.lastVerdict !== undefined) fields.lastVerdict = raw.lastVerdict;
+  if (raw?.lastReason !== undefined) fields.lastReason = raw.lastReason;
+  if (raw?.resolvedAt !== undefined) fields.resolvedAt = raw.resolvedAt;
+  return fields;
+}
+
+function parseGoalRecord(raw: Partial<GoalRecord> | null): GoalRecord | null {
+  const condition = validGoalCondition(raw);
+  if (condition === null) return null;
+  return {
+    condition,
+    status: goalStatusOrDefault(raw?.status),
+    createdAt: numberOr(raw?.createdAt, Date.now()),
+    evals: numberOr(raw?.evals, 0),
+    maxTurns: numberOr(raw?.maxTurns, 0),
+    ...optionalGoalFields(raw),
+  };
+}
+
+/** Pre-facade goal state, read only as a migration source. New writes never
+ *  target this file; canonical state is coordinate state. */
+function readLegacyGoal(dir: string, session: string): GoalRecord | null {
   const path = goalPath(dir, session);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- goalPath is bro's own goal-state path inside the git common dir; existence probe only
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- goalPath is bro's own legacy goal-state path inside the git common dir; existence probe only
   if (path === null || !existsSync(path)) {
     return null;
   }
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned goal-state path; only bro writes it
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<GoalRecord>;
-    if (typeof raw.condition !== 'string' || raw.condition === '') {
-      return null;
-    }
-    return {
-      condition: raw.condition,
-      status: (typeof raw.status === 'string' ? raw.status : 'active') as GoalStatus,
-      createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
-      evals: typeof raw.evals === 'number' ? raw.evals : 0,
-      maxTurns: typeof raw.maxTurns === 'number' ? raw.maxTurns : 0,
-      ...(raw.lastVerdict !== undefined ? { lastVerdict: raw.lastVerdict } : {}),
-      ...(raw.lastReason !== undefined ? { lastReason: raw.lastReason } : {}),
-      ...(raw.resolvedAt !== undefined ? { resolvedAt: raw.resolvedAt } : {}),
-    };
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned legacy goal-state path; only bro writes it
+    return parseGoalRecord(JSON.parse(readFileSync(path, 'utf8')) as Partial<GoalRecord>);
   } catch {
     return null;
   }
 }
 
-function writeGoal(dir: string, session: string, goal: GoalRecord): void {
+const GOAL_STATE_DIMENSION = 'bro.work.goal.v1';
+const coordinateFacades = new Map<string, ReturnType<typeof createCoordinateFacade>>();
+
+interface CoordinateGoalState {
+  goal: GoalRecord | null;
+  gateId?: string;
+}
+
+function goalCoordinate(dir: string): ReturnType<typeof createCoordinateFacade> {
+  const cached = coordinateFacades.get(dir);
+  if (cached !== undefined) return cached;
+  const facade = createCoordinateFacade({ cwd: dir });
+  coordinateFacades.set(dir, facade);
+  return facade;
+}
+
+function goalActor(session: string): { kind: 'agent'; id: string; session: string } {
+  return { kind: 'agent', id: `goal-${session}`, session };
+}
+
+function parseCoordinateGoalState(raw: unknown): CoordinateGoalState {
+  if (raw === null) return { goal: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { goal: null };
+  const row = raw as Record<string, unknown>;
+  // Current rows wrap the public record with the completion gate id. A plain
+  // GoalRecord is accepted as the pilot's first canonical shape so early
+  // migration rows remain readable; new writes always use the envelope.
+  if (Object.hasOwn(row, 'goal')) {
+    const gateId = typeof row.gateId === 'string' && row.gateId !== '' ? row.gateId : undefined;
+    return {
+      goal: parseGoalRecord(row.goal as Partial<GoalRecord> | null),
+      ...(gateId !== undefined ? { gateId } : {}),
+    };
+  }
+  return { goal: parseGoalRecord(row as Partial<GoalRecord>) };
+}
+
+function readCoordinateGoalState(dir: string, session: string): CoordinateGoalState {
+  const result = goalCoordinate(dir).commandSync({
+    op: 'state.get',
+    dimension: GOAL_STATE_DIMENSION,
+    key: session,
+    actor: goalActor(session),
+  });
+  if (result.status === 'error') {
+    if (result.error.code === 'not_found') return { goal: null };
+    throw new Error(`goal coordinate state unavailable: ${result.error.message}`);
+  }
+  return parseCoordinateGoalState(result.value.value);
+}
+
+function writeCoordinateGoalState(dir: string, session: string, state: CoordinateGoalState): void {
+  const result = goalCoordinate(dir).commandSync({
+    op: 'state.put',
+    dimension: GOAL_STATE_DIMENSION,
+    key: session,
+    value:
+      state.goal === null
+        ? null
+        : {
+            goal: state.goal,
+            ...(state.gateId !== undefined ? { gateId: state.gateId } : {}),
+          },
+    actor: goalActor(session),
+  });
+  if (result.status === 'error') {
+    throw new Error(`goal coordinate state write failed: ${result.error.message}`);
+  }
+}
+
+function gateStatus(
+  dir: string,
+  session: string,
+  gateId: string
+): 'pending' | 'satisfied' | 'failed' | 'cancelled' | 'missing' {
+  const result = goalCoordinate(dir).commandSync({
+    op: 'gate.check',
+    id: gateId,
+    actor: goalActor(session),
+  });
+  if (result.status === 'error') {
+    if (result.error.code === 'not_found') return 'missing';
+    throw new Error(`goal completion gate unavailable: ${result.error.message}`);
+  }
+  return result.value.status;
+}
+
+function createGoalGate(dir: string, session: string, goal: GoalRecord): string {
+  const result = goalCoordinate(dir).commandSync({
+    op: 'gate.create',
+    kind: 'human',
+    target: {},
+    actor: goalActor(session),
+    idempotencyKey: `bro.work.goal.v1:${session}:${goal.createdAt}`,
+  });
+  if (result.status === 'error') {
+    throw new Error(`goal completion gate create failed: ${result.error.message}`);
+  }
+  return result.value.id;
+}
+
+/** Active/paused goals have one pending human-completion gate. Terminal
+ *  gates are immutable, so a replacement goal after resolution receives a
+ *  fresh gate rather than reopening the old one. */
+function ensureGoalGate(
+  dir: string,
+  session: string,
+  goal: GoalRecord,
+  gateId: string | undefined
+): string {
+  if (gateId !== undefined && gateStatus(dir, session, gateId) === 'pending') return gateId;
+  return createGoalGate(dir, session, goal);
+}
+
+function transitionGoalGate(
+  dir: string,
+  session: string,
+  gateId: string,
+  status: GoalStatus
+): void {
+  if (gateStatus(dir, session, gateId) !== 'pending') return;
+  const op =
+    status === 'achieved'
+      ? 'gate.satisfy'
+      : status === 'impossible' || status === 'budget'
+        ? 'gate.fail'
+        : 'gate.cancel';
+  const result = goalCoordinate(dir).commandSync({
+    op,
+    id: gateId,
+    actor: goalActor(session),
+    reason: `goal ${status}`,
+  });
+  if (result.status === 'error' && result.error.code !== 'conflict') {
+    throw new Error(`goal completion gate transition failed: ${result.error.message}`);
+  }
+}
+
+function terminalGoalStatus(status: GoalStatus): boolean {
+  return (
+    status === 'achieved' || status === 'impossible' || status === 'budget' || status === 'cleared'
+  );
+}
+
+function writeCanonicalGoal(dir: string, session: string, goal: GoalRecord): void {
+  const prior = readCoordinateGoalState(dir, session);
+  const gateId =
+    goal.status === 'active' || goal.status === 'paused'
+      ? ensureGoalGate(dir, session, goal, prior.gateId)
+      : prior.gateId;
+  writeCoordinateGoalState(dir, session, {
+    goal,
+    ...(gateId !== undefined ? { gateId } : {}),
+  });
+  if (gateId !== undefined && terminalGoalStatus(goal.status)) {
+    transitionGoalGate(dir, session, gateId, goal.status);
+  }
+}
+
+function readCoordinateGoal(dir: string, session: string): GoalRecord | null {
+  return readCoordinateGoalState(dir, session).goal;
+}
+
+/** Coordinate v1 has state.put/get but no state.delete. A JSON null row is
+ *  the pilot's explicit tombstone for consumed seed state; user-visible goal
+ *  resolution still writes its normal terminal GoalRecord. */
+function clearCoordinateGoal(dir: string, session: string): void {
+  const prior = readCoordinateGoalState(dir, session);
+  writeCoordinateGoalState(dir, session, { goal: null });
+  if (prior.gateId !== undefined) {
+    transitionGoalGate(dir, session, prior.gateId, 'cleared');
+  }
+}
+
+function removeLegacyGoal(dir: string, session: string): void {
   const path = goalPath(dir, session);
-  const parent = goalDir(dir);
-  if (path === null || parent === null) {
+  if (path !== null) {
+    rmSync(path, { force: true });
+  }
+}
+
+export function readGoal(dir: string, session: string): GoalRecord | null {
+  // A legacy file is always migration input, even when canonical state
+  // already exists: a concurrently running pre-migration bro can still write
+  // one. Importing and retiring it preserves downgrade/interop truth without
+  // letting the file remain a second writable store.
+  const legacy = readLegacyGoal(dir, session);
+  if (legacy !== null) {
+    writeCanonicalGoal(dir, session, legacy);
+    removeLegacyGoal(dir, session);
+    return legacy;
+  }
+  return readCoordinateGoal(dir, session);
+}
+
+function writeGoal(dir: string, session: string, goal: GoalRecord): void {
+  if (goalDir(dir) === null) {
     throw new Error('not inside a git worktree — goal state needs the common git dir');
   }
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- bro-owned goal-state dir inside the git common dir
-  mkdirSync(parent, { recursive: true });
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned goal-state path
-  writeFileSync(path, `${JSON.stringify(goal, null, 2)}\n`, 'utf8');
+  writeCanonicalGoal(dir, session, goal);
+  removeLegacyGoal(dir, session);
 }
 
 /** This session's goal — materializing the repo seed when no session
@@ -184,11 +403,8 @@ export function sessionGoal(dir: string, sessionId: string): GoalRecord | null {
         lastReason: undefined,
         resolvedAt: undefined,
       });
-      const seedPath = goalPath(dir, SEED);
-      if (seedPath !== null) {
-        // eslint-disable-next-line security/detect-non-literal-fs-filename -- bro-owned seed path inside the git common dir
-        rmSync(seedPath, { force: true });
-      }
+      clearCoordinateGoal(dir, SEED);
+      removeLegacyGoal(dir, SEED);
       return sessionGoal(dir, sessionId);
     } catch {
       // a failed materialization still serves the seed read-only —

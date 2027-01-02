@@ -1,11 +1,13 @@
 /**
- * claimsFacade — the first ClaimFacade provider (epic spec
+ * claimsFacade — the ClaimFacade provider seam (epic spec
  * specs/sessions/bro-izpyk.md "Claims and conflicts"; impl spec
- * specs/bro-izpyk.3.md). Every non-`task:*` resource URI is a lease row
- * in the sqlite ledger's `claims` table; `task:*` delegates to the
- * tasks facade so the bd claim stays the source of truth.
+ * specs/bro-izpyk.3.md). Production non-`task:*` resource claims now compose
+ * BRO-71 coordinate leases/state in the machine-scoped coordinate-claims
+ * store. `task:*` still delegates to the tasks facade so the configured task
+ * claim stays the source of truth. The sqlite implementation below remains
+ * the explicit-dbPath compatibility seam and the task-plane delegate.
  *
- * Lease semantics (spec):
+ * Legacy lease semantics (spec):
  *  - TTL + heartbeat — any hook event from the holder renews its leases
  *    (the ingest path does this in ledger-store); `ttlMs` defaults to
  *    CLAIM_DEFAULT_TTL_MS, 0 means no time expiry.
@@ -22,6 +24,7 @@
  *  `pidAlive`, and `bootTimeMs` without touching /proc or the clock.
  */
 import { uptime } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   CLAIM_DEFAULT_TTL_MS,
   type ClaimFacade,
@@ -31,6 +34,7 @@ import {
   type ClaimResult,
   type ClaimRow,
 } from './claims.ts';
+import { createCoordinateClaimsFacade } from './coordinate-claims.ts';
 import { resolveHookSpoolPath } from './hook-spool.ts';
 import type { SessionKey, SessionRow } from './ledger.ts';
 import {
@@ -239,7 +243,7 @@ async function taskDirFor(
  *  opens on first use and caches for the process; every read drains
  *  pending spool rows first (best-effort) so session liveness is fresh.
  *  Machine-scoped: ctx.dir only matters as the `task:*` fallback. */
-export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
+function legacyClaimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
   const env = opts.env ?? process.env;
   const dbPath = opts.dbPath ?? ledgerDbPath(env);
   const now = opts.now ?? (() => Date.now());
@@ -313,7 +317,6 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
     }
     return live;
   };
-
 
   /** `task:*` delegation — the bd claim is the source of truth. The
    *  facade verifies/assigns through the tasks store; it never writes
@@ -417,7 +420,7 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
           resource: uri,
           host: session.host,
           sid: session.sid,
-          project: o.project ?? sessRow?.project ?? roleProjectSuffix(uri) ?? null,
+          project: o.project ?? sessRow?.project ?? roleProjectSuffix(uri),
           exclusive,
           leaseUntil: ttlMs > 0 ? nowMs + ttlMs : null,
           ttlMs: ttlMs > 0 ? ttlMs : null,
@@ -463,4 +466,36 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
       return rows.map(toClaimRow);
     },
   };
+}
+
+/** A task-plane-only ClaimFacade delegate. task:* resources were never rows
+ *  in the sqlite claims table; keeping this exact legacy delegate preserves
+ *  their configured-store claim/release semantics while coordinate leases own
+ *  the non-task resource plane. */
+export function createTaskClaimDelegate(
+  opts: ClaimsFacadeOptions = {}
+): Pick<ClaimFacade, 'claim' | 'release'> {
+  return legacyClaimsFacade(opts);
+}
+
+/** Default production claims provider. Explicit dbPath remains the legacy
+ *  sqlite test/store seam; otherwise non-task resource claims use the BRO-71
+ *  coordinate lease/state implementation. The task-plane delegate above is
+ *  composed only for `task:*` URIs, so both planes keep their pre-migration
+ *  ownership boundaries. */
+export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
+  if (opts.dbPath !== undefined) {
+    return legacyClaimsFacade(opts);
+  }
+  const env = opts.env ?? process.env;
+  return createCoordinateClaimsFacade({
+    beadsDir: join(dirname(ledgerDbPath(env)), 'coordinate-claims'),
+    taskClaims: createTaskClaimDelegate({
+      ...opts,
+      env,
+      dbPath: ledgerDbPath(env),
+    }),
+    ...(opts.now !== undefined ? { now: opts.now } : {}),
+    ...(opts.pidAliveFn !== undefined ? { pidAliveFn: opts.pidAliveFn } : {}),
+  });
 }

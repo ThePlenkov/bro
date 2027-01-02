@@ -18,7 +18,7 @@ import {
 // production registers it via plugins.ts/connectors.ts before goal.ts
 // ever runs; the unit env needs the same side effect
 import '../connectors.ts';
-import { scrubEnv, testGit } from '@broject/core';
+import { createCoordinateFacade, scrubEnv, testGit } from '@broject/core';
 
 // ambient repo/agent/store pins must not reach fixture git children
 // or the code-under-test spawns — scrub once, restore after the file
@@ -71,9 +71,11 @@ describe('readGoal/sessionGoal', () => {
     writeRaw(dir, '_default', { ...ACTIVE, condition: 'empty bd ready' });
     const g = sessionGoal(dir, 'sess-A');
     assert.equal(g?.condition, 'empty bd ready');
-    // materialized as the session's own copy — the seed is consumed
-    assert.ok(existsSync(goalFile(dir, 'sess-A')));
+    // materialized as the session's own coordinate-state copy — the seed is
+    // consumed and neither record remains in the pre-facade file plane
+    assert.equal(existsSync(goalFile(dir, 'sess-A')), false);
     assert.equal(existsSync(goalFile(dir, '_default')), false);
+    assert.equal(readGoal(dir, 'sess-A')?.condition, 'empty bd ready');
     // a second session does NOT inherit it
     assert.equal(sessionGoal(dir, 'sess-B'), null);
   });
@@ -275,8 +277,27 @@ describe('runGoalCommand', () => {
       assert.equal(g?.maxTurns, 10);
       const st = capture(() => runGoalCommand([]));
       assert.match(st, /make it green/);
+      const coordinate = createCoordinateFacade({ cwd: process.cwd() });
+      const state = coordinate.commandSync({
+        op: 'state.get',
+        dimension: 'bro.work.goal.v1',
+        key: '_default',
+        actor: { kind: 'agent', id: 'goal-test', session: 'test' },
+      });
+      assert.equal(state.status, 'ok');
+      const stateOk = state as Extract<typeof state, { status: 'ok' }>;
+      const envelope = stateOk.value.value as { gateId?: unknown };
+      assert.equal(typeof envelope.gateId, 'string');
       capture(() => runGoalCommand(['clear']));
       assert.equal(readGoal(process.cwd(), '_default')?.status, 'cleared');
+      const gate = coordinate.commandSync({
+        op: 'gate.check',
+        id: envelope.gateId as string,
+        actor: { kind: 'agent', id: 'goal-test', session: 'test' },
+      });
+      assert.equal(gate.status, 'ok');
+      const gateOk = gate as Extract<typeof gate, { status: 'ok' }>;
+      assert.equal(gateOk.value.status, 'cancelled');
     });
   });
 

@@ -1135,6 +1135,17 @@ export {
 } from './bd-backend.ts';
 export type { BdBackendImplementations, CreateBdBackendOptions } from './bd-backend.ts';
 export {
+  createCoordinateFacade,
+  createCoordinateFacadeFromImplementation,
+  createReferenceWorkImplementations,
+} from './coordinate-runtime.ts';
+export type { CoordinateFacade, CoordinateFacadeOptions } from './coordinate-runtime.ts';
+export {
+  createClaimsFacadeFromCoordinate,
+  createCoordinateClaimsFacade,
+} from './coordinate-claims.ts';
+export type { CoordinateClaimsOptions } from './coordinate-claims.ts';
+export {
   ADVISORY_SEVERITIES,
   canonicalizeStaticPriorityRows,
   createStaticPriorityProjection,
@@ -1320,7 +1331,7 @@ export type {
   VerifiedSignatureResult,
   VerifiedSignatureVerifier,
 } from './resolution.ts';
-export { claimsFacade } from './claims-store.ts';
+export { claimsFacade, createTaskClaimDelegate } from './claims-store.ts';
 export type { ClaimsFacadeOptions } from './claims-store.ts';
 export {
   CLAIM_DEFAULT_TTL_MS,

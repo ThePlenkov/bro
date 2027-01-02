@@ -303,33 +303,61 @@ export function backendKvKey(prefix: string, key: string): string {
   return `${prefix}${Buffer.from(key, 'utf8').toString('hex')}`;
 }
 
+type JsonParseResult =
+  { readonly parsed: true; readonly value: unknown } | { readonly parsed: false };
+
+function parseJson(text: string): JsonParseResult {
+  try {
+    return { parsed: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { parsed: false };
+  }
+}
+
+function malformedKvGet(result: ReturnType<typeof runBd>): ImplResult<undefined> {
+  if (result.code !== 0) {
+    if (/\bnot set\b/.test(result.err)) return ok(undefined);
+    return bdCommandFailure(result);
+  }
+  return failureResult({ code: 'unavailable', message: 'bd kv get returned malformed JSON' });
+}
+
+function kvStoredValue<T>(encoded: unknown, key: string): ImplResult<T | undefined> {
+  if (typeof encoded !== 'string') return ok(undefined);
+  const decoded = parseJson(encoded);
+  if (decoded.parsed) return ok(decoded.value as T);
+  return failureResult({
+    code: 'unavailable',
+    message: `bd kv value for ${key} is malformed backend JSON`,
+  });
+}
+
 export function kvGetJson<T>(ctx: BdBackendContext, key: string): ImplResult<T | undefined> {
   const result = runBd(ctx, ['kv', 'get', key, '--json']);
-  if (!result.ran)
+  if (!result.ran) {
     return failureResult({
       code: 'unavailable',
       message: result.err || 'bd did not execute',
       retryable: true,
     });
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.out) as unknown;
-  } catch {
-    return failureResult({ code: 'unavailable', message: 'bd kv get returned malformed JSON' });
   }
+  // bd versions disagree on the miss surface: current bd exits nonzero but
+  // still emits a {found:false} JSON envelope, while simpler kv-compatible
+  // implementations emit only a not-set diagnostic. Parse before interpreting
+  // the exit code so neither miss shape becomes infrastructure noise.
+  const stdout = parseJson(result.out);
+  if (!stdout.parsed) return malformedKvGet(result);
+  const parsed = stdout.value;
   if (property(parsed, 'found') === false) return ok(undefined);
   if (result.code !== 0) return bdCommandFailure(result);
-  if (property(parsed, 'found') !== true) return ok(undefined);
-  const encoded = property(parsed, 'value');
-  if (typeof encoded !== 'string') return ok(undefined);
-  try {
-    return ok(JSON.parse(encoded) as T);
-  } catch {
-    return failureResult({
-      code: 'unavailable',
-      message: `bd kv value for ${key} is malformed backend JSON`,
-    });
+  if (property(parsed, 'found') !== true) {
+    // Older/simple kv implementations answer the stored JSON document
+    // directly rather than the {found,value:string} envelope. The backend
+    // wrote that document as JSON, so accepting it here is compatibility,
+    // not a new storage format.
+    return ok(parsed as T);
   }
+  return kvStoredValue(property(parsed, 'value'), key);
 }
 
 export function kvSetJson(ctx: BdBackendContext, key: string, value: unknown): ImplResult<true> {
