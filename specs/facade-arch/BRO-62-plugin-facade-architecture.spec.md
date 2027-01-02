@@ -80,6 +80,13 @@ of adversarial fusion audit, verdict "ready for spec-writing, zero blockers").
 | BRO-71 work-facades | task/project/coordinate/workflow/memory/audit facade contracts |
 | BRO-72 tracker-mirror | observe-phase push-only sync to GitHub sub-issues/Projects |
 | BRO-73 server-api-mcp | server endpoints + MCP tools as lockfile projections; CLI-first; network of bro |
+| BRO-74 review | review hosts, threads, gates, reactions, landing evidence, review-debt ledger |
+| BRO-75 session | session ledger, agent registry, modes, spawn/supervision, resume/recovery |
+| BRO-76 workspace | worktrees, branches, stack topology, retention, output attribution |
+| BRO-77 comms | mailbox admission, session messages, local bus, outbound sinks |
+| BRO-78 learning | retrospects, lessons, drill frames, intake queues, promotion gate |
+| BRO-79 provider | provider catalog, invocation ledger, route health, raw connector queries |
+| BRO-80 mesh | federation transport, peer identity, mesh/1 envelopes |
 
 ## Explicit bets (working assumptions, triggers to revisit)
 

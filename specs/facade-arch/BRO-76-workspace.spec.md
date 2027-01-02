@@ -1,0 +1,360 @@
+---
+template: brotocol/spec@2
+id: BRO-76
+title: bro workspace facade
+status: draft
+area: facade-arch
+owns:
+  - specs/facade-arch/BRO-76-workspace.spec.md
+beads: []
+aliases: []
+---
+
+## Problem
+
+Parallel agents on one machine need isolated working copies: worktrees,
+branches, and stacked branch topology are the unit of execution every
+workflow runner, review driver, and fleet supervisor composes. Today that
+surface is scattered across `bro work enter/leave/list/prune`,
+`bro work groom`, `bro work stamp`, `bro review cleanup`, and
+`bro flow stack`, each with its own raw git plumbing, its own opinions
+about retention, and no mutual exclusion story beyond hope. Three tensions
+define the design space:
+
+1. **Machine-local, never a tracker.** Workspace state is a projection of
+   what git already knows on this host. It must not become a database of
+   record, must not sync anywhere, and must never implement distributed
+   locking of its own — mutual exclusion belongs to `coordinate` (BRO-71),
+   workspace merely honors it.
+2. **Concurrency-safe for parallel agents.** Several workers enter, leave,
+   prune, and restack against the same repository root concurrently. Every
+   mutation must be serialized and fenced; a crashed worker's worktree must
+   be reclaimable without guessing.
+3. **Topology versus ordering.** `bro flow stack` today fuses two things:
+   branch topology (parent/child edges over `stack/<name>/<n>-<slug>`
+   branches in worktrees), which is genuinely workspace, and bead ordering
+   (which bead maps to which stack position), which is workflow
+   instantiation. The facade carries topology only; ordering composes
+   through `workflow` (BRO-71).
+
+The workspace facade is the contract those five command families migrate
+onto. git worktrees are the first useful backend, one implementation, not
+a requirement: a jj, bare-clone, or copy-based backend must be
+implementable without emulating git's on-disk layout.
+
+## Design
+
+### Machine surface
+
+Canonical invocation is `bro workspace <op> --json <payload>` per the
+facade-first canon (decision 4). `bro work enter|leave|list|prune`,
+`bro work groom`, `bro work stamp`, `bro review cleanup`, and
+`bro flow stack` become compatibility aliases over these ops and retire
+after one major cycle. Implementations consume the typed slot contract,
+never CLI text. The BRO-71 envelope applies unchanged: `actor` on every
+mutation, `idempotencyKey` on creation and non-naturally-idempotent
+mutation, `Provenance` on every result, tagged-union fan-out on multi
+queries, UTF-8 byte-order sorting wherever the contract orders rows.
+
+### Slots
+
+| slot | contract |
+| --- | --- |
+| `workspace.command` | `command` 1.0.0; modes `["single"]`; timeout 60,000 ms |
+| `workspace.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 10,000 ms; onError `fail-open-with-provenance` |
+
+The long command timeout is deliberate: `enter` clones or creates a
+worktree and `groom` fast-forwards; both are bounded by network-free local
+git work in the common case but must not time out on a large fetch-free
+checkout. `multi` query mode exists for hosts where several backends serve
+distinct roots; per-source results are never merged across roots.
+
+### Core types
+
+```ts
+type WorkspaceRoot = {
+  id: ID;                    // opaque; stable per repository root on this host
+  path: string;              // absolute path of the primary checkout
+  defaultBranch: string;     // e.g. "main"; resolved at enter time, recorded
+  backend: string;           // implementation identity, e.g. "git-worktree"
+};
+
+type Worktree = {
+  id: ID;
+  root: ID;
+  path: string;              // absolute path of the worktree checkout
+  branch: string;            // full branch name, e.g. "stack/feat/2-parser"
+  head: string;              // commit-ish at last observation
+  createdAt: string;
+  owner?: Actor;             // creating actor; provenance, not a lock
+  stack?: StackEdge;         // present iff branch participates in a stack
+  state: "active" | "stale" | "orphaned";
+};
+
+type StackEdge = {
+  stack: string;             // stack name, e.g. "feat"
+  position: number;          // 1-based position in the chain
+  parentBranch?: string;     // absent at position 1 (base is defaultBranch)
+  work?: { backend: string; id: ID };  // optional workflow/task provenance
+};
+
+type BuildStamp = {
+  schema: "bro-76.buildStamp.v1";
+  output: string;            // repo-relative path of the shared output
+  worktree: ID;
+  branch: string;
+  head: string;
+  actor: Actor;
+  at: string;
+};
+```
+
+`state` is derived, never stored as truth: `active` means the worktree is
+registered with the backend and its branch is unmerged; `stale` means the
+branch is merged or the owning session is dead per evidence the backend
+can cite; `orphaned` means the directory exists but backend registration
+is gone. A backend that cannot distinguish returns `unsupported` on the
+affected query rather than fabricating states.
+
+### Command operations
+
+```ts
+type WorkspaceCommandInput =
+| { op:"enter"; root?:ID; name:string; baseRef?:string; stack?:{ stack:string; position:number }; actor:Actor; idempotencyKey:string } |
+| { op:"leave"; worktree:ID; deleteBranch?:boolean; actor:Actor } |
+| { op:"prune"; root?:ID; dryRun:boolean; actor:Actor; idempotencyKey:string } |
+| { op:"groom"; root:ID; remote?:boolean; sweep?:boolean; actor:Actor; idempotencyKey:string } |
+| { op:"cleanup.merged"; root:ID; remote?:boolean; dryRun:boolean; actor:Actor; idempotencyKey:string } |
+| { op:"stack.push"; worktree:ID; slug:string; actor:Actor; idempotencyKey:string } |
+| { op:"stack.restack"; worktree:ID; actor:Actor } |
+| { op:"stamp.record"; root:ID; output:string; actor:Actor; idempotencyKey:string } |
+| { op:"stamp.clear"; root:ID; output:string; actor:Actor };
+```
+
+**`enter`** creates a worktree plus branch. `name` is the branch/worktree
+slug; the implementation applies the configured branch namespace (flat
+`work/<name>` or `stack/<stack>/<position>-<name>` when `stack` is given)
+and nothing else — operators legislate namespaces in config, plugins never
+invent them per-invocation. `baseRef` defaults to the root's current
+default-branch head; when `stack.position > 1` the base is the parent
+stack branch's head and omitting it is the norm. Enter is atomic with
+respect to other workspace mutations (see Concurrency) and idempotent on
+`idempotencyKey`: a retry returns the original `Worktree` without
+duplicating branches or directories. Enter must fail with
+`conflict.exists` when the computed branch or path is already taken by an
+active worktree, never silently reuse it. Returns the created `Worktree`.
+
+**`leave`** removes the worktree registration and directory. By default
+the branch is kept; `deleteBranch: true` removes it only when the branch
+is merged or fully contained in its stack parent — otherwise
+`conflict.unmerged`. Missing directories never fail the op (leave is
+idempotent toward the end state). Returns `{id, removed:true}`.
+
+**`prune`** applies the locked retention policy (below) across the root,
+or every visible root when `root` is absent. `dryRun: true` is mandatory
+surface — it returns the exact same plan shape with zero mutations, and
+the plan must list every candidate with its evidence (merged ref, dead
+owner, expired age) so a human or hook can audit before committing.
+Returns `{plan: PruneCandidate[], applied: boolean}`. Prune never touches
+an `active` worktree and never deletes a branch with unmerged commits;
+those are listed as `skipped` with the reason, not dropped silently.
+
+**`groom`** is the repo reset ritual on the primary checkout: verify the
+checkout is clean (fail `conflict.dirty` otherwise — never auto-stash),
+checkout the default branch, fast-forward pull (never merge, never rebase
+user commits), then run the equivalent of `prune` plus merged-branch
+retirement. `remote: true` additionally prunes remote-tracking refs;
+`sweep: true` opts into deleting merged local branches that have no
+worktree. Both flags are explicit operator choices per invocation; neither
+is a default. Returns the per-step report `{steps: {name, status, detail}[]}`
+with every step tagged — a partial groom is loud, never silent success.
+
+**`cleanup.merged`** is the narrow verb `bro review cleanup` migrates to:
+delete local branches whose upstream PR is merged and remove stale
+temporary directories under the root's scratch area. Merge evidence comes
+from the backend or, where configured, a review-facade read composed by
+the caller — the workspace implementation must not grow its own PR
+polling machinery. When no merge evidence is available for a branch, the
+branch is skipped with reason `evidence.unavailable`, never assumed
+merged. Returns `{branches: {branch, action, reason}[], paths: {path, action, reason}[]}`.
+
+**`stack.push`** creates the next position in the stack of the given
+worktree: new branch `<stack>/<n+1>-<slug>` based on the current branch
+head, either in the same worktree (branch switch is forbidden — the
+current worktree keeps its branch) or in a sibling worktree per the
+configured stack layout. Returns the new `Worktree` or, for same-worktree
+layout, the updated `StackEdge` set. **`stack.restack`** rebases each
+descendant branch onto its parent's current head in position order,
+stopping loud at the first conflict with `conflict.rebase` naming the
+branch and position — never continuing past a conflict, never
+force-rewriting a branch another active worktree has checked out. Both
+ops carry topology only; mapping beads to positions is workflow's
+composition, recorded — when known — in `StackEdge.work` as provenance.
+
+**`stamp.record`** writes the attribution stamp for a shared output path
+(build artifacts, generated files any worktree may overwrite). The stamp
+is a `bro-76.buildStamp.v1` JSON record written at a deterministic
+sibling location of the output. It is attribution evidence, not a lock:
+nothing may gate writes on it, and readers must treat a missing stamp as
+"unattributed", never as an error. **`stamp.clear`** removes it.
+`stamp.read` is a query op (below).
+
+### Query operations
+
+```ts
+type WorkspaceQueryInput =
+| { op:"list"; root?:ID; state?:Worktree["state"][] } |
+| { op:"get"; worktree:ID } |
+| { op:"stack.topology"; root:ID; stack?:string } |
+| { op:"stamp.read"; root:ID; output:string } |
+| { op:"plan.prune"; root:ID };
+```
+
+`list` yields `Worktree` items sorted by UTF-8 byte order of `path`.
+`stack.topology` yields one `{stack, edges: StackEdge[], gaps: number[]}`
+item per stack (all stacks when `stack` is absent); `gaps` lists missing
+positions so a rebase-onto-void is impossible to hide. `stamp.read`
+yields zero or one `BuildStamp` item — zero is empty, not error.
+`plan.prune` is the read-only twin of `prune --dry-run` for callers that
+must not mutate at all. Every query answer carries provenance; a backend
+timeout is `timeout`, never an empty list.
+
+### Concurrency: workspace honors, coordinate owns
+
+Workspace implementations must never implement distributed or tracker-backed
+locking — no lease tables in bd, no lock records in any tracker, no
+cross-machine claims. The ordering rule is:
+
+1. When `coordinate.command` (BRO-71) is filled in `bro.lock`, every
+   mutating workspace op on a root first takes lease key
+   `workspace/<rootId>` with a TTL covering the slot timeout, heartbeats
+   for operations exceeding half the TTL, and releases on completion.
+   Fencing tokens must strictly increase; a stale-token completion is a
+   `conflict.fencing` failure, not a silent retry. Reclaim after a crashed
+   worker follows coordinate's evidence rule — workspace supplies the
+   evidence string (worktree id, operation, last heartbeat), never the
+   decision.
+2. When no coordinate implementation is active (minimal install), the
+   backend falls back to a machine-local OS lock file inside the root's
+   backend metadata area (for git, the common git dir). This is a
+   same-host mutual exclusion primitive only; it must not be exposed in
+   the facade contract, must not persist beyond the operation, and must
+   never be used to justify skipping the coordinate lease when one is
+   available.
+3. Read ops never take leases. Stamp records carry actor identity so
+   conflicting attributions are auditable after the fact instead of
+   locked beforehand.
+
+### Retention policy is legislation, resolved at setup
+
+Retention — maximum age for stale worktrees, whether merged branches are
+swept, scratch-directory lifetimes, branch namespace templates — is
+operator config, never plugin decision. `bro setup` validates the config
+against the facade-declared schema and writes the resolved policy into the
+lockfile projection at key `"bro-76.retentionPolicy"` with schema
+`"bro-76.retentionPolicy.v1"`:
+
+```ts
+interface RetentionPolicyProjection {
+  schema: "bro-76.retentionPolicy.v1";
+  branchNamespace: {
+    work: string;        // e.g. "work/<name>"
+    stack: string;       // e.g. "stack/<stack>/<position>-<slug>"
+  };
+  staleAfterMs: number;  // worktree with dead owner + no writes older than this is stale
+  scratchAfterMs: number;
+  sweepMergedBranches: boolean;   // default for prune; groom -sweep overrides per-invocation
+  protectedBranches: string[];    // exact names + the root default branch; never pruned
+}
+```
+
+Runtime reads this projection verbatim; an implementation that
+re-derives policy from config files or environment at runtime violates
+invariant 2 of BRO-62. Rows in `protectedBranches` are sorted by UTF-8
+byte order; the default branch is always implicitly protected even when
+absent. An inherited or hand-written projection input is never law —
+setup regenerates this key from current config and contracts.
+
+### Trust tiers and forbidden territory
+
+Workspace mutations write the filesystem and rewrite branches. Rules:
+
+- `untrusted` implementations may fill workspace slots only for
+  human-in-the-loop use; they are never marked `mcp.agentSafe` and never
+  projected into agent-reachable surfaces (BRO-73). `distilled`
+  implementations are quarantined until human review per BRO-66.
+- The facade must never: touch any tracker (task/ bead/ issue writes are
+  workflow or task facade composition); create or merge pull requests
+  (review facade); implement its own lease ledger (coordinate); resolve
+  backends at runtime; fabricate merge evidence; or treat output stamps
+  as locks.
+- Fail loud with provenance: every partial groom, every skipped prune
+  candidate, every restack conflict names the object, the step, the
+  implementation, and the evidence. Silent degradation — including
+  skipping a dirty checkout without listing it — is a defect.
+- Cost honesty: no claim that worktree reuse is "cheaper" than fresh
+  clones until arena numbers exist (BRO-62 invariant 8).
+
+### Migration contract
+
+The facade is shaped so the five legacy surfaces map op-for-op:
+`bro work enter|leave|list|prune` → the same-named ops;
+`bro work groom` → `groom`; `bro review cleanup` → `cleanup.merged`;
+`bro work stamp read|record` → `stamp.read` / `stamp.record`;
+`bro flow stack push|list|sync` → `stack.push` / `stack.topology` /
+`stack.restack`. `bro flow stack publish|merge` do not map — they create
+and merge PRs, which is review-facade composition; the migration layer
+must wire them as composition over workspace plus review, and this spec
+deliberately defines no workspace op for them. Bead-to-position ordering
+in legacy `stack` migrates to workflow instantiation that records
+`StackEdge.work` provenance.
+
+## Verify
+
+- [ ] `bro workspace enter --json` twice with the same idempotency key
+      yields one worktree, one branch, one directory.
+- [ ] Two parallel `enter` ops on one root never interleave branch
+      creation; the loser sees `conflict.exists` or a fenced ordering.
+- [ ] `prune --dry-run` and `plan.prune` return identical candidate lists;
+      a real prune mutates exactly that set.
+- [ ] `groom` on a dirty checkout fails `conflict.dirty` with zero
+      mutations performed.
+- [ ] `cleanup.merged` never deletes a branch lacking merge evidence;
+      skipped branches carry `evidence.unavailable`.
+- [ ] `stack.restack` halts at the first conflict naming branch and
+      position; earlier positions remain rebased, later ones untouched.
+- [ ] Deleting a stamp file never fails any workspace operation.
+- [ ] With coordinate active, lease keys `workspace/<rootId>` appear in
+      coordinate state during a mutation and are released after; with a
+      crashed worker, reclaim requires evidence and never steals an
+      unexpired lease.
+- [ ] Runtime mutates no config: editing `bro.config.ts` retention values
+      without `bro setup` changes nothing until the next lockfile build.
+- [ ] A non-git backend (in-memory or copy-based) passes conformance for
+      every op without git-on-disk layout assumptions.
+- [ ] `bro work enter`, `bro review cleanup`, `bro flow stack push` run
+      as alias shims over the facade with identical results.
+
+## Open points
+
+- Whether `enter` should optionally compose `workflow` to auto-record
+  `StackEdge.work` from a bead id passed by the caller, or whether that
+  composition always lives in the caller (bet: caller — workspace stays
+  tracker-blind, the edge records provenance only).
+- Exact lease TTL derivation relative to the 60 s slot timeout, and
+  whether heartbeat cadence belongs in the facade contract or the
+  backend's slot contract extension.
+- Whether `stack.push` same-worktree layout (branch chains without extra
+  worktrees) is v1 or deferred; the git-worktree backend naturally
+  implements one-worktree-per-position.
+- Multi-root `multi` query fan-out: real need or speculative generality —
+  decide after the first non-git backend exists.
+- Interaction with session resume (BRO session facade): who owns the
+  "re-enter existing worktree" decision — session reconstructing intent,
+  or workspace idempotent enter with the original idempotency key.
+- Scratch/temp-directory area location: backend metadata area versus a
+  configured root sibling — currently implicit in legacy cleanup.
+- Whether prune of a worktree whose branch is an active stack parent must
+  cascade-warn through `stack.topology` gaps, or simply refuse while any
+  descendant position exists (bet: refuse; cascade deletion is a
+  deliberate separate op if ever needed).
