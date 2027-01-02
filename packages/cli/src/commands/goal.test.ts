@@ -18,7 +18,13 @@ import {
 // production registers it via plugins.ts/connectors.ts before goal.ts
 // ever runs; the unit env needs the same side effect
 import '../connectors.ts';
-import { createCoordinateFacade, scrubEnv, testGit } from '@broject/core';
+import {
+  createCoordinateFacade,
+  createEmptyLock,
+  scrubEnv,
+  testGit,
+  writeBroLockAtomic,
+} from '@broject/core';
 
 // ambient repo/agent/store pins must not reach fixture git children
 // or the code-under-test spawns — scrub once, restore after the file
@@ -125,6 +131,20 @@ describe('readGoal/sessionGoal', () => {
     assert.equal(readGoal(dir, 's1'), null);
     assert.equal(existsSync(join(dir, '.git', 'bro', 'hooks', 'goal', 'coordinate-store')), false);
     assert.equal(existsSync(join(dir, '.beads')), false);
+  });
+
+  test('empty repository status reads still validate the locked implementation', () => {
+    const dir = repo();
+    mkdirSync(join(dir, '.bro'), { recursive: true });
+    const lock = createEmptyLock('test');
+    lock.slots['coordinate.command'] = {
+      mode: 'single',
+      active: ['@example/external'],
+      disabled: [],
+    };
+    writeBroLockAtomic(join(dir, '.bro', 'bro.lock'), lock);
+    assert.throws(() => readGoal(dir, 's1'), /cannot load external work-facade plugins/);
+    assert.equal(existsSync(join(dir, '.git', 'bro', 'hooks', 'goal', 'coordinate-store')), false);
   });
 
   test('coordinate goal state remains scoped to its repository', () => {

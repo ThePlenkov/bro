@@ -235,8 +235,14 @@ function readCoordinateGoalState(dir: string, session: string): CoordinateGoalSt
   const storeRoot = coordinateStoreRoot(dir);
   // A bare status read must not create repository coordination state as a
   // side effect. Once a writer has created the root, reads stay typed.
+  if (storeRoot === null) return { goal: null };
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- coordinateStoreRoot is bro's own repo-scoped goal store path; existence probe only
-  if (storeRoot === null || !existsSync(storeRoot)) return { goal: null };
+  if (!existsSync(storeRoot)) {
+    // Composition validates the lock binding without issuing a storage op;
+    // constructing the implementation itself creates no repository state.
+    void goalCoordinate(dir);
+    return { goal: null };
+  }
   const result = goalCoordinate(dir).commandSync({
     op: 'state.get',
     dimension: GOAL_STATE_DIMENSION,

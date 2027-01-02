@@ -635,7 +635,9 @@ function stateFileName(ref: StateRef): string {
 function validRevision(value: unknown): boolean {
   if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value)) return false;
   const numeric = Number(value);
-  return Number.isSafeInteger(numeric) && String(numeric) === value;
+  return (
+    numeric < Number.MAX_SAFE_INTEGER && Number.isSafeInteger(numeric) && String(numeric) === value
+  );
 }
 
 function validStateShape(row: Record<string, unknown>, ref: StateRef): boolean {
