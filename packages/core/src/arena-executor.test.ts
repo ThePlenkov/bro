@@ -215,7 +215,16 @@ const writeEvidence = () => {
   fs.writeFileSync(output + '/result.json', JSON.stringify(result));
   fs.writeFileSync(output + '/events.jsonl', events.map(row => JSON.stringify(row)).join('\\n') + '\\n');
 };
-if (mode === 'timeout') {
+if (mode === 'background-worker') {
+  const child = require('node:child_process').spawn(process.execPath, [
+    '-e',
+    'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], "fired"), 350)',
+    workspace + '/worker-fired',
+  ], { stdio: 'ignore' });
+  child.unref();
+  writeEvidence();
+}
+else if (mode === 'timeout') {
   const runRoot = require('node:path').dirname(workspace);
   fs.mkdirSync(runRoot + '/sidecars', { recursive: true });
   fs.mkdirSync(runRoot + '/sidecar-redirect', { recursive: true });
@@ -577,6 +586,29 @@ test(
         root: fixture.experiments,
       });
       assert.equal(exported.rowCount, 9);
+    });
+  }
+);
+
+test(
+  'normally completed adapters cannot leave background workers mutating the workspace',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'background-worker' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.terminalCounts.completed, 9);
+      const rows = await plannedRows(fixture);
+      for (const run of rows) {
+        assert.equal(
+          existsSync(join(fixture.path, 'runs', run.runId, 'workspace', 'worker-fired')),
+          false
+        );
+      }
     });
   }
 );
