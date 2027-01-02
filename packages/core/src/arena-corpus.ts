@@ -309,8 +309,12 @@ function assertRealCorpusDirectory(input: { path: string; pathLabel: string }): 
 function pathKindOrNull(input: { path: string }): ReturnType<typeof ioLstatKind> | null {
   try {
     return ioLstatKind(input.path);
-  } catch {
-    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    invalid([
+      issue(input.path, `must be a readable corpus control path: ${(error as Error).message}`),
+    ]);
   }
 }
 

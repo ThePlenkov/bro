@@ -19,7 +19,12 @@ import {
   ARENA_ACTIVATION_MAX_BYTES,
   type ArenaRunLayout,
 } from './arena-isolation.ts';
-import { ioLstatKind, ioReadRegularFileBytes, ioWriteArtifactBytes } from './io.ts';
+import {
+  ioCreateExclusiveDirectory,
+  ioLstatKind,
+  ioReadRegularFileBytes,
+  ioWriteArtifactBytes,
+} from './io.ts';
 
 export interface ArenaEvidenceCopyIssue {
   readonly path: string;
@@ -43,11 +48,45 @@ function realDirectoryChain(paths: readonly string[]): boolean {
   }
 }
 
+function realDirectoryKind(input: { path: string }): boolean {
+  const kind = ioLstatKind(input.path);
+  return kind.directory && !kind.symbolicLink;
+}
+
+function evidenceDirectoryError(input: { path: string }): Error {
+  return new Error(`evidence target ancestry is not a real directory chain: ${input.path}`);
+}
+
+function assertRealEvidenceDirectory(input: { path: string }): void {
+  if (!realDirectoryKind(input)) throw evidenceDirectoryError(input);
+}
+
+function createMissingEvidenceDirectory(input: { path: string }): void {
+  try {
+    ioCreateExclusiveDirectory(input.path);
+  } catch (error) {
+    if (lstatKindOrNull(input.path) === null) throw error;
+  }
+}
+
+function ensureEvidenceDirectoryChild(input: { path: string }): void {
+  if (lstatKindOrNull(input.path) === null) createMissingEvidenceDirectory(input);
+  assertRealEvidenceDirectory(input);
+}
+
+function ensureTargetDirectoryChain(paths: readonly string[]): void {
+  const root = paths.at(0);
+  if (root === undefined) throw evidenceDirectoryError({ path: '' });
+  assertRealEvidenceDirectory({ path: root });
+  for (const path of paths.slice(1)) ensureEvidenceDirectoryChild({ path });
+}
+
 function copyEvidenceFile(input: {
   source: string;
   target: string;
   maxBytes: number;
   ancestors: readonly string[];
+  targetAncestors: readonly string[];
 }): boolean {
   if (!realDirectoryChain(input.ancestors)) {
     throw new Error(`evidence source ancestry is not a real directory chain: ${input.source}`);
@@ -58,12 +97,22 @@ function copyEvidenceFile(input: {
     throw new Error(`evidence source is not a real regular file: ${input.source}`);
   }
   const bytes = ioReadRegularFileBytes(input.source, { maxBytes: input.maxBytes }).bytes;
+  ensureTargetDirectoryChain(input.targetAncestors);
   ioWriteArtifactBytes(input.target, bytes, 0o644);
   return true;
 }
 
-function activationIssue(message: string, credentialExposure = false): ArenaEvidenceCopyIssue[] {
-  return [{ path: 'sidecars.activation', message, credentialExposure }];
+function activationIssue(input: {
+  message: string;
+  credentialExposure?: boolean;
+}): ArenaEvidenceCopyIssue[] {
+  return [
+    {
+      path: 'sidecars.activation',
+      message: input.message,
+      credentialExposure: input.credentialExposure ?? false,
+    },
+  ];
 }
 
 function copyActivationEvidence(input: {
@@ -72,24 +121,32 @@ function copyActivationEvidence(input: {
 }): ArenaEvidenceCopyIssue[] {
   const source = join(input.layout.activationDir, ARENA_ACTIVATION_FILE);
   if (!realDirectoryChain([input.layout.activationDir, input.layout.root])) {
-    return activationIssue(
-      'activation evidence ancestry is not executor-owned real directories and was not copied'
-    );
+    return activationIssue({
+      message:
+        'activation evidence ancestry is not executor-owned real directories and was not copied',
+    });
   }
   const kind = lstatKindOrNull(source);
   if (kind === null) return [];
   if (!kind.regularFile || kind.symbolicLink) {
-    return activationIssue('activation evidence is not a real regular file and was not copied');
+    return activationIssue({
+      message: 'activation evidence is not a real regular file and was not copied',
+    });
   }
   try {
     const bytes = ioReadRegularFileBytes(source, { maxBytes: ARENA_ACTIVATION_MAX_BYTES }).bytes;
     const exposedNames = scanArenaBytesForSecrets({ bytes, secrets: input.secrets });
     if (exposedNames.length > 0) {
-      return activationIssue(
-        `activation evidence exposed declared credential(s) ${exposedNames.join(', ')} and was not copied`,
-        true
-      );
+      return activationIssue({
+        message: `activation evidence exposed declared credential(s) ${exposedNames.join(', ')} and was not copied`,
+        credentialExposure: true,
+      });
     }
+    ensureTargetDirectoryChain([
+      input.layout.root,
+      join(input.layout.root, 'sidecars'),
+      join(input.layout.root, 'sidecars', 'activation'),
+    ]);
     ioWriteArtifactBytes(
       join(input.layout.root, 'sidecars', 'activation', ARENA_ACTIVATION_FILE),
       bytes,
@@ -97,9 +154,9 @@ function copyActivationEvidence(input: {
     );
     return [];
   } catch (error) {
-    return activationIssue(
-      `activation evidence could not be scanned or copied intact: ${(error as Error).message}`
-    );
+    return activationIssue({
+      message: `activation evidence could not be scanned or copied intact: ${(error as Error).message}`,
+    });
   }
 }
 
@@ -116,12 +173,22 @@ export function copyArenaAdapterEvidence(input: {
       target: join(layout.root, 'sidecars', 'adapter', ARENA_RESULT_FILE),
       maxBytes: ARENA_RESULT_MAX_BYTES,
       ancestors: [layout.outputDir, layout.root],
+      targetAncestors: [
+        layout.root,
+        join(layout.root, 'sidecars'),
+        join(layout.root, 'sidecars', 'adapter'),
+      ],
     });
     copyEvidenceFile({
       source: join(layout.outputDir, ARENA_EVENTS_FILE),
       target: join(layout.root, 'sidecars', 'adapter', ARENA_EVENTS_FILE),
       maxBytes: ARENA_EVENTS_MAX_BYTES,
       ancestors: [layout.outputDir, layout.root],
+      targetAncestors: [
+        layout.root,
+        join(layout.root, 'sidecars'),
+        join(layout.root, 'sidecars', 'adapter'),
+      ],
     });
   }
   const issues = copyActivationEvidence({ layout, secrets });
@@ -131,22 +198,27 @@ export function copyArenaAdapterEvidence(input: {
   };
 }
 
-function verifierOutputDir(runRoot: string): string {
-  return join(runRoot, 'verification', 'output');
+function verifierOutputDir(input: { runRoot: string }): string {
+  return join(input.runRoot, 'verification', 'output');
 }
 
-function copyVerdictEvidence(runRoot: string): void {
+function copyVerdictEvidence(input: { runRoot: string }): void {
   copyEvidenceFile({
-    source: join(verifierOutputDir(runRoot), 'verdict.json'),
-    target: join(runRoot, 'sidecars', 'verification', 'verdict.json'),
+    source: join(verifierOutputDir(input), 'verdict.json'),
+    target: join(input.runRoot, 'sidecars', 'verification', 'verdict.json'),
     maxBytes: 1024 * 1024,
-    ancestors: [verifierOutputDir(runRoot), join(runRoot, 'verification'), runRoot],
+    ancestors: [verifierOutputDir(input), join(input.runRoot, 'verification'), input.runRoot],
+    targetAncestors: [
+      input.runRoot,
+      join(input.runRoot, 'sidecars'),
+      join(input.runRoot, 'sidecars', 'verification'),
+    ],
   });
 }
 
-export function verdictCopyIssues(runRoot: string): ArenaEvidenceCopyIssue[] {
+export function verdictCopyIssues(input: { runRoot: string }): ArenaEvidenceCopyIssue[] {
   try {
-    copyVerdictEvidence(runRoot);
+    copyVerdictEvidence(input);
     return [];
   } catch (error) {
     return [

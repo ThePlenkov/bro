@@ -88,9 +88,7 @@ function treeRef(input: { root: string; name: string; bytes: string }): {
 }
 
 function cliGit(input: { args: string[]; cwd: string }): string {
-  const executable =
-    process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
-  return execFileSync(executable, input.args, {
+  return execFileSync('git', input.args, {
     cwd: input.cwd,
     encoding: 'utf8',
     env: {

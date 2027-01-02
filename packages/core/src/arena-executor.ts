@@ -406,6 +406,7 @@ async function scoreCompletedRun(input: {
     revision: input.run.revision,
     timeoutMs: input.context.manifest.timeoutMs,
     abort: abortControl(input.context, input.run),
+    parentEnv: input.context.parentEnv,
     preflight: input.preflight,
   });
   if (processResult.aborted) return noncompletionScore('aborted');

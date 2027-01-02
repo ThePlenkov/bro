@@ -205,7 +205,7 @@ export async function waitArenaProtocolProcess(input: {
   const waits = waitContenders(input);
   const winner = await waits.race;
   waits.cancel();
-  killArenaProtocolTree(input.proc);
+  if (typeof winner !== 'object') killArenaProtocolTree(input.proc);
   const completion = typeof winner === 'object' ? winner.completion : await input.done;
   return waitOutcome(winner, completion);
 }

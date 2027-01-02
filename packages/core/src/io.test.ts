@@ -45,14 +45,14 @@ test('tree copies preserve relocation-safe relative symlinks but refuse indirect
   const source = join(dir, 'source');
   mkdirSync(join(source, 'nested'), { recursive: true });
   writeFileSync(join(source, 'target.txt'), 'target');
-  symlinkSync('target.txt', join(source, 'contained-link'));
+  symlinkSync('../target.txt', join(source, 'nested', 'contained-link'));
   ioCopyTree({
     sourceDir: source,
     targetDir: join(dir, 'copy'),
     maxEntries: 20,
     maxBytes: 1024,
   });
-  assert.equal(readlinkSync(join(dir, 'copy', 'contained-link')), 'target.txt');
+  assert.equal(readlinkSync(join(dir, 'copy', 'nested', 'contained-link')), '../target.txt');
   assert.equal(
     ioReadRegularFileBytes(join(dir, 'copy', 'target.txt')).bytes.toString('utf8'),
     'target'
@@ -60,8 +60,8 @@ test('tree copies preserve relocation-safe relative symlinks but refuse indirect
 
   const escaping = join(dir, 'escaping');
   mkdirSync(join(escaping, 'nested'), { recursive: true });
-  writeFileSync(join(escaping, 'outside.txt'), 'outside');
-  symlinkSync('../outside.txt', join(escaping, 'nested', 'escape'));
+  writeFileSync(join(dir, 'outside-root.txt'), 'outside');
+  symlinkSync('../../outside-root.txt', join(escaping, 'nested', 'escape'));
   assert.throws(
     () =>
       ioCopyTree({
@@ -114,6 +114,18 @@ test('tree copies refuse symlinked target ancestors and bounded directory overfl
       }),
     /target ancestor is a symlink/
   );
+
+  mkdirSync(join(dir, 'verification'));
+  const trustedAlias = `${dir}-alias`;
+  symlinkSync(dir, trustedAlias);
+  ioCopyTree({
+    sourceDir: source,
+    targetDir: join(trustedAlias, 'verification', 'copy'),
+    maxEntries: 20,
+    maxBytes: 1024,
+    trustedAncestorDir: join(trustedAlias, 'verification'),
+  });
+  assert.deepEqual(readdirSync(join(dir, 'verification', 'copy')), []);
 
   for (const name of ['a', 'b', 'c']) writeFileSync(join(source, name), name);
   assert.throws(

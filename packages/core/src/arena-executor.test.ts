@@ -216,7 +216,9 @@ const writeEvidence = () => {
 };
 if (mode === 'timeout') {
   const runRoot = require('node:path').dirname(workspace);
-  fs.mkdirSync(runRoot + '/sidecars/adapter/result.json', { recursive: true });
+  fs.mkdirSync(runRoot + '/sidecars', { recursive: true });
+  fs.mkdirSync(runRoot + '/sidecar-redirect', { recursive: true });
+  fs.symlinkSync(runRoot + '/sidecar-redirect', runRoot + '/sidecars/adapter', 'dir');
   fs.writeFileSync(output + '/result.json', '{}');
   setInterval(() => {}, 1000);
 }
@@ -929,6 +931,8 @@ test(
         JSON.stringify(ledger.scoringIssues),
         /adapter evidence could not be copied intact/
       );
+      const firstRoot = join(fixture.path, 'runs', first.runId);
+      assert.equal(existsSync(join(firstRoot, 'sidecar-redirect', 'result.json')), false);
     });
   }
 );

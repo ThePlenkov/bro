@@ -33,6 +33,7 @@ export interface InvokeArenaPinnedVerifierInput {
     requested(): boolean;
     pollMs: number;
   };
+  parentEnv: NodeJS.ProcessEnv;
   preflight: Pick<ArenaRunPreflight, 'toolchainPaths' | 'verifierLauncherPath'>;
 }
 
@@ -70,6 +71,7 @@ function prepareVerificationWorkspace(input: { layout: ArenaRunLayout; criteria:
     targetDir: workspaceDir,
     maxEntries: ARENA_VERIFICATION_COPY_MAX_ENTRIES,
     maxBytes: ARENA_VERIFICATION_COPY_MAX_BYTES,
+    trustedAncestorDir: input.layout.root,
   });
   ioCreateExclusiveDirectory(outputDir);
   // Criteria are runner-owned bytes captured from the verified corpus before
@@ -142,7 +144,7 @@ function verifierEnvironment(input: InvokeArenaPinnedVerifierInput): NodeJS.Proc
     ...dirs,
     toolchainPaths: input.preflight.toolchainPaths,
     credentialEnv: [],
-    parentEnv: {},
+    parentEnv: input.parentEnv,
   });
 }
 
@@ -214,6 +216,6 @@ export async function invokeArenaPinnedVerifier(
     abort: input.abort,
   });
   if (wait.aborted) return { aborted: true, issues: [] };
-  const copyIssues = verdictCopyIssues(input.layout.root);
+  const copyIssues = verdictCopyIssues({ runRoot: input.layout.root });
   return { aborted: false, issues: [...copyIssues, ...verifierWaitIssues(wait)] };
 }
