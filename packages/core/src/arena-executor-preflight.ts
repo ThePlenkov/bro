@@ -316,7 +316,7 @@ function gitCommitExists(repositoryDir: string, revision: string): boolean {
         shell: false,
         stdio: ['ignore', 'ignore', 'pipe'],
         env: {
-          PATH: '/usr/bin',
+          PATH: process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin',
           GIT_CONFIG_NOSYSTEM: '1',
           GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
           GIT_TERMINAL_PROMPT: '0',

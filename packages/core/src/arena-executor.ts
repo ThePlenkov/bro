@@ -559,8 +559,8 @@ async function invokePinnedVerifier(
     timeoutMs: input.context.manifest.timeoutMs,
     abort: abortControl(input.context, input.run),
   });
-  const copyIssues = verdictCopyIssues(input.layout.root);
   if (wait.aborted) return { aborted: true, issues: [] };
+  const copyIssues = verdictCopyIssues(input.layout.root);
   return { aborted: false, issues: [...copyIssues, ...verifierWaitIssues(wait)] };
 }
 
