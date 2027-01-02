@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { BrouterRouter, DecideResult, JudgeAnswer, JudgeFacade } from '@broject/core';
-import type { RouteTable } from '@broject/router-routes';
+import type { RouteTable } from './routes/index.ts';
 import {
   migrateStore,
   newDecisionId,
@@ -14,7 +14,7 @@ import {
   routerStorePath,
   type OutcomeReport,
   type StoreHandle,
-} from '@broject/router-store';
+} from './store/index.ts';
 import { decisionContextId } from './context.ts';
 import { runRouteCommand } from './route-cmd.ts';
 import {

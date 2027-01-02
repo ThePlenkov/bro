@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import type { DecideResult, JudgeAnswer, JudgeFacade, JudgeQuestion } from '@broject/core';
-import { openStore, routerStorePath } from '@broject/router-store';
+import { openStore, routerStorePath } from './store/index.ts';
 import { budgetSnapshot } from './spawn-budget.ts';
 import { capabilityFilter } from './spawn-capabilities.ts';
 import { decideSpawn, type SpawnDecideInput } from './spawn-decide.ts';

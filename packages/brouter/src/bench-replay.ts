@@ -39,7 +39,7 @@ import {
   synthesizedProviders,
   type JudgeConfig,
 } from '@broject/judge';
-import { parseFormulaText } from '@broject/router-routes';
+import { parseFormulaText } from './routes/index.ts';
 import {
   DEFAULT_SUCCESS_PREDICATE,
   getOutcome,
@@ -55,7 +55,7 @@ import {
   type RecallOutcomeRow,
   type RouterDb,
   type SuccessPredicate,
-} from '@broject/router-store';
+} from './store/index.ts';
 import { shouldInvokeT2, type InvokeMode } from './cascade.ts';
 import { recallDecision, recallTuning, recallVotes, recallVotingWindow } from './recall.ts';
 import type { RecallTuning } from './recall.ts';

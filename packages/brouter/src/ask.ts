@@ -27,8 +27,8 @@ import type {
 } from '@broject/core';
 import { acpConverse } from '@broject/providers';
 import type { AcpUsage } from '@broject/providers';
-import { readRouteTable, unservedChains } from '@broject/router-routes';
-import type { RouteDecision, RouteTable } from '@broject/router-routes';
+import { readRouteTable, unservedChains } from './routes/index.ts';
+import type { RouteDecision, RouteTable } from './routes/index.ts';
 import { costFacts, healthFacts, modelFacts, routeFacts, type ModelPin } from './explain.ts';
 import type { TurnUsage } from './explain.ts';
 import { ledgerHealth, recordTurn, windowCounters } from './ledger.ts';

@@ -40,16 +40,16 @@ import type {
   RouteTable,
   RouteTask,
   ServedCatalog,
-} from '@broject/router-routes';
+} from './routes/index.ts';
 import {
   candidates,
   FormulaError,
   parseFormulaText,
   resolveRoute,
   validateFormulaTable,
-} from '@broject/router-routes';
-import type { DecisionKind } from '@broject/router-store';
-import { DEFAULT_SUCCESS_PREDICATE, newDecisionId } from '@broject/router-store';
+} from './routes/index.ts';
+import type { DecisionKind } from './store/index.ts';
+import { DEFAULT_SUCCESS_PREDICATE, newDecisionId } from './store/index.ts';
 import { type InvokeMode, runT1, shouldInvokeT2, stageRecord } from './cascade.ts';
 import { journalDecision } from './context.ts';
 import {

@@ -139,7 +139,7 @@ to trigger when the source checkout was installed against a different
 
 For an isolated worker checkout, bootstrap dependencies with `npm ci`
 directly. This installs workspace-local dependencies such as
-`packages/router-store/node_modules/drizzle-orm` from the lockfile:
+`packages/brouter/node_modules/drizzle-orm` from the lockfile:
 
 ```bash
 git worktree add --detach ../bro-worktrees/<name> origin/main

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { RouteTable } from '@broject/router-routes';
-import { routeTable } from '@broject/router-routes';
-import type { RecallOutcomeRow } from '@broject/router-store';
+import type { RouteTable } from './routes/index.ts';
+import { routeTable } from './routes/index.ts';
+import type { RecallOutcomeRow } from './store/index.ts';
 import { runT1, shouldInvokeT2 } from './cascade.ts';
 import { recallDecision, recallTuning, recallVotes } from './recall.ts';
 

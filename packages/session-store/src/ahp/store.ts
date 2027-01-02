@@ -9,7 +9,7 @@ import type {
   SessionStoreEntry,
   SessionStoreWriteResult,
   StoredSession,
-} from '@broject/session-store';
+} from '../contract.ts';
 import { serializeJournal } from './document.ts';
 import { SessionStoreDocumentError } from './errors.ts';
 import { compactRecord } from './sparse.ts';

@@ -1,3 +1,5 @@
+export * from './core/index.ts';
+export { collectThreads as collectCoreThreads } from './core/review.ts';
 export type {
   AuthorPolicy,
   DebtNeeds,

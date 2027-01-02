@@ -22,7 +22,7 @@
  * query — passes through empty: recall is evidence, never a gate.
  */
 
-import type { RouteTable } from '@broject/router-routes';
+import type { RouteTable } from './routes/index.ts';
 import {
   contentHash,
   DEFAULT_SUCCESS_PREDICATE,
@@ -34,7 +34,7 @@ import {
   routerStorePath,
   type SuccessPredicate,
   textHash,
-} from '@broject/router-store';
+} from './store/index.ts';
 import { decisionContextId } from './context.ts';
 
 /** The recall tuning — `brouter.router.recall`, defaults applied. */

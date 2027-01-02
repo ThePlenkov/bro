@@ -9,8 +9,8 @@ import {
   openStore,
   routerStorePath,
   textHash,
-} from '@broject/router-store';
-import type { DecisionRow } from '@broject/router-store';
+} from './store/index.ts';
+import type { DecisionRow } from './store/index.ts';
 import { parseReplayDecision } from './bench-replay.ts';
 import {
   isSpawnRow,

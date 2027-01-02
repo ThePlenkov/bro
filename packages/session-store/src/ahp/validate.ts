@@ -1,4 +1,4 @@
-import { AHP_DOCUMENT_VERSION, type AhpChatDocument } from '@broject/session-store';
+import { AHP_DOCUMENT_VERSION, type AhpChatDocument } from '../contract.ts';
 import { SessionStoreDocumentError } from './errors.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

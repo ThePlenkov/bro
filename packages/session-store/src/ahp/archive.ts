@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { promptFile } from '@broject/acp-session';
-import type { SessionJournalInput, SessionJournalRow } from '@broject/session-store';
+import type { SessionJournalInput, SessionJournalRow } from '../contract.ts';
 import { SessionStoreDocumentError } from './errors.ts';
 import { compactRecord } from './sparse.ts';
 

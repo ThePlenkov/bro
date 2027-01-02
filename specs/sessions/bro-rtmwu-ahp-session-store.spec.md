@@ -6,7 +6,6 @@ template: brotocol/spec@2
 area: sessions
 owns:
   - packages/session-store/
-  - packages/ahp-session-store/
 beads:
   - bro-rtmwu
 ---
@@ -31,21 +30,21 @@ canonical journal can move without leaking storage mechanics through bro.
 
 ### Packages
 
-- `@broject/session-store` (`packages/session-store`) is the facade. It
-  owns the `SessionStore` interface, the journal input/row types, the
-  versioned `AhpChatDocument` envelope type, the canonical stored-session
-  projection, and the `sessionStore` config section schema. It uses
-  `@microsoft/agent-host-protocol` types type-only; no runtime import is
-  emitted by the facade.
-- `@broject/ahp-session-store` (`packages/ahp-session-store`) is the AHP
-  implementation. It loads the archive pair (`<agent>.events.jsonl` plus the
-  sibling `<agent>.prompt.md` seed when the journal predates prompt rows),
+- `@broject/session-store` (`packages/session-store`) is the facade and
+  implementation package. Its contract owns the `SessionStore` interface,
+  the journal input/row types, the versioned `AhpChatDocument` envelope
+  type, the canonical stored-session projection, and the `sessionStore`
+  config section schema. It uses `@microsoft/agent-host-protocol` types
+  type-only; no runtime import is emitted by the contract. Its internal
+  `src/ahp` backend implementation loads the archive pair
+  (`<agent>.events.jsonl` plus the sibling `<agent>.prompt.md` seed when
+  the journal predates prompt rows),
   serializes one bro journal into one versioned `ahp-chat:/<session-id>`
   JSON document, writes it atomically, and reads or lists stored documents
   back through the facade contract.
 
 Core/CLI consumers import only `@broject/session-store`. The composition
-root is the only place allowed to name `@broject/ahp-session-store`.
+root is the only place allowed to select the AHP backend implementation.
 
 ### Config
 

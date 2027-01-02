@@ -13,8 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/core": "^0.3.4",
-    "@broject/debt-core": "^0.3.4"
+    "@broject/core": "^0.3.4"
   },
   "devDependencies": {
     "smol-toml": "^1.9.0"

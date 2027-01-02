@@ -1,5 +1,5 @@
 /**
- * @broject/router-routes — the route table and the routing formula.
+ * brouter route table and routing formula — internal implementation module.
  *
  * A route says which models a task may land on and when it fits. The
  * table is the operator's declaration; the health (the router's own

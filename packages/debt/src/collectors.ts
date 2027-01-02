@@ -26,7 +26,7 @@ import {
   resolvedThreadIds as resolvedThreadIdsCore,
   type DebtCollectorContext,
   type DedupeDupe,
-} from '@broject/debt-core';
+} from './core/index.ts';
 import type { DebtPriority, DebtRecord } from './types.ts';
 import { collectCodacy, dedupeCodacyThreads } from './codacy.ts';
 import { collectCodescene, dedupeCodesceneThreads } from './codescene.ts';
@@ -66,9 +66,9 @@ export function parseSources(raw: unknown): DebtSourceName[] {
 }
 
 /** Collector context — the transport-neutral contract lives in
- *  @broject/debt-core; bro's config loader is what populates it. */
+ *  ./core/index.ts; bro's config loader is what populates it. */
 export type CollectCtx = DebtCollectorContext;
-export type { DedupeDupe } from '@broject/debt-core';
+export type { DedupeDupe } from './core/index.ts';
 
 /** `gh api --paginate --slurp` — all pages of a list endpoint as one flat
  *  array. Truncating at page 1 would drop real findings and falsely

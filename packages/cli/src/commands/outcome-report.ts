@@ -33,8 +33,8 @@ import {
   openStore,
   recordOutcome,
   routerStorePath,
-} from '@broject/router-store';
-import type { OutcomeResult } from '@broject/router-store';
+} from '@broject/brouter';
+import type { OutcomeResult } from '@broject/brouter';
 import { taskStore } from '@broject/core';
 import { loadBroConfig } from '../plugins.ts';
 

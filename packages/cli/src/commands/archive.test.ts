@@ -12,7 +12,7 @@ import {
   sidecarPath,
   writeGitSidecar,
 } from '@broject/acpx';
-import { createAhpSessionStore } from '@broject/ahp-session-store';
+import { createAhpSessionStore } from '@broject/session-store';
 import { type SessionRow, testGit, testRepoInit } from '@broject/core';
 import type { SessionJournalRow, SessionStore } from '@broject/session-store';
 import {

@@ -23,7 +23,7 @@ import {
   recordLimit,
   routerStorePath,
   usageInWindow,
-} from '@broject/router-store';
+} from './store/index.ts';
 import type { RateLimitSignal } from '@broject/providers';
 
 /** The window's width — the hour. */

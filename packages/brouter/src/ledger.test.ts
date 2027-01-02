@@ -13,7 +13,7 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 const { recordTurn } = await import('./ledger.ts');
 const { recordProviderLimit } = await import('./ledger.ts');
 const { healthSnapshot, migrateStore, openSessions, openStore, routerStorePath, storeStats } =
-  await import('@broject/router-store');
+  await import('./store/index.ts');
 const { systemoneCall } = await import('@broject/providers');
 
 /** The ledger as it stands — its own counts and its open sessions. */

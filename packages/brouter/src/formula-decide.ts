@@ -49,7 +49,7 @@ import type {
   RouteTable,
   RouteTask,
   ServedCatalog,
-} from '@broject/router-routes';
+} from './routes/index.ts';
 import {
   applyFormulaFilters,
   candidates,
@@ -61,8 +61,8 @@ import {
   priorOnlyOutcomes,
   resolveRoute,
   scoreCandidates,
-} from '@broject/router-routes';
-import type { RecallOutcomeRow, SuccessPredicate } from '@broject/router-store';
+} from './routes/index.ts';
+import type { RecallOutcomeRow, SuccessPredicate } from './store/index.ts';
 import { type InvokeMode, runT1, shouldInvokeT2, stageRecord } from './cascade.ts';
 import {
   type CacheConfig,

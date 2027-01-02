@@ -4,12 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import type { ChatState } from '@microsoft/agent-host-protocol';
-import type {
-  AhpChatDocument,
-  SessionJournalInput,
-  StoredSession,
-  Turn,
-} from '@broject/session-store';
+import type { AhpChatDocument, SessionJournalInput, StoredSession, Turn } from '../contract.ts';
 import {
   createAhpSessionStore,
   readArchiveJournal,

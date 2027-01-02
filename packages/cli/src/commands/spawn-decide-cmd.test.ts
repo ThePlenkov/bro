@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import type { DecideResult, JudgeFacade } from '@broject/core';
-import { getDecision, openStore, routerStorePath } from '@broject/router-store';
+import { getDecision, openStore, routerStorePath } from '@broject/brouter';
 import {
   runSpawnDecision,
   spawnBinding,

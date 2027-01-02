@@ -15,7 +15,7 @@
  * spawn (every ledger write is best-effort).
  */
 import type { SpawnDecision } from './spawn-decide.ts';
-import { textHash } from '@broject/router-store';
+import { textHash } from './store/index.ts';
 import { journalDecision } from './context.ts';
 
 /** The payload the row carries under `stageAnswers.spawn` — the shape a

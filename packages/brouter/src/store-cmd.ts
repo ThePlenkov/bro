@@ -8,8 +8,8 @@ import { commandFailure } from './context.ts';
  * elsewhere is best-effort, so the store is asked for, not imposed.
  */
 import { flag } from '@broject/core';
-import { migrateStore, openStore, routerStorePath, storeStats } from '@broject/router-store';
-import type { StoreHandle } from '@broject/router-store';
+import { migrateStore, openStore, routerStorePath, storeStats } from './store/index.ts';
+import type { StoreHandle } from './store/index.ts';
 
 const VERBS = ['path', 'migrate', 'stats'];
 

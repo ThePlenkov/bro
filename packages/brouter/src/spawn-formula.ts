@@ -14,7 +14,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
-import type { FormulaQuestion } from '@broject/router-routes';
+import type { FormulaQuestion } from './routes/index.ts';
 
 export const SPAWN_FORMULA_KIND = 'spawn-formula';
 export const SPAWN_FORMULA_VERSION = 1;

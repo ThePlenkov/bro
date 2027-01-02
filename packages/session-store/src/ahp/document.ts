@@ -28,7 +28,7 @@ import {
   type SessionJournalInput,
   type SessionJournalRow,
   type SessionUpdateLike,
-} from '@broject/session-store';
+} from '../contract.ts';
 import { SessionStoreMappingError } from './errors.ts';
 import { compactRecord } from './sparse.ts';
 

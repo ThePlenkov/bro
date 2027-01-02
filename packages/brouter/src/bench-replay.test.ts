@@ -13,7 +13,7 @@ import {
   recordOutcome,
   type OutcomeReport,
   type StoreHandle,
-} from '@broject/router-store';
+} from './store/index.ts';
 import { parseSince } from './bench-cmd.ts';
 import {
   classifyOutcome,

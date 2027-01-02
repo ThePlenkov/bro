@@ -4,7 +4,7 @@
  *  `bro archive` command is the intended caller — keeping construction here
  *  prevents storage mechanics from leaking into core or command code. */
 import { resolve } from 'node:path';
-import { createAhpSessionStore, defaultAhpSessionStoreDir } from '@broject/ahp-session-store';
+import { createAhpSessionStore, defaultAhpSessionStoreDir } from '@broject/session-store';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from '@broject/core';
 import {
   DEFAULT_SESSION_STORE_CONFIG,

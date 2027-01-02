@@ -9,7 +9,7 @@ import { commandFailure } from './context.ts';
  */
 import { flag } from '@broject/core';
 import { healthStatus, type HealthSnapshot } from '@broject/core';
-import { healthSnapshot, migrateStore, openStore, routerStorePath } from '@broject/router-store';
+import { healthSnapshot, migrateStore, openStore, routerStorePath } from './store/index.ts';
 
 /** One verdict, as the table renders it. */
 function row(key: string, verdict: HealthSnapshot[string]): string {
