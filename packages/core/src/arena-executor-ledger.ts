@@ -139,7 +139,17 @@ function terminalOutcomeProblem(input: {
   terminalClass: LedgerTerminalClass;
   outcome: unknown;
 }): string | null {
-  return TERMINAL_OUTCOME_RULES[input.terminalClass](input.outcome);
+  switch (input.terminalClass) {
+    case 'completed':
+      return TERMINAL_OUTCOME_RULES.completed(input.outcome);
+    case 'timeout':
+      return TERMINAL_OUTCOME_RULES.timeout(input.outcome);
+    case 'aborted':
+    case 'infrastructure_error':
+    case 'interrupted_infrastructure_error':
+    case 'verification_infrastructure_error':
+      return noncompletionOutcomeProblem(input.outcome);
+  }
 }
 
 function optionalIssue(problem: string | null, path: string): ArenaWireIssue[] {

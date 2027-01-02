@@ -212,7 +212,19 @@ export function copyArenaAdapterEvidence(input: {
         join(layout.root, 'sidecars', 'adapter'),
       ],
     });
-  } else if (invocation.inspection.issues.length > 0) {
+  } else if (outputExposure) {
+    copyIssues.push({
+      path: 'sidecars.adapter',
+      message:
+        'adapter evidence could not be copied intact: output evidence exposed declared credential bytes',
+    });
+  } else if (invocation.secretScan.issues.length > 0) {
+    copyIssues.push({
+      path: 'sidecars.adapter',
+      message:
+        'adapter evidence could not be copied intact: output evidence credential scanning was incomplete',
+    });
+  } else {
     copyIssues.push({
       path: 'sidecars.adapter',
       message:

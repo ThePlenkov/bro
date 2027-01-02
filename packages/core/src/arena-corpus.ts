@@ -189,7 +189,7 @@ function readPackageFile(input: {
 const TASK_PACKAGE_NAMES = [
   Buffer.from(ARENA_TASK_CRITERIA_FILE),
   Buffer.from(ARENA_TASK_PROMPT_FILE),
-].sort(Buffer.compare);
+].sort((left, right) => Buffer.compare(left, right));
 
 interface TaskPackageDirectoryRows {
   entries: { name: Buffer; isFile(): boolean }[];
@@ -233,7 +233,9 @@ function packageNamesMatch(actual: readonly Buffer[]): boolean {
 }
 
 function exactPackageEntries(rows: TaskPackageDirectoryRows): boolean {
-  const actual = rows.entries.map(row => row.name).sort(Buffer.compare);
+  const actual = rows.entries
+    .map(row => row.name)
+    .sort((left, right) => Buffer.compare(left, right));
   return [
     !rows.overflowed,
     packageNamesMatch(actual),
