@@ -20,7 +20,7 @@
  * behavior), never to a refusal to spawn.
  */
 import type { DecideResult, JudgeFacade, JudgeQuestion } from '@broject/core';
-import type { FormulaQuestion } from '@broject/router-routes';
+import type { FormulaQuestion } from './routes/index.ts';
 import { decodeSpawnResult, topAnswer } from './spawn-answers.ts';
 import { type BudgetSnapshot, budgetFilter } from './spawn-budget.ts';
 import { spawnCache, type SpawnCacheStore } from './spawn-cache.ts';

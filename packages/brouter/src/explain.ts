@@ -12,7 +12,7 @@
  */
 import { healthKey, unknownFact } from '@broject/core';
 import { healthStatus, type ExplainFact, type HealthSnapshot } from '@broject/core';
-import type { FormulaTrace, RouteDecision } from '@broject/router-routes';
+import type { FormulaTrace, RouteDecision } from './routes/index.ts';
 import { formatCacheAge } from './decision-cache.ts';
 
 /** The chain's entry, rendered — the honest id. */

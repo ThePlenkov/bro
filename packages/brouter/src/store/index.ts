@@ -1,5 +1,5 @@
 /**
- * @broject/router-store — the router's own ledger.
+ * brouter outcome ledger — internal implementation module.
  *
  * The router serves the models, so the router keeps the ledger: the
  * traffic it served, the rate limit it saw, the sessions it holds. The

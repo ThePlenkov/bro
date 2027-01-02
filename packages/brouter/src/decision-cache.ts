@@ -38,7 +38,7 @@ import {
   type FleetRouter,
   type ProviderEntry,
 } from '@broject/core';
-import type { RouteCacheInfo, RouteTable, RouteTask } from '@broject/router-routes';
+import type { RouteCacheInfo, RouteTable, RouteTask } from './routes/index.ts';
 import {
   cacheGeneration,
   canonicalJson,
@@ -50,7 +50,7 @@ import {
   textHash,
   writeCacheEntry,
   type StoreFace,
-} from '@broject/router-store';
+} from './store/index.ts';
 import { decisionContextId, taskTextRetentionDays } from './context.ts';
 import { decisionProvider } from './decision-model.ts';
 
@@ -391,8 +391,7 @@ export function cacheInfo(plan: CachePlan | undefined, hit: boolean): RouteCache
  *  (questions shapes) or the pick name (pick shapes and the
  *  formula-less path). Never the route: resolution re-runs on a hit. */
 export type CacheValue =
-  | { kind: 'pick'; pick: string | null }
-  | { kind: 'answers'; res: DecideResult; t3: boolean };
+  { kind: 'pick'; pick: string | null } | { kind: 'answers'; res: DecideResult; t3: boolean };
 
 /** The value's stored form — canonical JSON, like every ledger blob. */
 export function encodeCacheValue(value: CacheValue): string {

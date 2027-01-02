@@ -31,23 +31,22 @@ connector is not the same thing as every package that is not the CLI.
 
 ### Core and runtime
 
-| Package                                            | What it carries                                                                 |
-| -------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `@broject/core`                                    | Shared `gh`/`git`/`bd` wrappers, config, plugin surface, and task store         |
-| `@broject/act`                                     | PR review gate — threads, checks, reviewers, exit verdict, merge slot           |
-| `@broject/debt`                                    | Harvest merged-PR review leftovers into a ledger and beads                      |
-| `@broject/drill`                                   | Scoped descent frames with result and prevention memos                          |
-| `@broject/convoy`                                  | Beads molecule DAG runner                                                       |
-| `@broject/loop`                                    | Backlog loop that claims beads, spawns agents, and drives the gate              |
-| `@broject/rig`                                     | Lifecycle re-entry verdict and fleet ownership plane                            |
-| `@broject/mesh`                                    | Inter-rig identity, envelopes, lifecycle, and transport bindings                |
-| `@broject/pipeline`                                | Declarative classify→route→work→review→merge→capture formulas                   |
-| `@broject/query`                                   | Deterministic cross-provider GraphQL query plans and merged results             |
-| `@broject/brouter`                                 | Model catalog, route table, decision model, and protocol clients                |
-| `@broject/router-routes` / `@broject/router-store` | Route definitions and the health/outcome ledger they read                       |
-| `@broject/learn`                                   | Lesson schema and `bd kv` store behind `bro self learn`                         |
-| `@broject/stack`                                   | Stacked bead→worktree→PR chains and sync planning                               |
-| `@broject/retro`                                   | TOML retrospect plans that fan prevention actions into beads, skills, and rules |
+| Package             | What it carries                                                                 |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `@broject/core`     | Shared `gh`/`git`/`bd` wrappers, config, plugin surface, and task store         |
+| `@broject/act`      | PR review gate — threads, checks, reviewers, exit verdict, merge slot           |
+| `@broject/debt`     | Harvest merged-PR review leftovers into a ledger and beads                      |
+| `@broject/drill`    | Scoped descent frames with result and prevention memos                          |
+| `@broject/convoy`   | Beads molecule DAG runner                                                       |
+| `@broject/loop`     | Backlog loop that claims beads, spawns agents, and drives the gate              |
+| `@broject/rig`      | Lifecycle re-entry verdict and fleet ownership plane                            |
+| `@broject/mesh`     | Inter-rig identity, envelopes, lifecycle, and transport bindings                |
+| `@broject/pipeline` | Declarative classify→route→work→review→merge→capture formulas                   |
+| `@broject/query`    | Deterministic cross-provider GraphQL query plans and merged results             |
+| `@broject/brouter`  | Model catalog, route table, decisions, protocol clients, and outcome ledger     |
+| `@broject/learn`    | Lesson schema and `bd kv` store behind `bro self learn`                         |
+| `@broject/stack`    | Stacked bead→worktree→PR chains and sync planning                               |
+| `@broject/retro`    | TOML retrospect plans that fan prevention actions into beads, skills, and rules |
 
 ### Connectors and provider planes
 

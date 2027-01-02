@@ -13,8 +13,8 @@ import {
   readRouteTable,
   unservedChains,
   validateFormulaTable,
-} from '@broject/router-routes';
-import type { Formula, RouteTable, ServedDeclaration, UnservedChain } from '@broject/router-routes';
+} from './routes/index.ts';
+import type { Formula, RouteTable, ServedDeclaration, UnservedChain } from './routes/index.ts';
 
 /** Where the table lives — the flag wins over the declared path. */
 export function routeTablePath(dir: string, argv: string[]): string | undefined {

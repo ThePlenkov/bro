@@ -14,15 +14,10 @@
 import { SpawnError } from '@broject/core';
 import type { HealthSnapshot, ResolvedClass, RoutingTable } from '@broject/core';
 import { decideRoute, journalDecision } from '@broject/brouter';
-import { healthSnapshot, migrateStore, openStore, routerStorePath } from '@broject/router-store';
-import {
-  fleetRoutingTable,
-  readRouteTable,
-  resolveRoute,
-  unservedChains,
-} from '@broject/router-routes';
+import { healthSnapshot, migrateStore, openStore, routerStorePath } from '@broject/brouter';
+import { fleetRoutingTable, readRouteTable, resolveRoute, unservedChains } from '@broject/brouter';
 import type { BrouterRouter } from '@broject/core';
-import type { RouteDecision, RouteTable, ServedDeclaration } from '@broject/router-routes';
+import type { RouteDecision, RouteTable, ServedDeclaration } from '@broject/brouter';
 
 /** The route a bead lands on — the lane, and the verdict behind it. The
  *  verdict is what the explanation reads: the reasons the resolver

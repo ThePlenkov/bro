@@ -24,8 +24,8 @@ import {
   OUTCOME_RESULTS,
   recordOutcome,
   routerStorePath,
-} from '@broject/router-store';
-import type { OutcomeResult } from '@broject/router-store';
+} from './store/index.ts';
+import type { OutcomeResult } from './store/index.ts';
 import { randomUUID } from 'node:crypto';
 
 /** The env var an operator exports the reporter credential through —

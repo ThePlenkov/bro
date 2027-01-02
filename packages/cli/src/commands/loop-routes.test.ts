@@ -10,7 +10,7 @@ import {
   openStore,
   recordLimit,
   routerStorePath,
-} from '@broject/router-store';
+} from '@broject/brouter';
 import { parseReplayDecision } from '@broject/brouter';
 import { routeTableLane } from './loop-routes.ts';
 

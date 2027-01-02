@@ -20,7 +20,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { flag } from '@broject/core';
 import { judgeConfig, synthesizedProviders } from '@broject/judge';
-import { routerStorePath } from '@broject/router-store';
+import { routerStorePath } from './store/index.ts';
 import type { InvokeMode } from './cascade.ts';
 import {
   BUILTIN_CONTENDERS,

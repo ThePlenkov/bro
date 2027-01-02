@@ -14,6 +14,10 @@
  * it over HTTP.
  */
 
+export * from './routes/index.ts';
+export * from './store/index.ts';
+export type { SuccessPredicate } from './store/index.ts';
+
 export { agentPlugins } from './agent-plugins.ts';
 export {
   BUILTIN_CONTENDERS,

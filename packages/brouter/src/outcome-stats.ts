@@ -24,11 +24,7 @@
  * window, rows) is fixed at construction; `statsFor` reads the route,
  * the task's features, and the formula's `success` predicate per call.
  */
-import {
-  priorOnlyOutcomes,
-  type OutcomeStatsSource,
-  type RouteTable,
-} from '@broject/router-routes';
+import { priorOnlyOutcomes, type OutcomeStatsSource, type RouteTable } from './routes/index.ts';
 import {
   contentHash,
   migrateStore,
@@ -38,8 +34,8 @@ import {
   reduceOutcomeStats,
   routerStorePath,
   textHash,
-} from '@broject/router-store';
-import type { StatsRow } from '@broject/router-store';
+} from './store/index.ts';
+import type { StatsRow } from './store/index.ts';
 import { decisionContextId } from './context.ts';
 
 /** What the source needs — the decision's namespace, resolved exactly

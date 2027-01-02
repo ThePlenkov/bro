@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ExplainFact } from '@broject/core';
-import type { RouteDecision } from '@broject/router-routes';
+import type { RouteDecision } from './routes/index.ts';
 import { chainModelFacts, costFacts, healthFacts, modelFacts, routeFacts } from './explain.ts';
 
 /** The resolver's verdict — a route, its chain, and every reject. */

@@ -40,7 +40,7 @@ import {
   type ProviderEntry,
 } from '@broject/core';
 import { judgeConfig, providerJudge } from '@broject/judge';
-import { redactSecrets } from '@broject/router-store';
+import { redactSecrets } from '@broject/brouter';
 import { SPAWN_FORMULA } from '../skills-data.ts';
 import { flag } from './args.ts';
 

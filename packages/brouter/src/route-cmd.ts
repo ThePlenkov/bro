@@ -23,8 +23,8 @@ import {
   withSlice,
 } from '@broject/core';
 import type { Explanation } from '@broject/core';
-import { unservedChains, isRepoRelativePath } from '@broject/router-routes';
-import type { FeatureValue, RouteTask } from '@broject/router-routes';
+import { unservedChains, isRepoRelativePath } from './routes/index.ts';
+import type { FeatureValue, RouteTask } from './routes/index.ts';
 import { chainModelFacts, costFacts, healthFacts, routeFacts } from './explain.ts';
 import { formatCacheAge } from './decision-cache.ts';
 import { windowCounters } from './ledger.ts';
@@ -262,7 +262,7 @@ export async function runRouteCommand(argv: string[]): Promise<void> {
     );
     commandFailure(1);
   }
-  const { readRouteTable } = await import('@broject/router-routes');
+  const { readRouteTable } = await import('./routes/index.ts');
   const table = readRouteTable(path);
   const config = loadConfig(dir).brouter;
   reportUnserved(unservedChains(table, config?.models ?? {}));

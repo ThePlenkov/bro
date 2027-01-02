@@ -1,7 +1,7 @@
 {
   "name": "@broject/bro",
   "version": "0.3.4",
-  "description": "bro — bookkeeping core, orchestration engine, and self-correction machinery for coding agents: PR review gate, review-debt ledger, session goals, lifecycle hooks; broad CLI today, limited facade core direction",
+  "description": "bro \u2014 bookkeeping core, orchestration engine, and self-correction machinery for coding agents: PR review gate, review-debt ledger, session goals, lifecycle hooks; broad CLI today, limited facade core direction",
   "keywords": [
     "agent-rig",
     "orchestration",
@@ -123,8 +123,6 @@
     "@broject/query": "^0.3.4",
     "@broject/retro": "^0.3.4",
     "@broject/rig": "^0.3.4",
-    "@broject/router-routes": "^0.3.4",
-    "@broject/router-store": "^0.3.4",
     "@broject/session-store": "^0.3.4",
     "@broject/spec": "^0.3.4",
     "@broject/stack": "^0.3.4",

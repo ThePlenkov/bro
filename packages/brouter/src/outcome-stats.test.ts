@@ -11,7 +11,7 @@ import {
   type Formula,
   type Route,
   type RouteTable,
-} from '@broject/router-routes';
+} from './routes/index.ts';
 import {
   migrateStore,
   newDecisionId,
@@ -22,7 +22,7 @@ import {
   type OutcomeReport,
   type RecordOutcomeOptions,
   type StoreHandle,
-} from '@broject/router-store';
+} from './store/index.ts';
 import { decisionContextId } from './context.ts';
 import { routerOutcomeStats } from './outcome-stats.ts';
 import { decideRoute } from './route-decide.ts';

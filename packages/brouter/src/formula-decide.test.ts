@@ -11,7 +11,7 @@ import {
   type Formula,
   type OutcomeStatsSource,
   type RouteTable,
-} from '@broject/router-routes';
+} from './routes/index.ts';
 import { routeFacts } from './explain.ts';
 import { decideByFormula } from './formula-decide.ts';
 import { scratchDir as makeScratchDir } from './test-fixtures.ts';

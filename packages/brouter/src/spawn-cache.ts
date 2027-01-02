@@ -1,5 +1,5 @@
 import type { DecideResult, JudgeQuestion } from '@broject/core';
-import { canonicalJson, contentHash, textHash } from '@broject/router-store';
+import { canonicalJson, contentHash, textHash } from './store/index.ts';
 import { decisionContextId } from './context.ts';
 import {
   consultCache,

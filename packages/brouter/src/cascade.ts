@@ -19,13 +19,13 @@ import type {
   PendingRoute,
   RouteCandidate,
   RouteTable,
-} from '@broject/router-routes';
+} from './routes/index.ts';
 import {
   canonicalJson,
   contentHash,
   type RecallOutcomeRow,
   type SuccessPredicate,
-} from '@broject/router-store';
+} from './store/index.ts';
 import {
   type RecallTuning,
   recallDecision,

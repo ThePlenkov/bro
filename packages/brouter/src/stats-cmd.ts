@@ -22,8 +22,8 @@ import {
   outcomeStatsByRoute,
   routerStorePath,
   SUCCESS_PREDICATES,
-} from '@broject/router-store';
-import type { OutcomeStats, OutcomeStatsQuery, SuccessPredicate } from '@broject/router-store';
+} from './store/index.ts';
+import type { OutcomeStats, OutcomeStatsQuery, SuccessPredicate } from './store/index.ts';
 import { decisionContextId } from './context.ts';
 import { routeTablePath } from './routes-cmd.ts';
 

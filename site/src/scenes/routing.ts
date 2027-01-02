@@ -12,7 +12,7 @@ const base = {
     'Real commands, real output: bro router from ThePlenkov/bro main against a scratch route table + routing formula; no decision model configured, so code rules decide. Your prompts and the agent’s thinking and replies are dramatized; long lines are trimmed with …',
   links: [
     repoLink('packages/brouter', 'packages/brouter', 'tree'),
-    repoLink('packages/router-routes', 'router-routes', 'tree'),
+    repoLink('packages/brouter/src/routes', 'brouter routes', 'tree'),
   ],
 };
 

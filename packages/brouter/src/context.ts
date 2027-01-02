@@ -19,8 +19,8 @@ import {
   openStore,
   recordDecision,
   routerStorePath,
-} from '@broject/router-store';
-import type { DecisionInput } from '@broject/router-store';
+} from './store/index.ts';
+import type { DecisionInput } from './store/index.ts';
 import { CommandError, EXIT, type ExitCode } from '@broject/command';
 
 export function commandFailure(code: ExitCode): never {
