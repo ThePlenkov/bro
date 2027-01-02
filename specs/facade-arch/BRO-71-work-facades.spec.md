@@ -218,9 +218,15 @@ hidden sixth gate kind: the ratified composition is coordinate state, with
 `mesh.external` reserved for BRO-80's authenticated external-lifecycle facts
 at opaque key `<rig>/<id>`. The watcher or owning composition interprets that
 state and enforces its own bound; coordinate stores facts and emits state
-events, while mesh never acquires gate semantics through the back door. Adding
-an external `GateKind` later requires a revision of this spec, not a
-transport-local invention.
+events, while mesh never acquires gate semantics through the back door. The
+reservation is enforceable, not advisory: a public `state.put` naming
+`mesh.external` fails before dispatch with `conflict.reserved_dimension`.
+Only the locked in-process external-wait composition identity declared by
+BRO-80 may write that dimension through the coordinate facade runtime, and
+only after validating an authenticated mesh lifecycle fact. Actor fields,
+dimension/key knowledge, or caller-supplied provenance are not authorization
+proof. Adding an external `GateKind` later requires a revision of this spec,
+not a transport-local invention.
 
 Leases are mutual exclusion with fencing tokens encoded as decimal integers
 that strictly increase per key, including across expiry and reclaim. Acquire
@@ -407,7 +413,7 @@ Passing one facade's tests never substitutes for another's.
 | --- | --- |
 | `task` | create/get/defaults; stale revision; same-actor and double-actor claim; release; close/reopen; idempotent retry; link direction; cycle rejection; ready exclusion; comments; delete making `get` miss; tagged multi-source provenance |
 | `project` | fixed two-level tree, diamond dependency, blocked leaf; exact rollup counts; descendant deduplication; legacy cycle reporting; blocked/actionable partition |
-| `coordinate` | truthful capabilities; one winner in competing acquire; wrong-token heartbeat; wrong-owner release; reclaim before/after expiry; merge exclusion; state CAS; timer/human gates; terminal immutability; event names and payloads |
+| `coordinate` | truthful capabilities; one winner in competing acquire; wrong-token heartbeat; wrong-owner release; reclaim before/after expiry; merge exclusion; state CAS; reserved-dimension public-write rejection; timer/human gates; terminal immutability; event names and payloads |
 | `workflow` | interpolation and escaping; validation failures; initial frontier; progressive diamond creation; dependency edges; exact idempotent retry; pending-only cancellation; instance status |
 | `memory` | exactly one write store; key upsert and CAS; substring recall; two-provider tagged fan-out with forced timeout; tombstone; read-only lesson provider; timeout distinct from empty |
 | `audit` | scripted mutations visible in tail/history/provenance; source ordering; actor/object/action/transition fidelity; deletion preserving prior events; no failed mutation in transition history; multi-source provenance |
@@ -436,10 +442,12 @@ Passing one facade's tests never substitutes for another's.
    facade-level composition arm is chosen: a facade may compose another facade
    through the typed contract and locked slots. Implementations remain
    forbidden from depending on or invoking another facade or implementation.
-   The composing facade or facade runtime may use only lockfile state, must
-   declare the composition in its owning spec, preserves actor, idempotency,
-   and provenance across the boundary, propagates timeout/cancellation
-   explicitly, and surfaces dependency unavailability or partial results
+   The composing facade or facade runtime uses lockfile state for slot
+   selection and routing, while typed invocation inputs, results, and
+   plain-data evidence may cross the facade boundary as contract data. It must
+   declare the composition in its owning spec, preserve actor, idempotency,
+   and provenance across the boundary, propagate timeout/cancellation
+   explicitly, and surface dependency unavailability or partial results
    rather than falling back to direct backend access. Config-visible pairing
    may still be setup validation in a facade spec, but it is not the
    composition mechanism; portable work-reference redirection is not the v1

@@ -49,9 +49,10 @@ and envelope types unchanged.
 
 Flat and group aliases — `bro learn`, `bro drill`, `bro retro`,
 `bro retrospect`, `bro wtf`, `bro unwind`, `bro queue` — are permanent
-compatibility aliases over these operations per BRO-4. Each carries
-`flatDeprecated` pointing at its canonical spelling; retirement of any
-individual spelling is a per-name BRO-4 decision, never a bulk retirement.
+compatibility aliases over these operations per BRO-4. Alias registration
+uses `aliasOf` or shim metadata pointing at the canonical operation; no
+spelling carries `flatDeprecated` unless BRO-4 retires that individual flat
+leaf spelling by per-name decision, never a bulk retirement.
 `wtf` is exactly `capture` with verbatim body; `unwind` is
 exactly `frame.up`. The shim layer adds no semantics. Most operations in
 `LearningCommandInput` are primitive slot operations. The defined seams of

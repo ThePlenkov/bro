@@ -27,8 +27,9 @@ current blob under a facade name.
 ### Scope and migration boundaries
 
 The canonical machine surface is `bro review <op> --json`; old grouped/flat spellings (`bro review act ...`, `bro act ...`, `bro debt ...`)
-are permanent compatibility aliases per BRO-4. Each carries `flatDeprecated` pointing at its canonical spelling; retirement of any
-individual spelling is a per-name BRO-4 decision, never a bulk retirement. Machine stdout is one result envelope; diagnostics go to stderr. Primitive `op`
+are permanent compatibility aliases or group-member shim paths per BRO-4. Flat leaf aliases register with `aliasOf` pointing at the canonical
+spelling; grouped-path shims are mappings, not flat-plugin spellings, so `flatDeprecated` cannot attach to them. No spelling carries
+`flatDeprecated` unless BRO-4 retires that individual flat leaf spelling by per-name decision, never a bulk retirement. Machine stdout is one result envelope; diagnostics go to stderr. Primitive `op`
 discriminants in the typed unions are canonical operation tokens unless the operation is explicitly sealed below a composite;
 composite canonical operations are `status`, `gate`, `merge`, `debt.collect`, `debt.project`, `debt.prs`, and `drive.decide` (outputs respectively: `ReviewSnapshot`, `ReviewGateVerdict`,
 `LandingEvidence`, `DebtHarvestSummary`, `DebtProjectionSummary`, `DebtPrCoverageRow[]`, and `ReviewDriveAction[]`). Legacy TOML review/debt plans are migration glue that compiles to these same operations; no plan executor is a review slot.

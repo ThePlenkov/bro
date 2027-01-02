@@ -50,10 +50,12 @@ Canonical invocation is `bro workspace <op> --json <payload>` per the
 facade-first canon (decision 4). `bro work enter|leave|list|prune`,
 `bro work groom`, `bro work stamp`, `bro review cleanup`, and
 `bro flow stack` become permanent compatibility aliases over these ops per
-BRO-4. Each carries `flatDeprecated` pointing at its canonical spelling;
-retirement of any individual spelling is a per-name BRO-4 decision, never a
-bulk retirement. Implementations consume the typed slot contract,
-never CLI text. The BRO-71 envelope applies unchanged: `actor` on every
+BRO-4. Flat leaf aliases register with `aliasOf` pointing at the canonical
+spelling; grouped-path compatibility shims are mappings, not flat-plugin
+spellings, so `flatDeprecated` cannot attach to them. No spelling carries
+`flatDeprecated` unless BRO-4 retires that individual flat leaf spelling by
+per-name decision, never a bulk retirement. Implementations consume the typed
+slot contract, never CLI text. The BRO-71 envelope applies unchanged: `actor` on every
 mutation, `idempotencyKey` on creation and non-naturally-idempotent
 mutation, `Provenance` on every result, tagged-union fan-out on multi
 queries, UTF-8 byte-order sorting wherever the contract orders rows.

@@ -57,10 +57,11 @@ peer's trackers. Mesh moves envelopes; peers decide.
 
 The canonical machine interface follows BRO-71:
 `bro mesh <op> --json`; stdout is one JSON result envelope, diagnostics on
-stderr. Flat/group spellings (`bro mesh pull`, `bro mesh inbox`) are permanent
-compatibility aliases per BRO-4. Each carries `flatDeprecated` pointing at
-its canonical spelling; retirement of any individual spelling is a per-name
-BRO-4 decision, never a bulk retirement.
+stderr. `bro mesh pull` and `bro mesh inbox` are canonical group-member
+operation paths under this surface, not independent flat-plugin spellings;
+`flatDeprecated` does not apply to them. Any separate legacy flat spelling
+uses BRO-4 `aliasOf` metadata and receives `flatDeprecated` only after an
+individual per-name retirement decision.
 
 | slot | contract |
 | --- | --- |
@@ -492,16 +493,22 @@ approved owning-facade artifact, not the raw copy, after release.
 
 `bro wait external:<rig>:<id>` remains a marker-backed watcher, not a
 coordinate gate kind: BRO-71 closes the v1 `GateKind` union and ratifies
-the state-dimension composition for external waits. The coordinate-side wait
-composition reads authenticated mesh lifecycle facts for the external
-request and invokes `coordinate.state.put` with dimension `mesh.external`,
-opaque key `<rig>/<id>`, and a structured value carrying at least
-`{rig, requestId:id, kind, envelopeId, sender, at}` from the authenticated
-fact. The watcher then uses `coordinate.state.get` or `coordinate.events`
-for its bounded wait. Mesh supplies the facts and never blocks, polls,
-decides a verdict, or writes coordinate state. No transport implementation
-calls coordinate. Any future external gate kind requires a BRO-71 revision
-rather than invention here.
+the state-dimension composition for external waits. The locked in-process
+external-wait composition — not mesh, a transport implementation, or a
+public caller — reads authenticated mesh lifecycle facts for the external
+request and writes through coordinate's reserved-dimension path with
+dimension `mesh.external`, opaque key `<rig>/<id>`, and a structured value
+carrying at least `{rig, requestId:id, kind, envelopeId, sender, at}` from
+the authenticated fact. Projection is serialized per key in lifecycle causal
+order. Each write uses `baseRevision` compare-and-swap; after a conflict the
+composition rereads and retries only a causally newer fact, while a stale or
+parallel older fact is dropped with provenance. Once a terminal
+`accept`/`reject` fact is written, no result or earlier fact may overwrite
+that key. The watcher then uses `coordinate.state.get` or
+`coordinate.events` for its bounded wait. Mesh supplies the facts and never
+blocks, polls, decides a verdict, or writes coordinate state. No transport
+implementation calls coordinate. Any future external gate kind requires a
+BRO-71 revision rather than invention here.
 
 ### Forbidden
 
@@ -536,6 +543,10 @@ interface MeshProjection {
       authenticatesPeer:boolean };
   }[];
   routes: { peer:MeshPeerUri; binding:string }[];  // at most one egress row per peer; sorted by peer then binding
+  externalWaitComposition: {
+    coordinateDimension: "mesh.external";
+    writer: "bro-80.external-wait-composition";
+  };
 }
 ```
 
@@ -599,8 +610,10 @@ never as a live rebind.
   with mesh itself exposing no lease verbs.
 - External-wait composition: an authenticated terminal lifecycle fact for
   `external:<rig>:<id>` is projected to coordinate state dimension
-  `mesh.external` at key `<rig>/<id>`, and the bounded watcher observes that
-  state without any mesh-side wait or new gate kind.
+  `mesh.external` at key `<rig>/<id>`; direct public writes to that dimension
+  are rejected, concurrent projection cannot overwrite the terminal fact with
+  an earlier lifecycle fact, and the bounded watcher observes that state
+  without any mesh-side wait or new gate kind.
 - An envelope with unknown fields, or unsigned where `keyFingerprint` is
   pinned, fails loud with provenance; nothing is executed or quarantined
   silently.

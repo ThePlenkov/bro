@@ -68,7 +68,7 @@ export default defineConfig({
   },
   aliases?: Record<string, string>,      // operator rebinding, resolved into bro.lock
   // plus `sources` (typed by BRO-65) and facade-owned keys such as
-  // `decide`, `session`, and `provider` (typed by their owning specs)
+  // `decide`, `skills`, `session`, and `provider` (typed by their owning specs)
 });
 ```
 
@@ -79,8 +79,9 @@ runtime. Unknown slot ids fail setup with `config.unknown_slot` — a typo must
 never silently legislate nothing. The core top-level vocabulary is `slots`,
 `aliases`, and marketplace `sources` owned by BRO-65. A facade spec may
 additionally legislate one facade-named top-level key; in v1 those keys are
-`decide` (BRO-68), `session` (BRO-75), and `provider` (BRO-79). The owning
-facade spec types and validates its key. Any other unknown top-level key
+`decide` (BRO-68), `skills` (BRO-69), `session` (BRO-75), and `provider`
+(BRO-79). The owning facade spec types and validates its key. Any other
+unknown top-level key
 fails setup with `config.unknown_key` — forward invention is a spec revision,
 never silent pass-through. Across layers, each facade-owned key is a coarse
 replacement unit; when the owning spec declares independent second-level

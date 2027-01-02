@@ -31,9 +31,10 @@ do. Server endpoints and MCP tools are **projections** of that table:
 - a filled command-shape slot projects to an API endpoint and, where the
   facade marks it agent-safe, an MCP tool;
 - a filled query-shape slot projects to a read endpoint and, when its
-  facade-declared `mcp.projection` policy is `projected` or
-  `projected-readonly`, an MCP resource-like tool; `operator-only` suppresses
-  the MCP row while leaving CLI/server operator transport intact;
+  effective BRO-63 `mcp.projection` policy is `projected` or
+  `projected-readonly` — absent metadata means `projected` — an MCP
+  resource-like tool; `operator-only` suppresses the MCP row while leaving
+  CLI/server operator transport intact;
 - event-shape slots never project directly — they are internal, but their
   observe-phase may emit externally (webhooks, mirror plugins).
 
@@ -112,19 +113,26 @@ The MCP projection lives at key `"bro-73.mcpTools"` and has schema
 `"bro-73.mcpTools.v1"`:
 
 ```ts
+interface McpToolRowBase {
+  slot: string;                // canonical lockfile slot id
+  name: string;                // bro_ prefix; @ becomes an extra _, / and . become _
+  description: string;         // facade declaration, never plugin prose
+  inputSchema: object;         // canonical BRO-71 op-envelope schema
+  timeoutMs: number;           // copied from the slot contract at setup
+}
+
+type McpToolRow =
+  | (McpToolRowBase & { shape: "command"; projectionPolicy?: never })
+  | (McpToolRowBase & {
+      shape: "query";
+      projectionPolicy: "projected" | "projected-readonly"; // required effective BRO-63 policy
+    });
+
 interface McpToolsProjection {
   schema: "bro-73.mcpTools.v1";
   protocolVersion: "2025-11-25";
   transports: ["stdio"];
-  tools: {
-    slot: string;              // canonical lockfile slot id
-    shape: "command" | "query";
-    name: string;              // bro_ prefix; @ becomes an extra _, / and . become _
-    description: string;       // facade declaration, never plugin prose
-    inputSchema: object;       // canonical BRO-71 op-envelope schema
-    projectionPolicy?: "projected" | "projected-readonly"; // query rows: effective BRO-63 policy
-    timeoutMs: number;         // copied from the slot contract at setup
-  }[];
+  tools: McpToolRow[];
 }
 ```
 
