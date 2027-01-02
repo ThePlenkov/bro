@@ -340,7 +340,8 @@ a file is first read from a plugin tree during a session, runtime verifies:
 
 1. The file is present in the plugin's embedded manifest. Loading a file not
    in the manifest — including a dynamically-imported sibling added after
-   setup — is an integrity failure.
+   setup — refuses the load with `lockfile.unlisted_file`, tagged with plugin
+   ref and path.
 2. The file's SHA-256 matches the manifest entry. Any mismatch refuses the
    load with `lockfile.integrity_mismatch`, tagged with plugin ref and path.
    There is no fallback, no retry, and no partial load of that plugin.
@@ -412,8 +413,10 @@ mechanism's protection; see Open points.
   dynamically loaded unlisted file, missing lockfile, a pre-revision slot row
   missing effective routing policy, and a shape-inappropriate routing policy.
   Both routing-policy defects use the specified `lockfile.contract_mismatch`
-  code; the other integrity failures carry their own distinct structured
-  codes. Stale config hash produces the specified `config.drift` warning
+  code; hash mismatches (entrypoint or tampered sibling) use the specified
+  `lockfile.integrity_mismatch` code, an unlisted file uses
+  `lockfile.unlisted_file`, and a missing lockfile uses `lockfile.missing`.
+  Stale config hash produces the specified `config.drift` warning
   rather than refusal.
 - CI boots bootstrap-core with zero plugins green, per BRO-62 invariant 5.
 - The file-tree manifest round-trips: two independent implementations hashing

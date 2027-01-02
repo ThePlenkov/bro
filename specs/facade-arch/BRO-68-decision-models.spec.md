@@ -323,7 +323,12 @@ begun. Every reported token dimension must be a finite non-negative
 integer. For any non-cancelled session-scoped outcome, and for cancellation
 after dispatch has started, when all four token dimensions are
 provider-reported and valid, their sum replaces the reservation and the
-unspent remainder is released. When any token dimension is absent or
+unspent remainder is released. When the valid sum exceeds the reservation,
+the full sum is charged — real provider spend cannot be unspent — and the
+excess draws down the scope's remaining budget; if that charge breaches the
+scope's budget cap, the scope transitions to fail-closed with provenance
+recording the over-reservation spend, and the over-reservation event itself
+is recorded as metering evidence. When any token dimension is absent or
 invalid, usage is unknown rather than zero or negative: the full
 reservation remains charged as a conservative failure, and the incomplete
 usage is recorded with provenance. Failed, timed-out, and post-dispatch

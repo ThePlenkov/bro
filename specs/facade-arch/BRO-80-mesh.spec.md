@@ -502,7 +502,12 @@ carrying at least `{rig, requestId:id, kind, envelopeId, sender, at}` from
 the authenticated fact. Projection is serialized per key in lifecycle causal
 order. Each write uses `baseRevision` compare-and-swap; after a conflict the
 composition rereads and retries only a causally newer fact, while a stale or
-parallel older fact is dropped with provenance. Once a terminal
+parallel older fact is dropped with provenance. A terminal `accept`/`reject` fact is
+authoritative only from the request-origin peer recorded in the request
+fact's `sender`: an authenticated terminal verdict whose `sender` is any
+other peer is an unauthorized verdict — it never settles the key, is
+recorded with provenance as an unauthorized-conflict diagnostic, and the
+wait remains open for the origin peer's verdict. Once an authorized terminal
 `accept`/`reject` fact is written, the key is immutable: no result,
 causally earlier or parallel fact, or competing terminal verdict may
 overwrite it; conflicting facts are dropped with provenance rather than
