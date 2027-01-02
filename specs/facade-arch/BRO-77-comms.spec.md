@@ -44,8 +44,11 @@ never mutate bro state.
 them into `bro.lock`; runtime reads the lockfile only. The canonical machine
 surface is `bro comms <op> --json` with the BRO-71 invocation envelope
 (`op` discriminator, `actor`, `idempotencyKey` on mutations). Flat spellings
-(`bro notify`, `bro msg`, `bro bus`, `bro sinks`) are compatibility shims that
-retire after one major cycle per ratified decision 4.
+(`bro notify`, `bro msg`, `bro bus`, `bro sinks`) are permanent aliases
+over these ops per BRO-4 — every existing script,
+hook, and skill keeps working. Each carries `flatDeprecated` pointing at
+its canonical grouped spelling; retirement of any individual spelling is
+a per-name BRO-4 decision, never a bulk retirement.
 
 | slot | contract |
 | --- | --- |
@@ -64,9 +67,13 @@ config may raise the minimum tier for `comms.mailbox`, `comms.message`, and
 `comms.bus` above `untrusted` — tightening is always legitimate, loosening
 below the BRO-66 floor never is. The BRO-66 tier gate is the enforcement
 point: setup applies it while resolving these slots, before any
-implementation code executes, and a slot whose resolved implementation
-fails the gate fails setup with `trust.tier_denied` rather than degrading
-to a weaker implementation.
+implementation code executes. An unapproved `distilled` artifact follows
+the BRO-66 quarantine path rather than failing setup: the artifact is
+recorded quarantined with `trust.distilled_quarantined`, and the slot is
+left empty or filled by the next eligible implementation. A slot whose
+resolved implementation sits below the operator-legislated minimum tier,
+or is otherwise forbidden for the slot, fails setup with
+`trust.tier_denied` rather than degrading to a weaker implementation.
 
 The bus broker itself (`bro comms bus serve`) is a host listener over the
 `comms.bus` slot, not a separate registration system: it projects the locked
@@ -92,6 +99,8 @@ type MailItem = {
   releasedBy?: Actor;            // who released the quarantine, when released
   releasedAt?: string;
 };
+// `{ broadcast: true }` is facade-surface input only; the facade expands it
+// via the session facade and the implementation always sees a concrete SessionRef.
 type MailboxTarget = SessionRef | { broadcast: true };
 type MailboxCommandInput =
   | { op: "write"; session: MailboxTarget; body: string; priority?: MailPriority; actor: Actor; idempotencyKey: string }
@@ -128,15 +137,28 @@ Identity and authorization law, enforced by the facade on every operation:
   actor of `kind:"human"`; any other actor fails `access.denied` and the
   item is unchanged.
 - A broadcast write — the compatibility-shim form `bro notify` without
-  `--to` — is fan-out at write time: the implementation resolves the active
-  session set through the session facade (never by reading session-ledger
-  files directly) and stores one independent `MailItem` per session, each
-  with its own drain state. The drain-once rule therefore holds per
-  session, and a session that does not exist at write time receives
-  nothing.
+  `--to` — is fan-out at write time, and the fan-out is facade composition, not
+  implementation behavior: the facade resolves the active session set
+  through the session facade (never by reading session-ledger files
+  directly) and invokes the mailbox implementation once per resolved
+  session with a concrete `SessionRef` target. The implementation itself
+  never calls the session facade — implementations are leaf slots, and a
+  slot input always carries a concrete target. Each invocation stores one
+  independent `MailItem` with its own drain state, so the drain-once rule
+  holds per session, and a session that does not exist at write time
+  receives nothing. A write to a single session returns the stored
+  `MailItem`; a broadcast write returns `{ items: MailItem[] }` — one
+  entry per resolved recipient, possibly empty when no session is active,
+  sorted by UTF-8 byte order of item `id` — so the result covers zero or
+  more recipients without shape mismatch.
 
 Admission law, enforced by the facade at write time against BRO-66 tiers:
 
+- Mailbox bodies are bounded input: `body` is at most 16,384 bytes
+  (16 KiB) of UTF-8. A write whose body exceeds the limit fails
+  `invalid.too_large` and stores nothing — the check runs before any
+  persistence or delivery. The same bound applies to message bodies,
+  since a message is a mailbox write with a reply channel.
 - `blocking` priority may be written only by `core` or `verified` tier actors;
   blocking items bypass every attention mechanism (BRO-62 invariant 7) and
   therefore must never be forgeable by untrusted writers.
@@ -144,15 +166,17 @@ Admission law, enforced by the facade at write time against BRO-66 tiers:
   `untrusted` or `distilled` tier writers are stored **quarantined**
   (`quarantined: true`): they are visible in `list` with the quarantine flag,
   are never returned by `drain`, and become drainable only after an explicit
-  `release`. Release is an operator or owning-session act per BRO-66, with
-  one hard exception. For items written by `untrusted` tier writers, the
-  releasing actor must be `actor.kind:"human"` or the owning session's own
-  actor; any other actor fails `trust.tier_denied` and the item stays
-  quarantined. Items written by `distilled` tier writers mirror the
-  distilled-artifact quarantine of BRO-62 invariant 4 exactly: they remain
-  quarantined until human review, so only `actor.kind:"human"` may release
-  them — the owning session's own actor may not, and no session-side
-  automation can launder distilled content into context.
+  `release`. Release is a human act, always: the releasing actor must be
+  `actor.kind:"human"` for every quarantined item, whatever tier wrote
+  it; any other actor fails `trust.tier_denied` and the item stays
+  quarantined. The owning session's own actor may never release, because
+  quarantined bodies are visible in `list` — a release power inside the
+  same trust domain that reads the payload would let one injection talk
+  its victim into laundering the payload into context. Items written by
+  `distilled` tier writers additionally mirror the distilled-artifact
+  quarantine of BRO-62 invariant 4 exactly: they remain quarantined until
+  human review, and no session-side automation can launder distilled
+  content into context.
   Release records `releasedBy`/`releasedAt`, is idempotent for an already
   released item, and never applies to a drained or dropped item
   (`conflict.state`).
@@ -212,7 +236,9 @@ type BusCommandInput =
   | { op: "subscribe"; topic: string; since?: string; limit: number }
   | { op: "status" };
 type BusEvent = {
-  id: ID; topic: string; payload: unknown;
+  id: ID; topic: string; kind: string;
+  key?: string; cause?: string; ref?: string;
+  payload: unknown;
   publisher: Actor; at: string;
 };
 ```
@@ -221,8 +247,17 @@ The bus is machine-local, topic-keyed, at-most-once pub/sub with a bounded
 retained log. Topics are opaque strings sorted by UTF-8 byte order wherever
 the contract enumerates them. `subscribe` is a read of the retained log since
 a cursor, not a streaming registration — streaming is the host adapter's
-transport concern. Delivery provenance (`publisher`) is mandatory on every
-event; anonymous publication is rejected with `invalid.provenance`.
+transport concern. The cursor is an opaque token encoding the broker run
+generation and sequence (`{gen, seq}` per BRO-5): a cursor whose
+generation is not the current run's, or whose sequence has aged out of
+the retained log, is a gap — `subscribe` fails it loudly with
+`conflict.cursor` and provenance rather than silently resuming into a
+different sequence or skipping events. Every event carries the BRO-5
+envelope fields — `kind`, plus optional `key`, `cause`, and `ref` — so
+existing subscribers keep their filtering and replay semantics; dropping
+them would be a wire break, not a simplification. Delivery provenance
+(`publisher`) is mandatory on every event; anonymous publication is
+rejected with `invalid.provenance`.
 
 The bus is not a federation plane. Cross-machine transport, peer identity,
 and request envelopes belong to `mesh`. A bus implementation whose broker
@@ -274,9 +309,13 @@ full provenance, returns the transport outcome, and mutates nothing in bro.
 Both delivery and probes validate the destination against SSRF policy:
 schemes are restricted to `http` and `https`; after DNS resolution the
 implementation rejects loopback, private, and link-local address targets
-unless the operator explicitly legislates that destination in config;
-redirects are followed at most three times and every redirect target is
-revalidated against the same policy before the request is issued.
+unless the operator explicitly legislates that destination in config; the
+connection is pinned to the validated address — the implementation
+connects to the address it validated rather than re-resolving at connect
+time, so a DNS rebinding between validation and connection cannot
+redirect the request; redirects are followed at most three times and
+every redirect target is validated and pinned against the same policy
+before the request is issued.
 Sink delivery failure is reported in diagnostics and audit, never
 retried into a blocking state, and never rolled back into the event plane.
 
@@ -326,10 +365,11 @@ mismatch refuses service loudly rather than writing unverified injections.
   drained output carries `writer` + `writerTier` for every item.
 - [ ] A write from an `untrusted` tier actor lands quarantined: present in
   `list` with `quarantined: true`, absent from `drain`, drainable after an
-  explicit `release` by a human or owning-session actor only; release by any
-  other actor fails `trust.tier_denied` and changes nothing. A write from a
-  `distilled` tier actor is drainable only after release by
-  `actor.kind:"human"` — the owning session's own actor cannot release it.
+  explicit `release` by `actor.kind:"human"` only; release by any other
+  actor — including the owning session's own actor — fails
+  `trust.tier_denied` and changes nothing. A write from a `distilled`
+  tier actor is likewise drainable only after release by
+  `actor.kind:"human"`.
 - [ ] `blocking` priority from a non-`core`/`verified` writer fails with
   `invalid.priority` and writes nothing.
 - [ ] `bro comms msg --wait` resolves targets through the session facade;

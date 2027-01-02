@@ -104,7 +104,7 @@ type StackEdge = {
 type BuildStamp = {
   schema: "bro-76.buildStamp.v1";
   output: string;            // repo-relative path of the shared output
-  outputHash: string;        // "<alg>:<hex>" digest of the output bytes the writer
+  outputHash: string;        // "sha256:<64 lowercase hex>" digest of the output bytes the writer
                              // produced; binds attribution to verifiable content
   worktree: ID;
   branch: string;
@@ -119,7 +119,35 @@ overwritten between another worktree's build and its stamp write, readers
 must compare the stamp's hash against the current output bytes and treat a
 mismatch as unattributed/stale attribution — never trust actor or branch of
 a stamp whose hash does not match the bytes on disk. Writers must hash the
-exact bytes they produced, not re-hash the path at a later time.
+exact bytes they produced, not re-hash the path at a later time. In schema
+v1 the only accepted digest spelling is `sha256:` followed by 64 lowercase
+hex characters.
+
+### Ref-safe names, positions, and templates
+
+`WorkspaceName` is a portable single ref/path component: ASCII letters,
+digits, `_`, `-`, and interior `.` only; one to 64 bytes; first and last
+character alphanumeric; no `..` sequence; and no case-insensitive `.lock`
+suffix. This alphabet deliberately excludes separators, whitespace,
+control characters, and ref glob/metacharacters because the value is
+interpolated into branch names and checkout paths. `StackPosition` is an
+integer in `[1,999]`; zero, negative, fractional, and overflowing positions
+are invalid. The facade validates these inputs before rendering any
+template or invoking the backend and fails with `invalid.name` or
+`invalid.position` as appropriate.
+
+Setup validates every `branchNamespace` template before writing it to the
+lockfile: only the documented `{name}`, `{slug}`, `{stack}`, and
+`{position}` substitutions may appear (`{name}` and `{slug}` are aliases
+for the operation-supplied leaf component); literal separators must be
+`/`; and the template must not be absolute or contain `.`/`..` segments.
+At runtime the facade revalidates the fully rendered branch and path before
+mutation: every substituted component must satisfy the grammar above, the
+rendered branch must satisfy the backend's ref grammar, and the rendered
+checkout path must normalize inside the root's worktree area. A violation
+fails `invalid.ref` or `invalid.path` with zero backend mutation. Existing
+legacy branches outside this grammar may be reported in topology, but no
+mutation may use them as a template input that creates a new ref or path.
 
 ```ts
 type PruneCandidate = {
@@ -165,15 +193,18 @@ worktree from destroying live work.
 ### Command operations
 
 ```ts
+type WorkspaceName = string;   // constrained by the ref-safe grammar
+type StackPosition = number;   // constrained positive integer
+
 type WorkspaceCommandInput =
-  | { op:"enter"; root?:ID; name:string; baseRef?:string; stack?:{ stack:string; position:number }; actor:Actor; idempotencyKey:string }
+  | { op:"enter"; root?:ID; name:WorkspaceName; baseRef?:string; stack?:{ stack:WorkspaceName; position:StackPosition }; actor:Actor; idempotencyKey:string }
   | { op:"leave"; worktree:ID; deleteBranch?:boolean; force?:boolean; actor:Actor }
   | { op:"prune"; root?:ID; dryRun:boolean; planToken?:string; actor:Actor; idempotencyKey:string }
   | { op:"groom"; root:ID; remote?:boolean; sweep?:boolean; actor:Actor; idempotencyKey:string }
   | { op:"cleanup.merged"; root:ID; remote?:boolean; dryRun:boolean; mergeEvidence?:MergeEvidence[]; actor:Actor; idempotencyKey:string }
-  | { op:"stack.push"; worktree:ID; slug:string; actor:Actor; idempotencyKey:string }
-  | { op:"stack.restack"; worktree:ID; actor:Actor }
-  | { op:"stamp.record"; root:ID; output:string; actor:Actor; idempotencyKey:string }
+  | { op:"stack.push"; worktree:ID; slug:WorkspaceName; actor:Actor; idempotencyKey:string }
+  | { op:"stack.restack"; worktree:ID; actor:Actor; idempotencyKey:string }
+  | { op:"stamp.record"; root:ID; worktree:ID; output:string; outputHash:string; actor:Actor; idempotencyKey:string }
   | { op:"stamp.clear"; root:ID; output:string; actor:Actor };
 
 // Caller-composed merge evidence for cleanup.merged: the typed result of a
@@ -185,11 +216,17 @@ type MergeEvidence = {
   source: string;            // provenance, e.g. "review:github-pr#123"
   at: string;                // when the evidence was observed
 };
+
+type LeaveResult = {
+  id: ID;
+  removed: true;
+  forced: boolean;           // whether the operator-only dirty-checkout override was used
+};
 ```
 
 **`enter`** creates a worktree plus branch. `name` is the branch/worktree
 slug; the implementation applies the configured branch namespace (flat
-`work/<name>` or `stack/<stack>/<position>-<name>` when `stack` is given)
+`work/{name}` or `stack/{stack}/{position}-{name}` when `stack` is given)
 and nothing else — operators legislate namespaces in config, plugins never
 invent them per-invocation. `baseRef` defaults to the root's current
 default-branch head; when `stack.position > 1` the base is the parent
@@ -214,26 +251,44 @@ adopted. Returns the created `Worktree`.
 **`leave`** removes the worktree registration and directory. Leave must
 never destroy uncommitted work: when the checkout is dirty it fails
 `conflict.dirty` with the dirty-path evidence unless the caller passes
-`force: true` — an explicit, per-invocation operator choice that is
-recorded in the result's provenance. By default the branch is kept;
-`deleteBranch: true` removes it only when the branch is merged or fully
-contained in its stack parent — otherwise `conflict.unmerged`. Missing
-directories never fail the op (leave is idempotent toward the end state).
-Returns `{id, removed:true}`.
+`force: true`. That override is operator-only: before any filesystem
+mutation the facade runtime must authenticate the invoker as a local human
+operator and bind that identity to `actor` (`actor.kind` must be `human`).
+An agent, system actor, unauthenticated human claim, or operator identity
+that cannot be bound to the invoking OS principal fails
+`invalid.authorization` with zero mutations. By default the branch is
+kept; `deleteBranch: true` removes it only when the branch is merged or
+fully contained in its stack parent — otherwise `conflict.unmerged`.
+Missing directories never fail the op (leave is idempotent toward the end
+state). Returns `LeaveResult`; `forced` is `true` exactly when this
+authenticated override destroyed a dirty checkout, so the destructive
+choice is visible in the typed result carried by the common envelope.
 
 **`prune`** applies the locked retention policy (below) across the root,
 or every visible root when `root` is absent. `dryRun: true` is mandatory
 surface — it returns the exact same plan shape with zero mutations, and
 the plan must list every candidate as a `PruneCandidate` with its
 evidence rows (merged ref, dead owner, expired age) so a human or hook
-can audit before committing. The plan carries a `planToken` binding it
-to the backend revision it was computed from (a digest over the sorted
-candidate set and the evidence inputs). A mutating prune that is handed
-a `planToken` must re-derive the plan under the root lease before
-mutating anything and fail `conflict.plan` when the re-derived candidate
-set differs — the operator-approved plan is the only plan that may be
-applied; a prune without a token is a deliberate fresh review, never a
-bypass. Returns `{plan: PruneCandidate[], planToken: string, applied: boolean}`.
+can audit before committing. The plan carries an opaque `planToken`
+binding the root scope, the backend revision, the locked retention-policy
+digest, and the canonical complete plan: candidate identity, path, branch,
+action, reason, and every evidence row in canonical order.
+
+Every mutating prune (`dryRun: false`) freezes exactly one plan under the
+root lease before its first mutation. When a `planToken` is supplied, that
+frozen plan must be the reviewed plan: the implementation re-reads the
+backend revision and re-derives the validation plan before mutating
+anything. If the token is unknown, the revision or policy digest differs,
+or any canonical plan row differs, it fails `conflict.plan` with zero
+mutations. When validation matches, it applies exactly the reviewed rows —
+never a freshly substituted, expanded, or reordered candidate set. When no
+token is supplied, the invocation is a deliberate operator-directed fresh
+apply rather than a reviewed apply; the implementation derives the plan
+only after acquiring the lease, freezes that plan, and applies exactly it
+without a second candidate recalculation. In both forms the returned
+`planToken` identifies the plan actually frozen. Re-running with the same
+idempotency key returns the original result under the common replay rule.
+Returns `{plan: PruneCandidate[], planToken: string, applied: boolean}`.
 Prune never removes a dirty worktree — dirty candidates are listed as
 `action:"skip"` with evidence kind `dirty` regardless of state — never
 touches an `active` worktree and never deletes a branch with unmerged
@@ -265,36 +320,93 @@ its local tip equals, or is an ancestor of, the evidenced `mergedHead`
 evidence plus later local commits means the tip does not match, and the
 branch is preserved with reason `conflict.unmerged`, never force-deleted.
 When no merge evidence is available for a branch, the branch is skipped
-with reason `evidence.unavailable`, never assumed merged. Returns
-`{branches: {branch, action, reason}[], paths: {path, action, reason}[]}`.
+with reason `evidence.unavailable`, never assumed merged.
+
+Temporary-directory deletion is fail-closed. Before recursively removing a
+scratch path the implementation must establish all of the following, and
+must skip the path when any proof is unavailable:
+
+1. **Filesystem boundary.** The canonical candidate is strictly inside the
+   canonical locked scratch directory and on the same device/mount as that
+   root; recursive traversal must not cross a mount point. Traversal uses
+   file-descriptor-relative opens or an equivalent race-resistant
+   mechanism; if a platform backend cannot prevent symlink or
+   parent-directory substitution, it skips rather than falling back to
+   string-only path checks. The scratch root itself is never deleted.
+2. **Ownership.** Backend-written ownership metadata binds the directory to
+   this workspace root and to a creating actor plus process or session. An
+   unowned or foreign directory is never adopted for deletion.
+3. **Liveness and age.** There is positive evidence that the owning process
+   or session is dead and that no write inside the directory is younger
+   than `scratchAfterMs`. Absence of liveness evidence is not death.
+4. **Open use.** There is positive platform evidence that no live process
+   has the directory, or any file beneath it, open or as a current working
+   directory. If the platform cannot prove this, the path is skipped with
+   `evidence.unavailable`; it is never treated as unused by default.
+
+Every skipped or removed path row carries the evidence citations used for
+that decision. Returns
+`{branches: {branch, action, reason}[], paths: {path, action, reason, evidence:string[]}[]}`.
 
 **`stack.push`** creates the next position in the stack of the given
-worktree: new branch `<stack>/<n+1>-<slug>` based on the current branch
-head, either in the same worktree (branch switch is forbidden — the
-current worktree keeps its branch) or in a sibling worktree per the
-configured stack layout. Returns the new `Worktree` or, for same-worktree
-layout, the updated `StackEdge` set. **`stack.restack`** rebases each
-descendant branch onto its parent's current head in position order,
-stopping loud at the first conflict with `conflict.rebase` naming the
-branch and position — never continuing past a conflict, never
-force-rewriting a branch another active worktree has checked out. Both
-ops carry topology only; mapping beads to positions is workflow's
-composition, recorded — when known — in `StackEdge.work` as provenance.
+worktree: a new branch rendered from the locked stack template (for example
+`stack/{stack}/{position}-{slug}`) based on the current branch head,
+either in the same worktree (branch switch is forbidden — the current
+worktree keeps its branch) or in a sibling worktree per the configured
+stack layout. If the next position is outside `[1,999]` or the rendered
+ref/path violates the grammar above, the op fails before mutation. Returns
+the new `Worktree` or, for same-worktree layout, the updated `StackEdge`
+set. **`stack.restack`** rebases each descendant branch onto its parent's
+current head in position order, stopping loud at the first conflict with
+`conflict.rebase` naming the branch and position — never continuing past a
+conflict, never force-rewriting a branch another active worktree has
+checked out.
+
+Restack is non-naturally-idempotent and crash-recoverable. Before the
+first rewrite the implementation must persist the restack intent —
+idempotency key, canonical input, worktree, ordered position plan, and the
+pre-rebase head of every affected branch — in backend metadata. A retry
+with the same key and identical canonical input resumes exactly that
+recorded plan when no terminal outcome exists, or returns the stored
+terminal outcome once one exists; it never derives a different partial
+mutation plan. Reusing the key with different input fails
+`conflict.idempotency` per the common envelope. Both ops carry topology
+only; mapping beads to positions is workflow's composition, recorded —
+when known — in `StackEdge.work` as provenance.
 
 **`stamp.record`** writes the attribution stamp for a shared output path
-(build artifacts, generated files any worktree may overwrite). `output`
-must be a normalized repository-relative path: the implementation rejects
-absolute paths, `..` segments, empty segments, and any path whose
-symlink resolution escapes the workspace root, before any stamp I/O —
-stamp files must never be written or removed outside the root. The stamp
-is a `bro-76.buildStamp.v1` JSON record written at a deterministic
-sibling location of the output, including the `outputHash` of the bytes
-the actor produced. It is attribution evidence, not a lock: nothing may
-gate writes on it, readers must treat a missing stamp as "unattributed"
-(never as an error), and a stamp whose hash does not match the current
-output bytes is stale attribution — evidence of an overwrite race, not
-of authorship. **`stamp.clear`** removes it under the same path rules.
-`stamp.read` is a query op (below).
+(build artifacts, generated files any worktree may overwrite). `worktree`
+identifies the source checkout: it must be registered beneath the supplied
+`root`, otherwise the op fails `invalid.worktree`. The implementation
+derives `branch` and `head` from that worktree's registered branch and
+current backend state; callers never supply either value.
+
+`output` must be a normalized repository-relative path using `/`
+separators. Before constructing the sibling stamp path or performing any
+stamp I/O, the implementation rejects — with `invalid.path` — absolute
+POSIX paths, Windows drive or UNC paths, empty or `.`/`..` segments,
+trailing separators, backslashes, NUL or control characters, strings
+containing non-Unicode-scalar values, bytes invalid for the host
+filesystem, and any path whose symlink resolution escapes the workspace
+root. Resolution of the output parent and stamp destination must use
+file-descriptor-relative traversal or an equivalent race-resistant
+mechanism; when that cannot be enforced, the backend fails `unsupported`
+rather than falling back to string-only checks. Stamp files must never be
+written or removed outside the root.
+
+`outputHash` is the producer-computed digest of the exact output bytes the
+actor produced. It must use the schema-v1 `sha256:<64 lowercase hex>`
+spelling; any other spelling fails `invalid.hash`. Before writing, the
+implementation hashes the current output bytes and fails
+`conflict.output_changed` with zero stamp mutation when they do not match
+the supplied hash. The stamp is then written atomically (for example by
+temporary-file rename) as a `bro-76.buildStamp.v1` JSON record at a
+deterministic sibling location of the output. It is attribution evidence,
+not a lock: nothing may gate writes on it, readers must treat a missing
+stamp as "unattributed" (never as an error), and a stamp whose hash does
+not match the current output bytes is stale attribution — evidence of an
+overwrite race, not of authorship. **`stamp.clear`** removes it under the
+same path rules. `stamp.read` is a query op (below).
 
 ### Query operations
 
@@ -367,10 +479,11 @@ lockfile projection at key `"bro-76.retentionPolicy"` with schema
 interface RetentionPolicyProjection {
   schema: "bro-76.retentionPolicy.v1";
   branchNamespace: {
-    work: string;        // e.g. "work/<name>"
-    stack: string;       // e.g. "stack/<stack>/<position>-<slug>"
+    work: string;        // e.g. "work/{name}"
+    stack: string;       // e.g. "stack/{stack}/{position}-{slug}"
   };
   staleAfterMs: number;  // worktree with dead owner + no writes older than this is stale
+  scratchDir: string;    // canonical absolute scratch directory resolved at setup
   scratchAfterMs: number;
   sweepMergedBranches: boolean;   // default for prune; groom -sweep overrides per-invocation
   protectedBranches: string[];    // exact names + the root default branch; never pruned
@@ -383,6 +496,14 @@ invariant 2 of BRO-62. Rows in `protectedBranches` are sorted by UTF-8
 byte order; the default branch is always implicitly protected even when
 absent. An inherited or hand-written projection input is never law —
 setup regenerates this key from current config and contracts.
+
+Setup resolves `scratchDir` to a canonical absolute path dedicated to
+workspace scratch data. It must reject the filesystem root, the primary
+checkout root, any ancestor of the primary checkout root, and any path
+whose canonical resolution cannot be verified. The backend writes an
+ownership marker in that directory at setup or first use; cleanup may
+enumerate only children of this marked directory and must never treat the
+directory itself as a deletion candidate.
 
 ### Trust tiers and forbidden territory
 
@@ -429,13 +550,26 @@ in legacy `stack` migrates to workflow instantiation that records
 - [ ] Two parallel `enter` ops on one root never interleave branch
       creation; the loser sees `conflict.exists` or a fenced ordering.
 - [ ] `prune --dry-run` and `plan.prune` return identical candidate lists;
-      a real prune mutates exactly that set.
+      a token-reviewed real prune mutates exactly that set, and any changed
+      candidate or evidence row fails before mutation. A no-token fresh
+      apply freezes one plan under the lease and never recalculates it
+      mid-mutation.
 - [ ] `groom` on a dirty checkout fails `conflict.dirty` with zero
       mutations performed.
+- [ ] `leave --force` from an agent, system, or unauthenticated actor fails
+      before filesystem mutation; an authenticated operator force returns
+      `forced:true`.
 - [ ] `cleanup.merged` never deletes a branch lacking merge evidence;
-      skipped branches carry `evidence.unavailable`.
+      skipped branches carry `evidence.unavailable`. A scratch directory
+      with a live owner, unknown owner, open use, or unprovable filesystem
+      boundary is skipped rather than removed.
 - [ ] `stack.restack` halts at the first conflict naming branch and
-      position; earlier positions remain rebased, later ones untouched.
+      position; earlier positions remain rebased, later ones untouched. A
+      same-key retry after crash or timeout resumes the recorded plan and
+      never derives a different one.
+- [ ] `stamp.record` rejects traversal, absolute, and invalid-byte output
+      paths before stamp I/O; a hash mismatch fails without writing, and
+      branch/head are derived from the supplied worktree.
 - [ ] Deleting a stamp file never fails any workspace operation.
 - [ ] With coordinate active, lease keys `workspace/<rootId>` appear in
       coordinate state during a mutation and are released after; with a
@@ -465,8 +599,6 @@ in legacy `stack` migrates to workflow instantiation that records
 - Interaction with session resume (BRO session facade): who owns the
   "re-enter existing worktree" decision — session reconstructing intent,
   or workspace idempotent enter with the original idempotency key.
-- Scratch/temp-directory area location: backend metadata area versus a
-  configured root sibling — currently implicit in legacy cleanup.
 - Whether prune of a worktree whose branch is an active stack parent must
   cascade-warn through `stack.topology` gaps, or simply refuse while any
   descendant position exists (bet: refuse; cascade deletion is a

@@ -62,9 +62,9 @@ compatibility aliases retiring after one major cycle.
 
 | slot | contract |
 | --- | --- |
-| `mesh.identity` | `query` 1.0.0; modes `["single"]`; timeout 2,000 ms |
+| `mesh.identity` | `query` 1.0.0; modes `["single"]`; merge `tagged-union`; timeout 2,000 ms; onError `fail-closed` |
 | `mesh.peers` | `command` 1.0.0; modes `["single"]`; timeout 5,000 ms |
-| `mesh.peers.query` | `query` 1.0.0; modes `["single"]`; timeout 2,000 ms |
+| `mesh.peers.query` | `query` 1.0.0; modes `["single"]`; merge `tagged-union`; timeout 2,000 ms; onError `fail-closed` |
 | `mesh.transport` | `command` 1.0.0; modes `["multi"]`; timeout 15,000 ms; one implementation per transport binding, config-selected |
 | `mesh.inbox` | `query` 1.0.0; modes `["single"]`; merge `tagged-union`; timeout 10,000 ms; onError `fail-open-with-provenance` |
 
@@ -88,14 +88,14 @@ the peer table is part of mesh configuration validated at `bro setup` and
 frozen into `bro.lock`; runtime never discovers peers.
 
 ```ts
-type MeshPeerUri = `mesh://${string}`;   // mesh://<instance>@<host-hint>
+type MeshPeerUri = `mesh://${string}`;   // mesh://<org>/<repo>; exact grammar below
 type TrustTier = "core"|"verified"|"org"|"local"|"untrusted"|"distilled";
 type MeshPeer = {
   uri: MeshPeerUri;
   displayName?: string;
   transports: string[];        // binding ids, UTF-8 byte-order sorted
   trustCeiling: TrustTier;     // config-legislated; never self-declared
-  keyFingerprint?: string;     // optional pinned signing key
+  keyFingerprint?: string;     // optional pinned ed25519-sha256 fingerprint
   envelopeVersions?: ("mesh/1"|"mesh/2")[];  // locked; absent means ["mesh/1"]
 };
 type MeshIdentity = {
@@ -104,6 +104,23 @@ type MeshIdentity = {
   createdAt: string;
 };
 ```
+
+A peer URI retains the live BRO-10 grammar exactly:
+`mesh://<org>/<repo>`, matching
+`^mesh://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` before canonical lowercasing.
+It therefore has exactly two non-empty labels and no userinfo, host hint,
+query, fragment, wildcard (`*`), or broadcast form. Inputs outside that
+grammar — including empty labels and the non-conformant
+`mesh://<instance>@<host-hint>` shape — are `invalid.peer_uri` at setup
+or envelope validation; there is no runtime normalization migration away
+from the live `<org>/<repo>` grammar. Peer URIs stored in `bro.lock` and
+compared for provenance are the canonical lowercase form.
+
+`keyFingerprint` is `ed25519-sha256:` followed by the 64 lowercase hex
+characters of the SHA-256 digest of the raw 32-byte Ed25519 public key.
+Setup rejects malformed fingerprints and rejects duplicate fingerprints
+across peer rows, since a signature would otherwise identify an ambiguous
+peer.
 
 `mesh.identity` query ops: `{op:"me"}` returns `MeshIdentity`;
 `{op:"resolve"; uri}` returns the `MeshPeer` row or `not_found`.
@@ -119,23 +136,33 @@ envelope is ignored entirely. Setup must prove at least one authentication
 path for every locked peer: either `keyFingerprint` is pinned or at least
 one binding in that peer's `transports` declares `authenticatesPeer: true`.
 A peer with neither is a setup error (`trust.peer_unauthenticated`), never
-a runtime lower-trust fallback.
+a runtime lower-trust fallback. Because mesh/1 cannot carry a signature, a
+peer row that pins `keyFingerprint` but does not include `mesh/2` in its
+locked `envelopeVersions` is also a setup error (`invalid.peer_version`):
+that configuration could never use its pinned authentication path.
 
 Trust-tier interaction per invariant 4: envelopes arriving from a peer are
 treated as input at the peer's `trustCeiling` *or lower* only after ingress
 has established authenticated peer provenance. Provenance is never the
-advisory `from` field. A binding that declares peer authentication attests
-the peer from the transport subscription, account, or session it received
-the envelope over; otherwise ingress must verify `signature` against the
-peer row's pinned `keyFingerprint`. When both forms exist they must agree.
+advisory `from` field. Every pulled candidate carries an explicit
+`attestedPeer` result field. A binding that declares peer authentication
+must populate it with the canonical URI of a locked peer row attested by
+the transport subscription, account, or session over which that copy
+arrived; a binding that does not declare authentication must return
+`null`. Otherwise ingress must verify `signature` under the normative
+rules below against the unique peer row whose pinned `keyFingerprint`
+matches the signing key. When the peer row pins `keyFingerprint`, a valid
+signature is mandatory even over an authenticating transport. When both
+forms exist they must agree. After authentication, ingress requires the
+envelope's advisory `from` to canonicalize to that same authenticated peer.
 A missing authentication path, a bad signature, or disagreement between the
-attested peer and `from` fails loud as `unauthenticated.peer`,
-`invalid.signature`, or `invalid.provenance` with binding provenance; the
-envelope is never accepted as the claimed or higher-trust peer. Envelope
-payloads are never executed, never interpreted as config, never fill
-agent-hooks or core-hooks regardless of ceiling. Distilled-tier content
-forwarded over mesh remains quarantined at the receiving instance until
-human review.
+attested peer, signature peer, and `from` fails loud as
+`unauthenticated.peer`, `invalid.signature`, or `invalid.provenance` with
+binding provenance; the envelope is never accepted as the claimed or
+higher-trust peer. Envelope payloads are never executed, never interpreted
+as config, never fill agent-hooks or core-hooks regardless of ceiling.
+Distilled-tier content forwarded over mesh remains quarantined at the
+receiving instance until human review under the delegation rule below.
 
 ### The mesh/2 request envelope — the versioned successor of mesh/1
 
@@ -166,14 +193,13 @@ type MeshEnvelopeV1 = {
   terms: { priority?: string; deadline?: string | null };
   evidence: MeshRef[];
 };
-type MeshEnvelope = {
+type MeshEnvelopeBase = {
   v: "mesh/2";
   id: string;                  // ULID/UUID assigned by originator
-  kind: "request"|"claim"|"result"|"accept"|"reject"|"signal";
   thread: string;              // the request id; lifecycle messages share it
   from: MeshPeerUri;           // advisory display field — provenance is the
                                // authenticated binding/signature, never this value
-  to: MeshPeerUri;             // non-empty; never a broadcast
+  to: MeshPeerUri;             // one concrete peer; never a broadcast
   title: string;
   body: string;
   refs: MeshRef[];             // {kind:"bead"|"url"|"pr"; ref:string}
@@ -182,17 +208,50 @@ type MeshEnvelope = {
   // --- mesh/2 additions below; all absent in mesh/1 ---
   idempotencyKey: string;
   sentAt: string;              // RFC 3339
-  replyTo?: string;            // causal predecessor envelope id; required for
-                               // mesh/2 claim/result/accept/reject
-  signal?: { name: string; detail?: Record<string,unknown> };
-                               // required exactly when kind is "signal"
-  coordinate?: unknown;        // opaque coordinate-owned payload; mesh never
+  coordinate?: unknown;        // opaque JSON coordinate payload; mesh never
                                // interprets it
-  signature?: string;          // over RFC 8785 canonical JSON minus this field
+  signature?: string;          // exact v1 form defined below
 };
+type MeshEnvelope =
+| (MeshEnvelopeBase & { kind:"request"; replyTo?:never; signal?:never })
+| (MeshEnvelopeBase & {
+    kind:"claim"|"result"|"accept"|"reject";
+    replyTo:string;             // immediate causal predecessor envelope id
+    signal?:never;
+  })
+| (MeshEnvelopeBase & {
+    kind:"signal";
+    replyTo?:never;
+    signal:{ name:string; detail?:Record<string,unknown> };
+  });
 type MeshWireEnvelope = MeshEnvelopeV1 | MeshEnvelope;
 type MeshRef = { kind: "bead"|"url"|"pr"; ref: string };
 ```
+
+`coordinate` and every nested `signal.detail` value must be JSON data:
+no `undefined`, functions, symbols, non-finite numbers, or implementation
+objects. Before any RFC 8785 canonicalization used for signing,
+idempotency, admission, or bead encoding, every string in the envelope
+must consist only of Unicode scalar values. A lone surrogate is the typed
+failure `invalid.unicode` with binding and envelope provenance; it is never
+replaced, escaped lossily, or passed into canonicalization.
+
+The v1 signature scheme is normative, not optional metadata. `signature`
+has the exact form
+`ed25519:<base64url-no-pad-public-key>:<base64url-no-pad-signature>`,
+where the public key is the raw 32-byte Ed25519 key and the signature is
+the raw 64-byte Ed25519 signature. Base64url uses RFC 4648 §5 without
+padding. The corresponding private key is operator-provisioned local secret
+material: it is never stored in `bro.lock`, never carried in an envelope,
+and its local storage mechanism is outside the wire contract. The signed
+bytes are the UTF-8 bytes of the RFC 8785 canonical JSON of the exact
+mesh/2 envelope object with the `signature` property omitted. Any other
+algorithm prefix, malformed encoding, wrong byte length, or verification
+failure is `invalid.signature`. The public key's
+`ed25519-sha256:` fingerprint authenticates a peer only when it equals
+that peer's unique pinned `keyFingerprint`; a self-contained key without a
+pin never substitutes for transport authentication. A valid signature
+whose key identifies a different locked peer is `invalid.provenance`.
 
 Envelope ordering wherever lists are produced (inbox, outbox, peer lists)
 is UTF-8 byte order of envelope `id` — never arrival order, which is
@@ -229,14 +288,19 @@ Interop is contractual, not best-effort:
   fleet — and config legislates each peer's upgrade. A peer never
   negotiates its version at runtime and an envelope never upgrades a peer.
 - **Ingress of mesh/1.** A conformant implementation must accept mesh/1
-  envelopes from any peer and normalize them into the facade record: the
-  mesh/1 fields carry over unchanged, `v` records the received version,
-  `sentAt` is the transport-attested receipt time (never fabricated
-  backwards), and `idempotencyKey` is derived deterministically as
-  `mesh1/` plus the lowercase hex SHA-256 of the RFC 8785 canonical JSON
-  of the received mesh/1 envelope, so transport redelivery dedups exactly
-  once. A mesh/1 envelope carrying an unknown kind or a missing mandatory
-  field is `invalid`, never coerced.
+  envelopes from any peer when peer authentication admits them, and
+  normalize them into the facade record: the mesh/1 fields carry over
+  unchanged, `v` records the received version, `sentAt` is the
+  transport-attested receipt time (never fabricated backwards), and
+  `idempotencyKey` is derived deterministically as `mesh1/` plus the
+  lowercase hex SHA-256 of the RFC 8785 canonical JSON of the received
+  mesh/1 envelope, so transport redelivery dedups exactly once. A mesh/1
+  envelope carrying an unknown kind or a missing mandatory field is
+  `invalid`, never coerced. Because the exact mesh/1 schema cannot carry
+  `signature`, mesh/1 cannot satisfy a pinned-key authentication
+  requirement even over an authenticating transport: unsigned mesh/1 from
+  a pinned-key peer is rejected under the pinned-key rule rather than
+  silently downgrading trust.
 - **Egress to mesh/1-only peers.** The implementation projects mesh/2 down:
   drop every mesh/2-only field and emit `v:"mesh/1"`. All mesh/1 fields are
   preserved unchanged. The mesh/2-only metadata is not representable on that
@@ -250,11 +314,32 @@ Interop is contractual, not best-effort:
   `unsupported.peer_version` and provenance. Replies to mesh/1 threads use
   `thread` exactly as mesh/1 requires — the request id.
 - **Bead encoding.** On beads-backed transports the mesh/1 label encoding
-  (`mesh:<field>:<value>` labels, `mesh:v:1` membership) extends unchanged:
-  mesh/2 envelopes carry `mesh:v:2`, and each additional mesh/2 field rides
-  its own `mesh:<field>:<value>` label under the same rule. The wire never
-  requires a storage migration: a mesh/1-only peer simply does not see
-  mesh/2 traffic because routing never sends it there.
+  remains byte-for-byte unchanged for mesh/1 envelopes. mesh/2 does not
+  extend that label-as-record rule: beads labels are bounded query indexes,
+  not a nested document encoding. A mesh/2 bead instead carries the exact
+  UTF-8 bytes of the RFC 8785 canonical JSON of the complete validated
+  mesh/2 envelope in its `notes` field, with no prose, prefix, suffix, or
+  trailing newline. That document is the authoritative record; RFC 8785's
+  JSON string escaping is the only escaping layer, so nested `signal` and
+  `coordinate` objects and strings containing commas or colons round-trip
+  without a label-specific encoding. Parsing the document and serializing
+  it again with RFC 8785 must reproduce the stored bytes exactly;
+  otherwise the bead is `invalid.encoding`, never partially recovered.
+  The canonical document is at most 64 KiB. An oversized envelope fails
+  before write as `unsupported.binding_capacity` with provenance, never
+  truncates, chunks, or silently drops a field.
+  The bead carries mandatory `mesh:v:2` membership. Native `title` and
+  `description` mirror envelope `title` and `body` exactly for operator
+  inspection, and `kind`/`thread`/`from`/`to` plus refs/evidence labels may
+  be written under the legacy raw grammar only when each complete label
+  fits the backend label limit. Those native fields and labels are query
+  indexes and mirrors, never envelope authority; `id` comes only from the
+  document, not the storage bead id. When an index or mirror is present it
+  must agree with the authoritative document, and disagreement is
+  `invalid.encoding`. If the backend cannot store an exact native mirror,
+  send fails as `unsupported.binding_capacity` rather than truncating it.
+  The wire never requires a storage migration: a mesh/1-only peer simply
+  does not see mesh/2 traffic because routing never sends it there.
 
 ### Transport bindings
 
@@ -263,21 +348,24 @@ A transport binding implements `mesh.transport` command ops:
 ```ts
 type MeshTransportInput =
 | { op:"send"; binding:string; envelope:MeshEnvelope; actor:Actor }
-| { op:"pull"; binding?:string; cursor?:string; limit:number } // absent binding = every binding pulls itself
-| { op:"ack"; binding:string; envelopeId:string; actor:Actor } // consumed out of inbox
-| { op:"probe" };                                             // binding health fan-out
+| { op:"pull"; binding:string; cursor?:string; limit:number }   // one binding
+| { op:"pull"; binding?:never; cursors?:Record<string,string>; limit:number } // fan out; cursors are per binding
+| { op:"ack"; binding:string; inboxId:string; actor:Actor }      // carrier cleanup for a logical ack
+| { op:"probe" };                                               // binding health fan-out
 type MeshTransportInfo = { binding:string; ok:boolean; detail?:string };
 type MeshPulledEnvelope = {
   envelope: MeshWireEnvelope;
   receivedAt: string;          // transport-attested receipt time
   binding: string;
+  attestedPeer: MeshPeerUri | null;  // canonical peer authenticated by this
+                                     // binding copy; null when unauthenticated
   transportCursor?: string;
 };
 type MeshTransportResult =
 | { op:"send"; binding:string; disposition:"sent"|"skipped"; envelopeId:string }
 | { op:"pull"; binding:string; disposition:"pulled"|"skipped";
     envelopes:MeshPulledEnvelope[]; nextCursor?:string }
-| { op:"ack"; binding:string; disposition:"acked"|"skipped"; envelopeId:string }
+| { op:"ack"; binding:string; disposition:"acked"|"skipped"; inboxId:string }
 | { op:"probe"; info:MeshTransportInfo };
 ```
 
@@ -296,17 +384,37 @@ offering one is non-conformant.
 Routing law: setup locks exactly one egress route for each peer. Before a
 `send` invocation the mesh facade resolves that route and stamps its
 `binding` into the input. An `ack` is not peer-routed: its `binding` names
-the transport copy being acknowledged, normally one binding already present
-in the inbox row's provenance. For either binding-addressed operation, only
-the implementation locked under that binding id may perform network or
-carrier I/O, while every unaddressed implementation returns `skipped` with
-no side effect. A send whose route is absent fails at setup, never by
-runtime discovery. The addressed binding's result is the delivery or
-acknowledgement result; skipped rows are provenance only. `pull` with no
-`binding` is the intentional fan-out case: every active binding pulls its
-own end and returns its own envelopes and cursor. `probe` is also
-intentional fan-out. No routing rule may send one peer's envelope through a
-binding not locked for that peer.
+the transport copy whose carrier cleanup is being attempted, normally one
+binding already present in the inbox row's provenance. For either
+binding-addressed operation, only the implementation locked under that
+binding id may perform network or carrier I/O, while every unaddressed
+implementation returns `skipped` with no side effect. A send whose route is
+absent fails at setup, never by runtime discovery. For `send`, the
+addressed binding's result is the delivery result. For `ack`, that result
+is carrier-cleanup provenance subordinate to the facade's logical journal
+transition defined below. Skipped rows are provenance only. `pull` with a
+`binding` uses that binding's optional
+opaque `cursor`. `pull` with no `binding` is the intentional fan-out case:
+`cursors` is a partial map keyed by active binding id, each binding uses
+only its own entry, and an omitted entry starts at that binding's initial
+position. Unknown binding keys are `invalid.cursor`. Resuming fan-out
+means re-supplying the independent `nextCursor` values returned on each
+binding's prior result row; the facade never merges them into one opaque
+cursor. `probe` is also intentional fan-out. No routing rule may send one
+peer's envelope through a binding not locked for that peer.
+
+Acknowledgement is logical, not per-binding. The mesh facade first marks
+the deterministic admission row (`inboxId`) consumed exactly once in its
+own journal. Only after that atomic transition does it dispatch `ack` to
+the addressed binding as carrier cleanup for one copy present in the row's
+provenance. Transport implementations never decide whether the logical row
+is acknowledged, and a cleanup error or timeout is tagged in provenance
+without reversing the journal transition. Copies of the same admission on
+other bindings do not have independent acknowledgement state. A copy
+pulled after logical acknowledgement may merge binding provenance into the
+row but must not resurface it as `new` or change `state` back from
+`acked`; transport-level cleanup of those other copies is best-effort and
+never a second delivery.
 
 Delivery semantics: at-least-once at the transport, exactly-once at the
 facade via scoped `idempotencyKey` dedup. The dedup scope is the triple of
@@ -314,9 +422,10 @@ authenticated sender peer, recipient peer, and `idempotencyKey`; it is
 never the bare key, because distinct senders or recipients may reuse the
 same string. Canonical wire content is the RFC 8785 canonical JSON of the
 validated versioned envelope; transport receipt metadata is outside that
-content. Re-delivery of the same canonical wire envelope in the same scope
-returns the original admission record without duplicating. Reusing the
-scoped key with different canonical envelope content fails with
+content. The admission journal stores that canonical content hash beside
+the scoped lookup key. Re-delivery of the same canonical wire envelope in
+the same scope returns the original admission record without duplicating.
+Reusing the scoped key with different canonical envelope content fails with
 `conflict.idempotency` and provenance, per BRO-71. Ordering is not
 guaranteed across transports; per-binding ordering is a declared fact
 consumers may read but mesh never relies on.
@@ -341,6 +450,7 @@ type MeshInboxRecord = {
   envelope: MeshWireEnvelope;  // original wire shape, including v
   sender: MeshPeerUri;         // authenticated peer provenance, never
                                // the advisory envelope `from`
+  trustCeiling: TrustTier;     // sender's locked ceiling captured at admission
   idempotencyKey: string;      // wire key, or derived mesh1/ key on mesh/1 ingress
   sentAt: string;              // mesh/2 sentAt; transport receipt time for mesh/1
   firstReceivedAt: string;
@@ -359,16 +469,37 @@ bypass the shared admission boundary. Multi-mode inbox query is
 non-conformant in v1 because independent journals cannot preserve the
 exactly-once admission invariant.
 
+Quarantine release is deliberately not a mesh operation. The captured
+`trustCeiling` is the authenticated peer ceiling, never proof of the
+payload's origin. When that ceiling is `distilled` — or when the locked
+owning facade identifies the payload itself as distilled, even under a
+higher peer ceiling — the content is inert evidence for operator
+inspection and must not be exposed to an agent, interpreted as
+configuration, or used to fill hooks, memory, lessons, or executable
+surfaces. Before any such use, the receiving instance must import the
+payload through the locked facade that owns that payload type and use
+that owner's human-review release path:
+`learning` (`lesson.promote` for lesson content or `retro.release` for
+retro artifacts), or the BRO-66 `bro distill review`/`approve` path for
+executable/distilled artifacts. If no locked owning facade and
+human-release path exists for the payload type, the content remains
+permanently inert as far as mesh consumers are concerned.
+An envelope, peer, or transport binding cannot release itself, and mesh
+never rewrites the raw transport row after approval; consumers use the
+approved owning-facade artifact, not the raw copy, after release.
+
 `bro wait external:<rig>:<id>` remains a marker-backed watcher, not a
 coordinate gate kind: BRO-71's fixed gate targets have no external rig/id
 target, and this spec does not invent one. The coordinate-side wait
 composition reads authenticated mesh lifecycle facts for the external
-request and writes the latest one into coordinate state under dimension
-`mesh.external`, key `<rig>/<id>`; the watcher then uses
-`coordinate.state.get` or `coordinate.events` for its bounded wait. Mesh
-supplies the facts and never blocks, polls, decides a verdict, or writes
-coordinate state. No transport implementation calls coordinate. Any future
-external gate kind must be ratified in BRO-71 rather than invented here.
+request and invokes `coordinate.state.put` with dimension `mesh.external`,
+opaque key `<rig>/<id>`, and a structured value carrying at least
+`{rig, requestId:id, kind, envelopeId, sender, at}` from the authenticated
+fact. The watcher then uses `coordinate.state.get` or `coordinate.events`
+for its bounded wait. Mesh supplies the facts and never blocks, polls,
+decides a verdict, or writes coordinate state. No transport implementation
+calls coordinate. Any future external gate kind must be ratified in BRO-71
+rather than invented here.
 
 ### Forbidden
 
@@ -439,6 +570,28 @@ never as a live rebind.
   authenticated transport peer, or one arriving over an unauthenticated
   binding without a valid pinned-key signature, is rejected loudly and never
   inherits the claimed peer's trust ceiling.
+- Peer URI conformance: setup rejects empty labels, wildcard/broadcast
+  spellings, userinfo/host hints, queries, and fragments; canonical locked
+  peers round-trip in `mesh://<org>/<repo>` lowercase form.
+- Signature conformance: a pinned ed25519 key verifies exactly over the
+  RFC 8785 canonical envelope bytes minus `signature`; wrong algorithms,
+  malformed base64url, wrong key/signature lengths, key fingerprints for
+  another peer, missing signatures on pinned mesh/2 traffic, and lone
+  surrogates in signed input all fail with their typed errors. A valid
+  signed mesh/2 envelope is admitted with the signature peer, not merely
+  the advisory `from`.
+- Bead-encoding conformance: nested `signal`/`coordinate` JSON and
+  strings containing commas, colons, spaces, and non-ASCII text round-trip
+  byte-identically through the canonical `notes` document; malformed or
+  noncanonical JSON, disagreeing index labels or mirrors, oversized
+  documents, and lone surrogates fail loud rather than truncating.
+- Pull/ack conformance: fan-out pull resumes from independent per-binding
+  cursors, and acknowledging one admission row through one binding is a
+  logical exactly-once ack that prevents copies on other bindings from
+  resurfacing as new work while preserving every binding provenance entry.
+- Quarantine conformance: a distilled-tier row is visible only as inert
+  operator evidence until the locked owning facade's human-release path
+  approves the imported payload; mesh exposes no self-release path.
 - Two-instance claim propagation: a `coordinate` lease acquired on instance
   A is observable on instance B through mesh-carried `coordinate` payloads,
   with mesh itself exposing no lease verbs.
@@ -461,9 +614,9 @@ never as a live rebind.
 
 ## Open points
 
-- Signature scheme: which key type and canonical signing format v1 pins
-  (bet: ed25519 over RFC 8785 canonical JSON; key distribution is
-  operator-manual in v1).
+- Signature key rotation and revocation: v1 pins one ed25519 fingerprint
+  per peer and rotation requires operator setup; overlap or revocation
+  semantics are not yet defined.
 - Whether `signal` envelopes need a TTL/expiry field once waits span
   long-lived rigs.
 - NATS binding durability facts: exactly which `ordered`/`durable` claims

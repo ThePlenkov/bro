@@ -67,6 +67,11 @@ The BRO-71 envelope rules supply `Actor`, `Provenance`, `Failure`, `CommandResul
 and error refinements. Review adds no second error model. Host queries fail closed because missing thread/check evidence is never green.
 Debt fan-out may be partial only with provenance; empty, error, and timeout stay distinct.
 
+Every value canonicalized with RFC 8785 by this facade is prevalidated as I-JSON input before canonicalization. In particular, every
+string must be a sequence of Unicode scalar values; a lone surrogate is `invalid` before sorting, canonicalization, hashing, or storage,
+never implementation-dependent replacement or normalization. Setup treats such a string in policy/projection input as a loud setup
+failure; harvest/import and other runtime inputs reject the containing row or request as `invalid`.
+
 `review.command` and `review.query` bind to exactly one active host implementation at setup. Passing another repository is input to that
 locked implementation, never runtime host detection. `review.debt.command` has exactly one write store. Several read-only debt query
 providers may fan out; setup warns when the write store is absent from query fan-out for read-only use. A `projectionMode:"manual"`
@@ -269,7 +274,10 @@ Coverage `targetUpdatedAt` is the scan-time host `updatedAt` when present, other
 Rows sort by UTF-8 byte order of repo then numeric PR. Failed coverage is never processed evidence. During one-time migration a host `debt:*` label may seed an absent native mark with precedence `skipped`>`collected`>`clean`; it never overrides native coverage afterward. Compatibility rendering may collapse `skipped` first, then `collected`/`clean`, then the coverage word, but must not erase the underlying fields.
 
 Collection is facade composition, not host access inside the debt store. The facade selects candidates with `merged.list` when explicit ids are absent, seeds a legacy `debt:skipped` label into absent native coverage and skips that target during the same one-time migration, reads `merged.scan`, converts threads under locked
-author policy, and invokes `harvest`; review-thread `dedupeKey` is exactly the opaque `threadId`. `fingerprint` is the first 16 lowercase
+author policy, and invokes `harvest`; review-thread `dedupeKey` is exactly the RFC 8785 canonical JSON serialization of the
+three-element array whose elements are the scan row's `target.repo`, `target.pr`, and the opaque `threadId`. `target.repo` is the
+host-canonical spelling emitted by the locked host implementation. The key is never the bare opaque `threadId` or an ambiguous
+concatenation, so equal host thread ids from different repositories or PRs cannot merge. `fingerprint` is the first 16 lowercase
 hex characters of SHA-256 over RFC 8785 canonical JSON `[body,path]`; `bodyPreview` collapses whitespace, trims, and if over 120 characters is exactly `slice(0,119)+"…"`;
 `area` is the first two non-empty `/` path segments or `(root)`. Baseline policy: skip outdated/comment-less threads and `excludedAuthors`;
 non-bot authors classify `human`/`code_change`; bot authors classify `nit`/`code_change` unless policy says skip. Host bot facts, not
@@ -320,8 +328,10 @@ of their first string field. `debt.rank` is the explicit exception because its s
 ```ts
 interface ReviewHostProjection {
   schema:"bro-74.reviewHost.v1"; implementation:string; hostKind:string; host:string; defaultRepo?:string; reactionKinds:ReviewReactionKind[];
-  capabilities:{ notes:boolean; reactions:boolean; vetoReviews:boolean; dismissReview:boolean; merge:boolean; mergeQueue:boolean;
-    commitEvidence:boolean; annotations:boolean; labels:boolean; branchUpdate:boolean; digest:boolean; adminMerge:boolean };
+  capabilities:{ threads:boolean; notes:boolean; files:boolean; checks:boolean; requiredChecks:boolean; commitTime:boolean;
+    reviewedShas:boolean; mergeRoute:boolean; approvals:boolean; vetoReviews:boolean; reactions:boolean; dismissReview:boolean;
+    merge:boolean; mergeQueue:boolean; commitEvidence:boolean; annotations:boolean; labels:boolean; branchUpdate:boolean;
+    digest:boolean; adminMerge:boolean };
 }
 interface ReviewPolicyProjection {
   schema:"bro-74.reviewPolicy.v1"; gate:ReviewGatePolicy; debt:{ excludedAuthors:string[]; nonActionableAuthors:string[]; rank:DebtPriority[];
@@ -333,8 +343,9 @@ interface ReviewDebtProjection { schema:"bro-74.reviewDebt.v1"; writeImplementat
 
 Keys are exactly `"bro-74.reviewHost"`, `"bro-74.reviewPolicy"`, and
 `"bro-74.reviewDebt"`. Capability bits are validated implementation facts copied
-at setup. A gate policy requiring unsupported evidence or a merge mode the host
-lacks fails setup loudly. Policy hash is SHA-256 of RFC 8785 canonical JSON of
+at setup. Every evidence dimension in `EvidenceRequest` maps to exactly one capability bit (`annotationsFor` uses `annotations`, and
+`vetoes` uses `vetoReviews`), with no implied support. A gate policy or composite operation that can require evidence whose capability
+bit is false, or a merge mode the host lacks, fails setup loudly before runtime evaluation. Policy hash is SHA-256 of RFC 8785 canonical JSON of
 `ReviewPolicyProjection`, schema included. Automatic task projection is not v1;
 `"manual"` is the only enabled mode.
 
@@ -360,6 +371,8 @@ failure is `unavailable` or `invalid` with provenance, never empty review state.
 - Every slot declares shape, semver, modes, timeout, merge/error policy, and MCP exposure exactly as above.
 - GitHub and GitLab pass the same host-neutral vectors: snapshot normalization, incomplete evidence, thread history, reply/resolve idempotency, reactions, approval trust, vetoes, pinned merge, queue/arm distinction, commit evidence, direct `pr.merge` rejection, draft/TRY refusal, and admin-actor enforcement.
 - A non-JSONL debt backend passes harvest retry idempotence, reharvest reopen/preservation rules, note exclusion, atomic claim CAS, stale set CAS, deterministic `next`, skipped-precedence coverage marks, artifact-scoped close, and tagged multi-source reads.
+- Collection vectors prove identical opaque thread ids on different repo/PR targets upsert distinct rows, and policy/collection vectors reject lone surrogates before RFC 8785 canonicalization.
+- Setup vectors prove a policy requiring threads, checks, approvals, or another unsupported evidence dimension fails against a host whose corresponding capability bit is false.
 - Gate vectors prove backtracking-regex rejection, bounded oversized-note scanning, and mandatory `ok:true` plus complete evidence before merge mutation.
 - A forced partial host page never produces a green gate or `landed-green` evidence; a same-named check from the wrong app never satisfies a pinned required spec.
 - A migrated merge path proves lease acquisition before mutation and release or loud lease-loss reporting afterward.

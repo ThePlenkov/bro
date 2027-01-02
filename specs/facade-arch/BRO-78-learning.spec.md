@@ -51,20 +51,24 @@ Flat and group aliases — `bro learn`, `bro drill`, `bro retro`,
 `bro retrospect`, `bro wtf`, `bro unwind`, `bro queue` — are compatibility
 shims over these operations and retire after one major cycle (ratified
 decision 4). `wtf` is exactly `capture` with verbatim body; `unwind` is
-exactly `frame.up`. The shim layer adds no semantics. All operations in
-`LearningCommandInput` are primitive slot operations except `lesson.capture`,
-which is facade composition over locked evidence facades plus primitive
-`lesson.add` writes.
+exactly `frame.up`. The shim layer adds no semantics. Most operations in
+`LearningCommandInput` are primitive slot operations. The defined seams of
+shared facade composition rather than backend access are:
+`retro.prevent.project` uses the locked `task` facade; `lesson.add` with
+`kind:"capture"` provenance pre-validates evidence through locked source
+facades; `lesson.capture` reads locked evidence facades and writes through
+primitive `lesson.add`; and `queue.promote` with `target:"task"` uses the
+locked `task` facade.
 
 ### Artifact types
 
 ```ts
 type LessonState = "draft" | "quarantined" | "active" | "retired";
 type LessonEvidence =
-  | { facade: "learning"; kind: "frame" | "retro"; id: ID }
-  | { facade: "review"; kind: "debt"; id: ID }
-  | { facade: "workflow"; kind: "instance"; id: ID }
-  | { facade: "task"; kind: "task"; id: ID };
+  | { facade: "learning"; implementation: string; kind: "frame" | "retro"; id: ID }
+  | { facade: "review"; implementation: string; kind: "debt"; id: ID }
+  | { facade: "workflow"; implementation: string; kind: "instance"; id: ID }
+  | { facade: "task"; implementation: string; kind: "task"; id: ID };
 type LessonSource =
   | { kind: "manual" }
   | { kind: "capture"; evidence: LessonEvidence[] }
@@ -74,11 +78,12 @@ type Lesson = {
   title: string; body: string; tags: string[];
   scope: "global" | "project" | "local";
   source: LessonSource;
+  createdBy: Actor;               // immutable creator provenance copied from the creating mutation actor
   contentHash: string;            // lowercase hex SHA-256 of the canonical prompt-selection payload
   createdAt: string; updatedAt: string; promotedAt?: string; promotedBy?: Actor;
 };
 
-type RetroStatus = "captured" | "recorded" | "closed";
+type RetroStatus = "quarantined" | "open" | "recorded" | "closed";
 type PreventionKind = "task" | "skill" | "rule" | "config";
 type PreventionAction = {
   id: ID; kind: PreventionKind; body: string;
@@ -91,7 +96,8 @@ type Retro = {
   verbatim: string;               // the raw vent; never rewritten
   summary?: string;               // written at record time, not capture time
   prevention: PreventionAction[];
-  capturedAt: string; recordedAt?: string; actor: Actor;
+  capturedAt: string; releasedAt?: string; releasedBy?: Actor;
+  recordedAt?: string; actor: Actor;
 };
 
 type FrameStatus = "active" | "parked" | "waiting" | "done";
@@ -115,14 +121,21 @@ type QueueItem = {
 };
 ```
 
-A lesson `contentHash` is the lowercase hex SHA-256 of RFC 8785 canonical
-JSON of `{body, scope, tags, title}`; `tags` are deduplicated and sorted in
-UTF-8 byte order before canonicalization. It therefore pins every field that
-probe or prompt selection may match or filter, not just the body.
+A lesson `contentHash` is the lowercase hex SHA-256 of the UTF-8 bytes of
+the RFC 8785 canonical JSON serialization of `{body, scope, tags, title}`;
+`tags` are deduplicated and sorted in UTF-8 byte order before
+canonicalization. It therefore pins every field that probe or prompt
+selection may match or filter, not just the body. Every string participating
+in evidence ordering or content-hash canonicalization must be a well-formed
+Unicode scalar string; lone surrogates are rejected with `invalid` before
+sorting, canonicalization, or UTF-8 encoding.
 For capture sources, `source.evidence` rows are deduplicated and sorted by
-UTF-8 byte order of `facade`, `kind`, then `id`; capture provenance must name
-at least one evidence row. These canonical forms are integrity facts, not
-caller-authoritative trust decisions.
+UTF-8 byte order of `facade`, `implementation`, `kind`, then `id`; capture
+provenance must name at least one evidence row. The `implementation` field is
+the locked implementation id of the source facade that produced the artifact,
+so evidence remains resolvable when one facade has several implementations.
+These canonical forms are integrity facts, not caller-authoritative trust
+decisions.
 
 All four artifact types are retrospective artifacts: they record how work
 went or what to do differently. None of them is operational session state;
@@ -150,9 +163,11 @@ type LessonCaptureResult = {
 type LearningCommandInput =
   // retrospects
   | { op: "retro.capture"; trigger: string; verbatim: string; actor: Actor; idempotencyKey: string }
-  | { op: "retro.record"; id: ID; summary: string; prevention: { kind: PreventionKind; body: string }[]; actor: Actor }
+  | { op: "retro.release"; id: ID; actor: Actor }
+  | { op: "retro.record"; id: ID; summary: string; prevention: { kind: PreventionKind; body: string }[]; actor: Actor; idempotencyKey: string }
   | { op: "retro.close"; id: ID; actor: Actor }
-  | { op: "retro.prevent.update"; retroId: ID; actionId: ID; state: "projected" | "rejected" | "done"; projection?: { facade: "task"; id: ID }; actor: Actor }
+  | { op: "retro.prevent.project"; retroId: ID; actionId: ID; actor: Actor; idempotencyKey: string }
+  | { op: "retro.prevent.update"; retroId: ID; actionId: ID; state: "rejected" | "done"; actor: Actor }
   // lessons
   | { op: "lesson.add"; title: string; body: string; tags?: string[]; scope: Lesson["scope"]; source?: LessonSource; actor: Actor; idempotencyKey: string }
   | { op: "lesson.capture"; sources?: LessonCaptureSourceKind[]; since?: string; dryRun?: boolean; actor: Actor; idempotencyKey: string }
@@ -171,36 +186,72 @@ type LearningCommandInput =
 ```
 
 `retro.capture` is the vent path (`wtf`): it stores the verbatim text
-unmodified and returns a `captured` retro. Capture never summarizes, never
-classifies, never projects anything — it is the zero-judgment write.
-`retro.record` attaches the deliberate summary and proposed prevention
-actions, moving the retro to `recorded`; the verbatim is immutable forever.
-`retro.close` is terminal and idempotent. TOML retro plan files are
-migration glue only (ratified decision 3): a `record` adapter may accept the
-legacy plan encoding during migration, flagged `deprecated` in diagnostics,
-and the adapter retires with the alias shims. The canonical input is the
-typed `prevention` array above.
+unmodified and returns a `quarantined` retro. Capture never summarizes,
+never classifies, never projects anything — it is the zero-judgment write.
+`retro.release` is the retro quarantine-release gate: it requires
+`actor.kind:"human"`, moves a `quarantined` retro to `open`, and records
+`releasedAt`/`releasedBy`. It is the only path out of retro quarantine and
+is naturally idempotent for an already-open retro. A quarantined retro may
+be read only by an explicit reviewer workflow that requests it by id or by
+`status:["quarantined"]`; it must never be injected into prompts or routine
+agent context. `retro.record` requires an `open` retro, attaches the
+deliberate summary and proposed prevention actions, and moves the retro to
+`recorded`; the verbatim is immutable forever. Replaying the same
+`retro.record` idempotency key and canonical input returns the original
+result under the common envelope. `retro.close` is terminal and idempotent.
+TOML retro plan files are migration glue only (ratified decision 3): a
+`record` adapter may accept the legacy plan encoding during migration,
+flagged `deprecated` in diagnostics, and the adapter retires with the alias
+shims. The canonical input is the typed `prevention` array above.
 
 Prevention actions are **projections into other facades**, never direct
-backend writes. A `task`-kind action becomes a task only through the locked
-`task` facade; the learning implementation emits the projection request and
-records the returned reference in `projection`. A learning implementation
-must never create, mutate, or close tasks through any other channel —
-agents never touch trackers directly, and neither do facade implementations
-on an agent's behalf. `skill`/`rule`/`config` actions are proposed artifacts
-for other planes; v1 records them without projecting.
+backend writes. `retro.prevent.project` is the only transition from
+`proposed` to `projected`. For a `task`-kind action it requests creation
+through the locked `task` facade, stores the exact reference returned by
+that request in `projection`, and only then records the `projected` state;
+a task id supplied or invented by a caller is never accepted as projection
+evidence. The task-creation request uses an idempotency key derived
+deterministically from the projection key, `retroId`, and `actionId`; if the
+learning state write fails after task creation, retrying the projection
+reuses the same derived key, recovers the same task reference, and then
+records the projection instead of creating a second task. Retrying a fully
+completed projection with the same key and canonical input returns the
+original result. In v1, projecting a
+`skill`/`rule`/`config` action fails `unsupported` because
+those actions are proposed artifacts for other planes and are recorded
+without projecting. `retro.prevent.update` cannot introduce a projection:
+it only rejects a proposed action or marks an already-projected action done.
+A learning implementation must never create, mutate, or close tasks through
+any other channel — agents never touch trackers directly, and neither do
+facade implementations on an agent's behalf.
 
 `lesson.add` carries explicit provenance in `source` because provenance
-determines the initial state: an absent `source` or `kind:"manual"` creates
-a `draft` lesson; `kind:"capture"` or `kind:"distill"` creates a
-`quarantined` one. A capture source requires a non-empty evidence list;
-`distill` must carry the originating `frameId` — a distill source without one
-fails `invalid`, and unknown frame references fail `not_found`. The input
-provenance is stored without semantic rewriting, with capture evidence in its
-canonical deduplicated sorted order; a caller cannot launder captured or
-distilled content into `draft` by omitting or rewriting provenance. `frame.distill` output enters the store through this
-same operation with `kind:"distill"` provenance, never through a private
-write path. `lesson.promote` is the BRO-66 approval gate: it moves a lesson
+determines the initial state: an absent `source` is stored as
+`{kind:"manual"}` and creates a `draft` lesson; an explicitly supplied
+`kind:"manual"` has the same effect. `kind:"capture"` or `kind:"distill"`
+creates a `quarantined` one. A capture source requires a non-empty evidence
+list; `distill` must carry the originating `frameId` — a distill source
+without one fails `invalid`, and unknown frame references fail `not_found`.
+The input provenance is deep-copied and stored without semantic rewriting,
+with capture evidence in its canonical deduplicated sorted order; a caller
+cannot launder captured or distilled content into `draft` by omitting or
+rewriting provenance. Every lesson also stores `createdBy` as an immutable
+deep copy of the creating mutation `actor`, including `session` when the
+actor carries one. Missing or corrupt creator provenance is not repaired or
+rewritten later; the promotion rule below fails closed for such rows.
+
+Capture evidence is not caller-authoritative. Before accepting a
+`kind:"capture"` write, facade composition must resolve every evidence row
+through the locked source facade named by `(facade, implementation)` and
+verify that the `(kind,id)` artifact exists and is the artifact actually
+harvested. Unresolvable references fail `not_found`, unavailable evidence
+facades fail `unavailable`, and mismatched implementation rows fail
+`invalid`. The facade performs this validation before dispatching the
+primitive write; backend implementations are not expected to read other
+facades, but they must store the validated provenance unchanged rather than
+trusting or rewriting a bare caller assertion. `frame.distill` output enters
+the store through this same operation with `kind:"distill"` provenance,
+never through a private write path. `lesson.promote` is the BRO-66 approval gate: it moves a lesson
 to `active`, records `promotedBy`, and is the only path to `active`.
 `lesson.forget` tombstones; deletion never erases audit.
 
@@ -229,7 +280,11 @@ Candidates are deterministic for the same artifact revisions and policy:
 frames contribute done-frame result/prevention memos; retros contribute the
 deliberate summary and prevention actions, never a wholesale verbatim vent;
 review debt contributes terminal or recurrent findings with their recurrence
-metadata; workflows contribute terminal artifacts explicitly marked as
+metadata. Workflow harvest is precise in v1: a workflow contributes only
+when its instance is `complete`; only nodes in state `closed` whose
+`WorkRef` is `kind:"task"`, resolves through the locked `task` facade, and
+whose task labels contain the exact value `learning-outcome` are harvested.
+External work refs, unresolved tasks, and unlabeled closed work are not
 learning outcomes. Every candidate carries the typed evidence rows used to
 derive it. `dedupeKey` is exactly the `contentHash` the candidate would
 receive. Raw harvests with the same `dedupeKey` are coalesced into one
@@ -277,11 +332,17 @@ relevance then `updatedAt` descending then UTF-8 byte order of `id`.
 Default matching is case-insensitive substring over `title`, `body`, `tags`;
 backends may advertise semantic matching and must return `unsupported` when
 it is absent rather than fabricating ranking. Probe never returns
-non-`active` lessons. `frame.tree` yields nested frames with result/prevention
-memos; pure task-hierarchy reads are explicitly not here — they project
-through `project` (taxonomy disposition). `frame.report` yields one summary
-item per frame: `{frame, result?, preventionMemo?, distilledLessonIds}`.
-`queue.list` ordering is the rank ordering defined above.
+non-`active` lessons. `lesson.list` is the reviewer and store-inspection
+surface, not itself a prompt-injection surface: an explicit
+`state:["quarantined"]` filter must return quarantined lessons so a human
+reviewer can inspect them, while callers that omit `state` receive all
+states with their state tags intact. The active-only restriction applies to
+prompt-facing reads, `lesson.probe`, and any `memory.query` provider.
+`frame.tree` yields nested frames with result/prevention memos; pure
+task-hierarchy reads are explicitly not here — they project through
+`project` (taxonomy disposition). `frame.report` yields one summary item per
+frame: `{frame, result?, preventionMemo?, distilledLessonIds}`. `queue.list`
+ordering is the rank ordering defined above.
 
 ### Trust tiers and the quarantine boundary
 
@@ -292,18 +353,26 @@ learning is where the `distilled` tier does its work:
   `lesson.add` output, `lesson.capture` output, and `frame.distill` output
   are `distilled`-tier artifacts, quarantined by construction. Manual
   `lesson.add` output is `draft` rather than quarantined, but it is equally
-  ineligible for prompt injection until promotion. Quarantine is a property
-  of the artifact, not a config toggle.
-- **Promotion is human.** `lesson.promote` requires `actor.kind:"human"`;
-  agent, system, and other non-interactive workers never approve distilled
-  artifacts, even when configured as operational delegates. Non-interactive
-  workers must refuse promotion of content they generated in the same session
-  (`conflict.self_promotion`). Approval-on-write is a defect.
+  ineligible for prompt injection until promotion. A retro leaves quarantine
+  only through the human `retro.release` gate; that release makes the retro
+  reviewable operational history, but does not approve any lesson derived
+  from it. Quarantine is a property of the artifact, not a config toggle.
+- **Promotion is human and independently attributable.** `lesson.promote`
+  requires `actor.kind:"human"`; agent, system, and other non-interactive
+  workers never approve distilled artifacts, even when configured as
+  operational delegates. Before promoting a quarantined lesson, the facade
+  compares the promoting actor with immutable `createdBy` provenance. A
+  legacy or corrupt row lacking `createdBy` fails closed with
+  `conflict.provenance` rather than being promoted. When the promoter and
+  creator ids are equal, both session values must be present and different;
+  equal or missing session values fail `conflict.self_promotion`.
+  Approval-on-write is a defect.
 - **Prompt injection reads only `active`.** Any hook, skill, or agent
   surface that injects lessons into prompts must read `lesson.probe`/
   `lesson.list` filtered to `active`, and runtime verifies artifact hashes
   against the lockfile projection below. An untrusted or quarantined lesson
-  in a prompt is a trust-boundary violation, not a content bug.
+  in a prompt is a trust-boundary violation, not a content bug. Quarantined
+  retros are likewise forbidden in prompts and routine agent context.
 - **Fan-out is loud.** Query fan-out across learning backends carries
   per-source provenance; a silent empty is never a missing answer.
 
@@ -366,10 +435,10 @@ Mandatory non-bd vectors:
 
 | area | vectors |
 | --- | --- |
-| retro | capture preserves verbatim byte-exactly; record attaches prevention; close terminal and idempotent; prevention projection recorded as reference |
-| lesson | add defaults to correct state by source; contentHash changes when title, body, tags, or scope change; promote requires human actor; self-promotion refused; retire/forget tombstone with audit intact |
-| capture | dry-run writes nothing; harvested candidates carry typed evidence and content-hash dedupe; non-dry capture creates quarantined lessons exactly once per idempotency key; unavailable requested sources fail loudly |
-| quarantine | probe never returns non-active lessons; prompt-facing reads serve active only; explicit `state:"quarantined"` list remains available for reviewer approval workflows; memory.query provider (if filled) serves active only |
+| retro | capture preserves verbatim byte-exactly and starts quarantined; only human release opens it; record requires open, attaches prevention, and replays by idempotency key; close terminal and idempotent; projection is created only through `retro.prevent.project` and records the exact task-facade reference |
+| lesson | add stores omitted source as `{kind:"manual"}`, stores immutable creator/session provenance, and defaults to correct state by source; contentHash changes when title, body, tags, or scope change and lone surrogates fail `invalid`; promote requires human actor; same-session self-promotion and missing provenance fail closed; retire/forget tombstone with audit intact |
+| capture | dry-run writes nothing; harvested candidates carry typed implementation-scoped evidence and content-hash dedupe; fabricated or unresolvable evidence is rejected; workflow harvest requires a complete instance and a closed task labeled exactly `learning-outcome`; non-dry capture creates quarantined lessons exactly once per idempotency key; unavailable requested sources fail loudly |
+| quarantine | probe never returns non-active lessons; prompt-facing reads serve active only; explicit `state:"quarantined"` list remains available for reviewer approval workflows; quarantined retros are available only to explicit reviewer queries and never prompt-injected; memory.query provider (if filled) serves active only |
 | frame | down/up nesting depth correct; up without result fails `invalid`; park/wake round-trip; distill yields quarantined lessons with frame provenance |
 | queue | rank ordering with UTF-8 id tiebreak; explicit frame/task promotion target; root intake frame promotion creates a root frame; promote idempotent exactly once; rm tombstones |
 | boundary | conformance harness observes zero direct bd/tracker invocations when task projection or capture composition is exercised against stub task/review/workflow facades |
@@ -381,7 +450,9 @@ Mandatory non-bd vectors:
 - Conformance suite passes without bd, Dolt, or tracker network access, including the no-direct-tracker boundary vector.
 - `bro learning <op> --json` covers every operation of the four legacy surfaces (`learn`, `retro`/`wtf`, `drill`/`unwind`, `queue`); aliases are shims with no added semantics.
 - `memory.write` accepts no lesson/drill/retro payload; the boundary vector proves it.
-- Promotion of captured or distilled artifacts is impossible without `lesson.promote` by a human-tier actor.
+- Promotion of captured or distilled artifacts is impossible without `lesson.promote` by a human-tier actor, and same-session self-promotion or missing creator provenance fails closed.
+- Retrospect capture is quarantined until human `retro.release`; `retro.record` carries an idempotency key, and prevention projection is impossible except through `retro.prevent.project` recording the exact locked-task reference.
+- Capture evidence rows are implementation-scoped and validated through their locked source facades; malformed Unicode in canonicalized strings fails `invalid` before hashing.
 - `"bro-78.promotedLessons.v1"` rows are unique and sorted by `(implementation, id)` in UTF-8 byte order; runtime verifies composite source identity, current active state, and canonical selection hash; retired or state-unknown lessons are not served and mismatch refuses loudly.
 - Multi-source query output preserves empty, error, timeout, and provenance distinctly.
 - TOML retro plan input is marked deprecated in diagnostics and carries a stated retirement horizon.
