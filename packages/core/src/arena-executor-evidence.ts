@@ -126,6 +126,37 @@ function activationSchemaProblem(bytes: Buffer): string | null {
   }
 }
 
+function publishActivationBytes(input: {
+  layout: ArenaRunLayout;
+  secrets: readonly { name: string; value: string }[];
+  bytes: Buffer;
+}): ArenaEvidenceCopyIssue[] {
+  const exposedNames = scanArenaBytesForSecrets({ bytes: input.bytes, secrets: input.secrets });
+  if (exposedNames.length > 0) {
+    return activationIssue({
+      message: `activation evidence exposed declared credential(s) ${exposedNames.join(', ')} and was not copied`,
+      credentialExposure: true,
+    });
+  }
+  const schemaProblem = activationSchemaProblem(input.bytes);
+  if (schemaProblem !== null) {
+    return activationIssue({
+      message: `activation evidence is malformed and was not copied: ${schemaProblem}`,
+    });
+  }
+  ensureTargetDirectoryChain([
+    input.layout.root,
+    join(input.layout.root, 'sidecars'),
+    join(input.layout.root, 'sidecars', 'activation'),
+  ]);
+  ioWriteArtifactBytes(
+    join(input.layout.root, 'sidecars', 'activation', ARENA_ACTIVATION_FILE),
+    input.bytes,
+    0o644
+  );
+  return [];
+}
+
 function copyActivationEvidence(input: {
   layout: ArenaRunLayout;
   secrets: readonly { name: string; value: string }[];
@@ -146,35 +177,52 @@ function copyActivationEvidence(input: {
   }
   try {
     const bytes = ioReadRegularFileBytes(source, { maxBytes: ARENA_ACTIVATION_MAX_BYTES }).bytes;
-    const exposedNames = scanArenaBytesForSecrets({ bytes, secrets: input.secrets });
-    if (exposedNames.length > 0) {
-      return activationIssue({
-        message: `activation evidence exposed declared credential(s) ${exposedNames.join(', ')} and was not copied`,
-        credentialExposure: true,
-      });
-    }
-    const schemaProblem = activationSchemaProblem(bytes);
-    if (schemaProblem !== null) {
-      return activationIssue({
-        message: `activation evidence is malformed and was not copied: ${schemaProblem}`,
-      });
-    }
-    ensureTargetDirectoryChain([
-      input.layout.root,
-      join(input.layout.root, 'sidecars'),
-      join(input.layout.root, 'sidecars', 'activation'),
-    ]);
-    ioWriteArtifactBytes(
-      join(input.layout.root, 'sidecars', 'activation', ARENA_ACTIVATION_FILE),
-      bytes,
-      0o644
-    );
-    return [];
+    return publishActivationBytes({ layout: input.layout, secrets: input.secrets, bytes });
   } catch (error) {
     return activationIssue({
       message: `activation evidence could not be scanned or copied intact: ${(error as Error).message}`,
     });
   }
+}
+
+function copyAdapterOutputEvidence(input: { layout: ArenaRunLayout }): void {
+  const targetAncestors = [
+    input.layout.root,
+    join(input.layout.root, 'sidecars'),
+    join(input.layout.root, 'sidecars', 'adapter'),
+  ];
+  copyEvidenceFile({
+    source: join(input.layout.outputDir, ARENA_RESULT_FILE),
+    target: join(input.layout.root, 'sidecars', 'adapter', ARENA_RESULT_FILE),
+    maxBytes: ARENA_RESULT_MAX_BYTES,
+    ancestors: [input.layout.outputDir, input.layout.root],
+    targetAncestors,
+  });
+  copyEvidenceFile({
+    source: join(input.layout.outputDir, ARENA_EVENTS_FILE),
+    target: join(input.layout.root, 'sidecars', 'adapter', ARENA_EVENTS_FILE),
+    maxBytes: ARENA_EVENTS_MAX_BYTES,
+    ancestors: [input.layout.outputDir, input.layout.root],
+    targetAncestors,
+  });
+}
+
+function adapterEvidenceCopyable(invocation: ArenaAdapterInvocationResult): boolean {
+  return [
+    invocation.secretScan.exposedNames.length === 0,
+    invocation.secretScan.issues.length === 0,
+    invocation.inspection.issues.length === 0,
+  ].every(Boolean);
+}
+
+function adapterOmissionMessage(invocation: ArenaAdapterInvocationResult): string {
+  if (invocation.secretScan.exposedNames.length > 0) {
+    return 'adapter evidence could not be copied intact: output evidence exposed declared credential bytes';
+  }
+  if (invocation.secretScan.issues.length > 0) {
+    return 'adapter evidence could not be copied intact: output evidence credential scanning was incomplete';
+  }
+  return 'adapter evidence could not be copied intact: output evidence failed contract validation';
 }
 
 export function copyArenaAdapterEvidence(input: {
@@ -183,58 +231,17 @@ export function copyArenaAdapterEvidence(input: {
   secrets: readonly { name: string; value: string }[];
 }): ArenaAdapterEvidenceCopy {
   const { layout, invocation, secrets } = input;
-  const outputExposure = invocation.secretScan.exposedNames.length > 0;
   const copyIssues: ArenaEvidenceCopyIssue[] = [];
-  if (
-    !outputExposure &&
-    invocation.secretScan.issues.length === 0 &&
-    invocation.inspection.issues.length === 0
-  ) {
-    copyEvidenceFile({
-      source: join(layout.outputDir, ARENA_RESULT_FILE),
-      target: join(layout.root, 'sidecars', 'adapter', ARENA_RESULT_FILE),
-      maxBytes: ARENA_RESULT_MAX_BYTES,
-      ancestors: [layout.outputDir, layout.root],
-      targetAncestors: [
-        layout.root,
-        join(layout.root, 'sidecars'),
-        join(layout.root, 'sidecars', 'adapter'),
-      ],
-    });
-    copyEvidenceFile({
-      source: join(layout.outputDir, ARENA_EVENTS_FILE),
-      target: join(layout.root, 'sidecars', 'adapter', ARENA_EVENTS_FILE),
-      maxBytes: ARENA_EVENTS_MAX_BYTES,
-      ancestors: [layout.outputDir, layout.root],
-      targetAncestors: [
-        layout.root,
-        join(layout.root, 'sidecars'),
-        join(layout.root, 'sidecars', 'adapter'),
-      ],
-    });
-  } else if (outputExposure) {
-    copyIssues.push({
-      path: 'sidecars.adapter',
-      message:
-        'adapter evidence could not be copied intact: output evidence exposed declared credential bytes',
-    });
-  } else if (invocation.secretScan.issues.length > 0) {
-    copyIssues.push({
-      path: 'sidecars.adapter',
-      message:
-        'adapter evidence could not be copied intact: output evidence credential scanning was incomplete',
-    });
-  } else {
-    copyIssues.push({
-      path: 'sidecars.adapter',
-      message:
-        'adapter evidence could not be copied intact: output evidence failed contract validation',
-    });
+  if (adapterEvidenceCopyable(invocation)) copyAdapterOutputEvidence({ layout });
+  else {
+    copyIssues.push({ path: 'sidecars.adapter', message: adapterOmissionMessage(invocation) });
   }
   const issues = [...copyIssues, ...copyActivationEvidence({ layout, secrets })];
   return {
     issues: Object.freeze(issues),
-    credentialExposure: outputExposure || issues.some(issue => issue.credentialExposure === true),
+    credentialExposure:
+      invocation.secretScan.exposedNames.length > 0 ||
+      issues.some(issue => issue.credentialExposure === true),
   };
 }
 
