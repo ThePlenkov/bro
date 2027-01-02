@@ -18,9 +18,11 @@ const RUN_CONTRACT: CliSubContract = {
   flags: {
     '<experimentId>': 'the frozen experiment id',
     '--root <dir>': 'experiments root',
+    '--json': 'machine-readable execution result',
   },
   exits: {
-    1: 'verified bundle, but execution refused until BRO-70.3 wires the repetition executor',
+    0: 'planned attempts executed or retained without unavailable cells',
+    1: 'input/integrity failure or at least one planned attempt unavailable',
     2: 'usage',
   },
 };
@@ -53,8 +55,8 @@ const ABORT_CONTRACT: CliSubContract = {
  *  hotspot on declaration count — a new command belongs in its own
  *  module, the array only collects. */
 export const arenaPlugin = definePlugin({
-  // No `skill` yet: arena execution requires the BRO-70.3 executor;
-  // this command already owns the frozen setup/export/abort surface.
+  // No `skill` yet: the arena surface is an operator measurement control,
+  // not an agent routine to invoke opportunistically.
   name: 'arena',
   group: 'self',
   summary: 'Frozen repeated-measurement arena — setup|run|export|abort',

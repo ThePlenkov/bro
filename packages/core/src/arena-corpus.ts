@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { isArenaArtifactRelativePath } from './arena-adapter.ts';
+import { isRealDirectoryKind } from './arena-bundle.ts';
 import {
   ARENA_TASK_CRITERIA_FILE,
   ARENA_TASK_MAX_BYTES,
@@ -29,7 +30,7 @@ import {
   sortedArenaWireIssues,
   zodArenaIssues,
 } from './arena-wire.ts';
-import { ioLstatKind, ioReadRegularFileBytes } from './io.ts';
+import { ioLstatKind, ioReadDirRawBounded, ioReadRegularFileBytes } from './io.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 
 export const ARENA_CORPUS_FILE = 'arena-corpus.json';
@@ -185,11 +186,89 @@ function readPackageFile(input: {
   }
 }
 
+const TASK_PACKAGE_NAMES = [
+  Buffer.from(ARENA_TASK_CRITERIA_FILE),
+  Buffer.from(ARENA_TASK_PROMPT_FILE),
+].sort(Buffer.compare);
+
+interface TaskPackageDirectoryRows {
+  entries: { name: Buffer; isFile(): boolean }[];
+  overflowed: boolean;
+}
+
+function packageIssue(taskIndex: number, message: string): ArenaIssue {
+  return issue(`tasks.${taskIndex}.package`, message);
+}
+
+function assertPackageDirectoryKind(path: string, taskIndex: number): void {
+  let kind: ReturnType<typeof ioLstatKind>;
+  try {
+    kind = ioLstatKind(path);
+  } catch (error) {
+    invalid([
+      packageIssue(taskIndex, `must be a readable corpus directory: ${(error as Error).message}`),
+    ]);
+  }
+  if (!kind.directory || kind.symbolicLink) {
+    invalid([packageIssue(taskIndex, 'must be a real directory inside the corpus')]);
+  }
+}
+
+function readPackageDirectoryRows(path: string, taskIndex: number): TaskPackageDirectoryRows {
+  try {
+    return ioReadDirRawBounded(path, 3);
+  } catch (error) {
+    invalid([
+      packageIssue(taskIndex, `must be a readable real directory: ${(error as Error).message}`),
+    ]);
+  }
+}
+
+function packageNamesMatch(actual: readonly Buffer[]): boolean {
+  return [
+    actual.length === TASK_PACKAGE_NAMES.length,
+    Buffer.compare(actual[0] ?? Buffer.alloc(0), TASK_PACKAGE_NAMES[0] ?? Buffer.alloc(0)) === 0,
+    Buffer.compare(actual[1] ?? Buffer.alloc(0), TASK_PACKAGE_NAMES[1] ?? Buffer.alloc(0)) === 0,
+  ].every(Boolean);
+}
+
+function exactPackageEntries(rows: TaskPackageDirectoryRows): boolean {
+  const actual = rows.entries.map(row => row.name).sort(Buffer.compare);
+  return [
+    !rows.overflowed,
+    packageNamesMatch(actual),
+    rows.entries.every(row => row.isFile()),
+  ].every(Boolean);
+}
+
+function assertExactTaskPackage(input: {
+  corpusRoot: string;
+  packagePath: string;
+  taskIndex: number;
+}): void {
+  const path = corpusPath({ root: input.corpusRoot, relative: input.packagePath });
+  assertPackageDirectoryKind(path, input.taskIndex);
+  const rows = readPackageDirectoryRows(path, input.taskIndex);
+  if (!exactPackageEntries(rows)) {
+    invalid([
+      packageIssue(
+        input.taskIndex,
+        `must contain exactly the regular files ${ARENA_TASK_CRITERIA_FILE} and ${ARENA_TASK_PROMPT_FILE}`
+      ),
+    ]);
+  }
+}
+
 function materializeTask(input: {
   corpusRoot: string;
   row: ArenaCorpus['tasks'][number];
   index: number;
 }): ArenaCorpusTask {
+  assertExactTaskPackage({
+    corpusRoot: input.corpusRoot,
+    packagePath: input.row.package,
+    taskIndex: input.index,
+  });
   const prompt = readPackageFile({
     corpusRoot: input.corpusRoot,
     packagePath: input.row.package,
@@ -213,6 +292,51 @@ function materializeTask(input: {
   };
 }
 
+function assertRealCorpusDirectory(input: { path: string; pathLabel: string }): void {
+  let kind: ReturnType<typeof ioLstatKind>;
+  try {
+    kind = ioLstatKind(input.path);
+  } catch (error) {
+    invalid([
+      issue(input.pathLabel, `must be a readable corpus directory: ${(error as Error).message}`),
+    ]);
+  }
+  if (!isRealDirectoryKind(kind)) {
+    invalid([issue(input.pathLabel, 'must be a real directory inside the frozen corpus artifact')]);
+  }
+}
+
+function pathKindOrNull(input: { path: string }): ReturnType<typeof ioLstatKind> | null {
+  try {
+    return ioLstatKind(input.path);
+  } catch {
+    return null;
+  }
+}
+
+function assertSelfContainedGitRepository(input: { repositoryDir: string }): void {
+  const gitDir = join(input.repositoryDir, '.git');
+  assertRealCorpusDirectory({ path: gitDir, pathLabel: 'repository/.git' });
+  if (pathKindOrNull({ path: join(gitDir, 'commondir') }) !== null) {
+    invalid([issue('repository/.git/commondir', 'linked worktree gitdirs are not self-contained')]);
+  }
+  const objectsDir = join(gitDir, 'objects');
+  assertRealCorpusDirectory({ path: objectsDir, pathLabel: 'repository/.git/objects' });
+  const infoDir = join(objectsDir, 'info');
+  const infoKind = pathKindOrNull({ path: infoDir });
+  if (infoKind !== null && !isRealDirectoryKind(infoKind)) {
+    invalid([issue('repository/.git/objects/info', 'must be a real directory when present')]);
+  }
+  if (pathKindOrNull({ path: join(infoDir, 'alternates') }) !== null) {
+    invalid([
+      issue(
+        'repository/.git/objects/info/alternates',
+        'object alternates make the frozen corpus depend on objects outside the artifact'
+      ),
+    ]);
+  }
+}
+
 function assertRepository(input: { root: string; relative: string }): string {
   const repositoryDir = corpusPath(input);
   let kind: ReturnType<typeof ioLstatKind>;
@@ -226,6 +350,7 @@ function assertRepository(input: { root: string; relative: string }): string {
   if (!kind.directory || kind.symbolicLink) {
     invalid([issue('repository', 'must be a real directory inside the frozen corpus artifact')]);
   }
+  assertSelfContainedGitRepository({ repositoryDir });
   return repositoryDir;
 }
 

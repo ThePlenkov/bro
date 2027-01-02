@@ -8,24 +8,27 @@
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  abortMarkerSchema,
   ARENA_LEDGER_MAX_BYTES,
-  directoryFacts,
+  abortMarkerSchema,
   isRealDirectoryKind,
   lstatKindOrNull,
   UTF8_FATAL,
 } from './arena-bundle.ts';
 import {
   ARENA_ARMS,
+  ARENA_SCORE_GROUNDINGS,
   ARENA_TERMINAL_CLASSES,
+  arenaTerminalGroundingProblem,
   canonicalRfc8785Json,
+  compareRfc3339Instants,
   isArenaExperimentId,
   isArenaSlug,
 } from './arena-manifest.ts';
-import type { ArenaRunObservation } from './arena-repetition.ts';
-import { sortedArenaWireIssues, zodArenaIssues, type ArenaWireIssue } from './arena-wire.ts';
+import { ARENA_REPETITION_MAX_RUNS, type ArenaRunObservation } from './arena-repetition.ts';
+import { type ArenaWireIssue, sortedArenaWireIssues, zodArenaIssues } from './arena-wire.ts';
 import {
   ioLstatKind,
+  ioReadDirRawBounded,
   ioReadRegularFileBytes,
   ioWriteBytesIfAbsent,
   ioWritePrivateTextAtomic,
@@ -77,6 +80,9 @@ const ledgerSchema = z.looseObject({
   artifactRefs: artifactRefsSchema,
   finishedAt: rfc3339Schema.optional(),
   terminalClass: z.enum(ARENA_TERMINAL_CLASSES).optional(),
+  outcome: z.enum(['pass', 'partial', 'fail']).nullable().optional(),
+  verificationGrounded: z.boolean().optional(),
+  grounding: z.enum(ARENA_SCORE_GROUNDINGS).optional(),
 });
 
 export type ArenaLedgerRow = z.output<typeof ledgerSchema> & Record<string, unknown>;
@@ -104,6 +110,65 @@ function decodeLedger(input: { bytes: Buffer; path: string }): unknown {
   }
 }
 
+type LedgerTerminalClass = NonNullable<ArenaLedgerRow['terminalClass']>;
+
+const ABSENT_OUTCOMES: readonly unknown[] = [undefined, null];
+
+function outcomeAbsent(outcome: unknown): boolean {
+  return ABSENT_OUTCOMES.includes(outcome);
+}
+
+function noncompletionOutcomeProblem(outcome: unknown): string | null {
+  return outcomeAbsent(outcome) ? null : 'invalid noncompletions cannot carry an outcome';
+}
+
+const TERMINAL_OUTCOME_RULES: Record<LedgerTerminalClass, (outcome: unknown) => string | null> = {
+  completed: outcome =>
+    outcomeAbsent(outcome)
+      ? 'completed requires the exact verification- or judge-produced outcome'
+      : null,
+  timeout: outcome =>
+    outcome === 'fail' ? null : 'timeout must be scored fail without verification',
+  aborted: noncompletionOutcomeProblem,
+  infrastructure_error: noncompletionOutcomeProblem,
+  interrupted_infrastructure_error: noncompletionOutcomeProblem,
+  verification_infrastructure_error: noncompletionOutcomeProblem,
+};
+
+function terminalOutcomeProblem(input: {
+  terminalClass: LedgerTerminalClass;
+  outcome: unknown;
+}): string | null {
+  return TERMINAL_OUTCOME_RULES[input.terminalClass](input.outcome);
+}
+
+function optionalIssue(problem: string | null, path: string): ArenaWireIssue[] {
+  return problem === null ? [] : [issue(path, problem)];
+}
+
+function terminalOutcomeIssues(row: ArenaLedgerRow): ArenaWireIssue[] {
+  const terminalClass = row.terminalClass;
+  if (terminalClass === undefined) return [];
+  const outcome = Object.getOwnPropertyDescriptor(row, 'outcome')?.value;
+  const outcomeProblem = terminalOutcomeProblem({ terminalClass, outcome });
+  const groundingProblem = arenaTerminalGroundingProblem({
+    terminalClass,
+    ...(row.grounding === undefined ? {} : { grounding: row.grounding }),
+    ...(row.verificationGrounded === undefined
+      ? {}
+      : { verificationGrounded: row.verificationGrounded }),
+  });
+  const timestampProblem =
+    compareRfc3339Instants({ left: row.finishedAt ?? row.startedAt, right: row.startedAt }) < 0
+      ? 'must not precede startedAt'
+      : null;
+  return sortedArenaWireIssues([
+    ...optionalIssue(outcomeProblem, 'outcome'),
+    ...optionalIssue(groundingProblem, 'grounding'),
+    ...optionalIssue(timestampProblem, 'finishedAt'),
+  ]);
+}
+
 function parseLedgerValue(input: { value: unknown; path: string }): ArenaLedgerRow {
   const { value, path } = input;
   const parsed = ledgerSchema.safeParse(value);
@@ -116,7 +181,16 @@ function parseLedgerValue(input: { value: unknown; path: string }): ArenaLedgerR
   if (Object.hasOwn(parsed.data, 'terminalClass') && parsed.data.finishedAt === undefined) {
     evidenceInvalid({ path, message: 'terminal rows require finishedAt' });
   }
-  return parsed.data as ArenaLedgerRow;
+  const row = parsed.data as ArenaLedgerRow;
+  const terminalIssues = terminalOutcomeIssues(row);
+  if (terminalIssues.length > 0) {
+    evidenceInvalid({
+      path,
+      message: 'terminal row violates outcome or grounding provenance',
+      issues: terminalIssues,
+    });
+  }
+  return row;
 }
 
 /** Read one ledger if present. Missing ledgers are represented by null; a
@@ -149,30 +223,51 @@ function observationFor(row: ArenaLedgerRow): ArenaRunObservation {
 /** Scan append-only run roots into reconciliation observations. Unplanned
  *  rows remain observations too; reconciliation reports them as foreign
  *  evidence rather than deleting or folding them into a cell. */
+function scanEntryName(bytes: Buffer, path: string): string {
+  try {
+    return UTF8_FATAL.decode(bytes);
+  } catch {
+    evidenceInvalid({ path, message: 'contains a non-UTF-8 filename' });
+  }
+}
+
 export function scanArenaRunEvidence(runsRoot: string): ArenaRunEvidenceScan {
   const observations: ArenaRunObservation[] = [];
   const ledgerlessRunIds: string[] = [];
-  for (const entry of directoryFacts({ path: runsRoot })) {
-    if (!entry.directory)
+  // The repetition protocol itself materializes at most 100k attempts. A run
+  // root beyond that bound is foreign evidence, so scanning may stop there
+  // rather than materializing unbounded attacker-controlled names in memory.
+  const materialized = ioReadDirRawBounded(runsRoot, ARENA_REPETITION_MAX_RUNS);
+  if (materialized.overflowed) {
+    evidenceInvalid({
+      path: runsRoot,
+      message: `runs root exceeds the ${ARENA_REPETITION_MAX_RUNS} entry bound`,
+    });
+  }
+  for (const entry of materialized.entries.sort((left, right) =>
+    Buffer.compare(left.name, right.name)
+  )) {
+    const name = scanEntryName(entry.name, runsRoot);
+    if (!entry.isDirectory())
       evidenceInvalid({
-        path: join(runsRoot, entry.name),
+        path: join(runsRoot, name),
         message: 'runs root may contain only directories',
       });
-    const runRoot = join(runsRoot, entry.name);
+    const runRoot = join(runsRoot, name);
     const kind = ioLstatKind(runRoot);
     if (!isRealDirectoryKind(kind))
       evidenceInvalid({ path: runRoot, message: 'must be a real contained directory' });
-    if (!isArenaSlug(entry.name))
+    if (!isArenaSlug(name))
       evidenceInvalid({ path: runRoot, message: 'run root name must be a valid run id' });
     const ledger = readArenaRunLedger(runRoot);
     if (ledger === null) {
-      ledgerlessRunIds.push(entry.name);
+      ledgerlessRunIds.push(name);
       continue;
     }
-    if (ledger.row.runId !== entry.name) {
+    if (ledger.row.runId !== name) {
       evidenceInvalid({
         path: ledger.path,
-        message: `ledger runId must match its run root ${entry.name}`,
+        message: `ledger runId must match its run root ${name}`,
       });
     }
     observations.push(observationFor(ledger.row));
@@ -181,7 +276,13 @@ export function scanArenaRunEvidence(runsRoot: string): ArenaRunEvidenceScan {
 }
 
 function canonicalLedgerText(row: Record<string, unknown>): string {
-  return `${canonicalRfc8785Json(row as Parameters<typeof canonicalRfc8785Json>[0])}\n`;
+  const text = `${canonicalRfc8785Json(row as Parameters<typeof canonicalRfc8785Json>[0])}\n`;
+  if (Buffer.byteLength(text, 'utf8') > ARENA_LEDGER_MAX_BYTES) {
+    throw new ArenaRunEvidenceError('arena run ledger exceeds the persisted byte bound', [
+      issue('ledger.json', `serialized ledger exceeds ${ARENA_LEDGER_MAX_BYTES} bytes`),
+    ]);
+  }
+  return text;
 }
 
 /** Publish the adapter-start claim exactly once. The caller invokes the
@@ -228,6 +329,24 @@ function identityIssues(current: ArenaLedgerRow, start: Record<string, unknown>)
   );
 }
 
+function assertTerminalPayloadIdentity(input: {
+  terminal: Record<string, unknown>;
+  ledgerPath: string;
+}): void {
+  const issues = LEDGER_IDENTITY_KEYS.flatMap(key =>
+    Object.hasOwn(input.terminal, key)
+      ? [issue(key, 'terminal payload must not rewrite start-ledger identity')]
+      : []
+  );
+  if (issues.length > 0) {
+    evidenceInvalid({
+      path: input.ledgerPath,
+      message: 'terminal payload contains start-owned identity keys',
+      issues: sortedArenaWireIssues(issues),
+    });
+  }
+}
+
 /** Atomically complete one start row. Identity preservation is validated
  *  before replacement, so terminal scoring can append facts but cannot
  *  repair or rewrite the attempt's identity, start time, or artifact pins. */
@@ -251,20 +370,36 @@ export function terminalizeArenaLedger(input: {
       issues: sortedArenaWireIssues(issues),
     });
   }
+  assertTerminalPayloadIdentity({ terminal: input.terminal, ledgerPath: ledger.path });
   const merged = { ...ledger.row, ...input.terminal };
+  // Validate before replacement: a rejected transition must leave the
+  // existing start row intact rather than persist malformed evidence.
+  const parsed = parseLedgerValue({ value: merged, path: ledger.path });
   ioWritePrivateTextAtomic({ path: ledger.path, content: canonicalLedgerText(merged) });
-  return parseLedgerValue({ value: merged, path: ledger.path });
+  return parsed;
+}
+
+function abortMarkerAncestorsReal(runRoot: string): boolean {
+  try {
+    return [runRoot, join(runRoot, 'sidecars'), join(runRoot, 'sidecars', 'control')].every(path =>
+      isRealDirectoryKind(ioLstatKind(path))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** True only for a schema-valid abort marker naming exactly this experiment
- *  and run. Malformed or foreign markers are not authoritative intervention
- *  evidence and therefore cannot stop a process by accident. */
+ *  and run. The marker's ancestor chain must be executor-owned real
+ *  directories: following an attacker rebound sidecar/control symlink would
+ *  let foreign content masquerade as an explicit operator intervention. */
 export function validArenaAbortMarker(input: {
   runRoot: string;
   experimentId: string;
   runId: string;
 }): boolean {
   if (!isArenaExperimentId(input.experimentId)) return false;
+  if (!abortMarkerAncestorsReal(input.runRoot)) return false;
   const path = join(input.runRoot, 'sidecars', 'control', 'abort.json');
   try {
     const bytes = ioReadRegularFileBytes(path, { maxBytes: 64 * 1024 }).bytes;

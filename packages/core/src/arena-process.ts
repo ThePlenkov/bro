@@ -99,12 +99,23 @@ export interface ArenaProcessAbortControl {
   pollMs?: number;
 }
 
+function boundedAbortPollMs(control: ArenaProcessAbortControl): number {
+  const requested = control.pollMs ?? 100;
+  if (!Number.isFinite(requested) || requested <= 0) return 100;
+  // Node collapses timeouts above the signed 32-bit platform bound to one
+  // millisecond. Clamp before handing the interval to libuv, and keep a
+  // small floor so an erroneous caller cannot turn abort supervision into
+  // a busy loop.
+  return Math.min(Math.max(10, requested), ARENA_PROCESS_TIMEOUT_MAX_MS);
+}
+
 function waitForAbort(control: ArenaProcessAbortControl): {
   promise: Promise<'abort'>;
   cancel(): void;
 } {
   let timer: NodeJS.Timeout | undefined;
   let cancelled = false;
+  const pollMs = boundedAbortPollMs(control);
   const promise = new Promise<'abort'>(resolve => {
     const poll = (): void => {
       if (cancelled) return;
@@ -118,7 +129,7 @@ function waitForAbort(control: ArenaProcessAbortControl): {
         resolve('abort');
         return;
       }
-      timer = setTimeout(poll, control.pollMs ?? 100);
+      timer = setTimeout(poll, pollMs);
     };
     poll();
   });
@@ -136,7 +147,9 @@ type ArenaProtocolWaitWinner = { completion: ArenaProcessCompletion } | 'timeout
 function waitForTimeout(timeoutMs: number): { promise: Promise<'timeout'>; cancel(): void } {
   let timer: NodeJS.Timeout | undefined;
   const promise = new Promise<'timeout'>(resolve => {
-    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    timer = setTimeout(() => {
+      resolve('timeout');
+    }, timeoutMs);
   });
   return {
     promise,

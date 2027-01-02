@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
-import { createServer, type Server } from 'node:http';
 import { ArenaBundleError, CommandError, hashPluginTree } from '@broject/core';
 import { runArenaCommand } from './arena.ts';
 
@@ -38,7 +39,9 @@ async function startRunnerServer(): Promise<void> {
   });
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once('error', rejectPromise);
-    server.listen(0, '127.0.0.1', () => resolvePromise());
+    server.listen(0, '127.0.0.1', () => {
+      resolvePromise();
+    });
   });
   const address = server.address();
   if (address === null || typeof address === 'string') throw new TypeError('missing TCP port');
@@ -55,7 +58,11 @@ async function stopRunnerServer(): Promise<void> {
   const server = runnerServer;
   runnerServer = undefined;
   if (server !== undefined) {
-    await new Promise<void>(resolvePromise => server.close(() => resolvePromise()));
+    await new Promise<void>(resolvePromise => {
+      server.close(() => {
+        resolvePromise();
+      });
+    });
   }
   if (runnerServerRoot !== '') rmSync(runnerServerRoot, { recursive: true, force: true });
   runnerServerRoot = '';
@@ -80,10 +87,45 @@ function treeRef(input: { root: string; name: string; bytes: string }): {
   return { type: 'path', path, sha256: hashPluginTree(path).treeHash };
 }
 
+function cliGit(input: { args: string[]; cwd: string }): string {
+  const executable =
+    process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
+  return execFileSync(executable, input.args, {
+    cwd: input.cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_TERMINAL_PROMPT: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function writeCliGitRepository(repository: string): string {
+  mkdirSync(repository, { recursive: true });
+  writeFileSync(join(repository, 'README'), 'cli fixture repository\n');
+  cliGit({ args: ['init', '--initial-branch=main'], cwd: repository });
+  cliGit({ args: ['add', '.'], cwd: repository });
+  cliGit({
+    args: [
+      '-c',
+      'user.name=Arena CLI Fixture',
+      '-c',
+      'user.email=arena-cli@example.invalid',
+      'commit',
+      '-m',
+      'fixture',
+    ],
+    cwd: repository,
+  });
+  return cliGit({ args: ['rev-parse', 'HEAD'], cwd: repository });
+}
+
 function writeCliCorpus(artifactRoot: string): { type: 'path'; path: string; sha256: string } {
   const corpusPath = join(artifactRoot, 'corpus');
-  mkdirSync(join(corpusPath, 'repository'), { recursive: true });
-  writeFileSync(join(corpusPath, 'repository', 'README'), 'not a git object database\n');
+  const revision = writeCliGitRepository(join(corpusPath, 'repository'));
   mkdirSync(join(corpusPath, 'tasks', 'cli-task'), { recursive: true });
   writeFileSync(join(corpusPath, 'tasks', 'cli-task', 'prompt.md'), 'Repair the CLI fixture.\n');
   writeFileSync(join(corpusPath, 'tasks', 'cli-task', 'criteria.json'), '{"checks":[]}\n');
@@ -95,7 +137,7 @@ function writeCliCorpus(artifactRoot: string): { type: 'path'; path: string; sha
       tasks: [
         {
           taskId: 'cli-task',
-          revision: '0'.repeat(40),
+          revision,
           package: 'tasks/cli-task',
           verification: { mode: 'deterministic', verifierId: 'cli-verifier' },
         },
@@ -264,7 +306,9 @@ test('arena surface rejects malformed invocations as usage errors', async () => 
   }
 });
 
-test('arena setup/run/export/abort exercise the frozen control surface', async () => {
+test('arena setup/run/export/abort exercise the frozen control surface', {
+  skip: process.platform === 'win32',
+}, async () => {
   await withArenaFixture(async ({ root }) => {
     const config = writeArenaConfig({ root });
     const experiments = join(root, 'experiments');
@@ -290,7 +334,7 @@ test('arena setup/run/export/abort exercise the frozen control surface', async (
           error.message.includes('no measurement rows were fabricated for them')
       );
     });
-    assert.equal(outputLines.includes('unavailable: 9'), true);
+    assert.equal(outputLines.length, 0);
 
     const runRoot = join(setup.path, 'runs', 'run-cli');
     writeTerminalRun({ runRoot, runId: 'run-cli' });

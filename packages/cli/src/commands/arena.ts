@@ -133,6 +133,21 @@ async function runSetup(invocation: ParsedArenaInvocation): Promise<void> {
 async function runExecutionGate(invocation: ParsedArenaInvocation): Promise<void> {
   const experimentId = invocation.positional[0] as string;
   const result = await executeArenaExperiment({ experimentId, ...optionsFor(invocation) });
+  const unavailableLines = result.unavailable
+    .slice(0, 20)
+    .map(row => `unavailable ${row.runId ?? 'unknown'}: ${row.code} ${row.path}: ${row.message}`);
+  if (result.unavailableRuns > 0) {
+    const additional =
+      result.unavailable.length > 20
+        ? `; additional unavailable diagnostics: ${result.unavailable.length - 20}`
+        : '';
+    throw new CommandError(
+      `arena run refused ${result.unavailableRuns} planned attempt(s) as unavailable; ` +
+        'no measurement rows were fabricated for them. ' +
+        `Diagnostics: ${unavailableLines.join('; ')}${additional}`,
+      { kind: 'runtime', code: EXIT.error }
+    );
+  }
   emitResult(invocation, result, [
     `experiment: ${result.experimentId}`,
     `planned runs: ${result.plannedRuns}`,
@@ -140,20 +155,7 @@ async function runExecutionGate(invocation: ParsedArenaInvocation): Promise<void
     `terminal retained: ${result.retainedTerminalRuns}`,
     `interrupted recovered: ${result.recoveredInterruptedRuns}`,
     `unavailable: ${result.unavailableRuns}`,
-    ...result.unavailable
-      .slice(0, 20)
-      .map(row => `unavailable ${row.runId ?? 'unknown'}: ${row.code} ${row.path}: ${row.message}`),
-    ...(result.unavailable.length > 20
-      ? [`additional unavailable diagnostics: ${result.unavailable.length - 20}`]
-      : []),
   ]);
-  if (result.unavailableRuns > 0) {
-    throw new CommandError(
-      `arena run refused ${result.unavailableRuns} planned attempt(s) as unavailable; ` +
-        'no measurement rows were fabricated for them. Inspect the structured result diagnostics.',
-      { kind: 'runtime', code: EXIT.error }
-    );
-  }
 }
 
 function runExport(invocation: ParsedArenaInvocation): void {

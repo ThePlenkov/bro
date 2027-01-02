@@ -14,8 +14,8 @@ import {
   isArenaArtifactRelativePath,
   readArenaAdapterArtifact,
 } from './arena-adapter.ts';
-import type { ArenaCorpusTask } from './arena-corpus.ts';
 import { inspectArenaContainedPath } from './arena-artifact.ts';
+import type { ArenaCorpusTask } from './arena-corpus.ts';
 import {
   ARENA_TREATMENT_LAUNCHER,
   arenaAdapterSecrets,
@@ -23,8 +23,8 @@ import {
   arenaNetworkEligibilityIssues,
   readArenaTreatmentMetadata,
 } from './arena-isolation.ts';
-import { arenaInfrastructureExecutable } from './arena-process.ts';
 import type { ArenaExperimentManifest } from './arena-manifest.ts';
+import { arenaInfrastructureExecutable } from './arena-process.ts';
 import type { ArenaPlannedRun } from './arena-repetition.ts';
 import type { ArenaVerdict } from './arena-scoring.ts';
 import type { ArenaWireIssue } from './arena-wire.ts';
@@ -104,6 +104,46 @@ function executableFile(path: string): boolean {
   }
 }
 
+function artifactLineageProblem(input: {
+  bundlePath: string;
+  artifactPath: string;
+}): string | null {
+  if (!isArenaArtifactRelativePath(input.artifactPath)) {
+    return 'artifact path must remain a relative path inside the frozen bundle';
+  }
+  let cursor = input.bundlePath;
+  for (const component of input.artifactPath.split('/')) {
+    cursor = join(cursor, component);
+    try {
+      const kind = ioLstatKind(cursor);
+      if (kind.symbolicLink || !kind.directory) {
+        return 'artifact path lineage must remain real directories inside the frozen bundle';
+      }
+    } catch {
+      return 'artifact path lineage is missing or inaccessible';
+    }
+  }
+  return null;
+}
+
+function assertArtifactLineage(input: {
+  bundlePath: string;
+  artifactPath: string;
+  path: string;
+  code: string;
+  run: ArenaPlannedRun;
+}): void {
+  const problem = artifactLineageProblem(input);
+  if (problem !== null) {
+    unavailable({
+      code: input.code,
+      path: input.path,
+      message: problem,
+      run: input.run,
+    });
+  }
+}
+
 function adapterPreflight(input: {
   bundlePath: string;
   manifest: ArenaExperimentManifest;
@@ -121,6 +161,13 @@ function adapterPreflight(input: {
     });
   }
   const root = join(input.bundlePath, ...record.adapter.path.split('/'));
+  assertArtifactLineage({
+    bundlePath: input.bundlePath,
+    artifactPath: record.adapter.path,
+    path: 'agentEnvironments.adapter.path',
+    code: 'arena.adapter_unavailable',
+    run: input.run,
+  });
   try {
     const adapter = readArenaAdapterArtifact(root);
     if (adapter.metadata.kind !== input.run.adapterKind) {
@@ -146,22 +193,42 @@ function adapterPreflight(input: {
   }
 }
 
+function manifestedToolchainPath(input: { bundlePath: string; entryPath: string }): string {
+  if (isAbsolute(input.entryPath)) return input.entryPath;
+  if (!isArenaArtifactRelativePath(input.entryPath)) return '';
+  return join(input.bundlePath, 'inputs', 'runner', ...input.entryPath.split('/'));
+}
+
+function toolchainPathProblem(input: { path: string }): string | null {
+  const { path } = input;
+  if (path.includes('\0')) return 'manifested toolchain PATH entry cannot be represented in PATH';
+  if (path.includes(delimiter)) {
+    return 'manifested toolchain PATH entry cannot be represented in PATH';
+  }
+  if (path === '') return 'manifested toolchain PATH entry is not an available directory';
+  try {
+    if (ioPathKind(path) !== 'directory') {
+      return 'manifested toolchain PATH entry is not an available directory';
+    }
+  } catch {
+    return 'manifested toolchain PATH entry is not an available directory';
+  }
+  return null;
+}
+
 function toolchainPaths(input: {
   bundlePath: string;
   manifest: ArenaExperimentManifest;
   run: ArenaPlannedRun;
 }): string[] {
   return input.manifest.processToolchain.entries.map((entry, index) => {
-    const path = isAbsolute(entry.path)
-      ? entry.path
-      : isArenaArtifactRelativePath(entry.path)
-        ? join(input.bundlePath, 'inputs', 'runner', ...entry.path.split('/'))
-        : '';
-    if (path === '' || ioPathKind(path) !== 'directory') {
+    const path = manifestedToolchainPath({ bundlePath: input.bundlePath, entryPath: entry.path });
+    const problem = toolchainPathProblem({ path });
+    if (problem !== null) {
       unavailable({
         code: 'arena.toolchain_unavailable',
         path: `processToolchain.entries.${index}.path`,
-        message: 'manifested toolchain PATH entry is not an available directory',
+        message: problem,
         run: input.run,
       });
     }
@@ -262,6 +329,14 @@ function assertTreatmentSupportsAdapter(
   metadata: ReturnType<typeof readArenaTreatmentMetadata>,
   run: ArenaPlannedRun
 ): void {
+  if (metadata.arm !== run.arm) {
+    unavailable({
+      code: 'arena.treatment_unavailable',
+      path: 'arm',
+      message: 'treatment metadata arm does not match the planned arm',
+      run,
+    });
+  }
   if (metadata.supportedAdapterKinds.includes(run.adapterKind)) return;
   unavailable({
     code: 'arena.treatment_unavailable',
@@ -302,16 +377,24 @@ function treatmentPreflight(input: {
   run: ArenaPlannedRun;
 }): string | null {
   if (input.run.arm === 'bare') return null;
+  const row = input.manifest.treatments.find(treatment => treatment.arm === input.run.arm);
   const root = treatmentArtifactPath(input);
+  assertArtifactLineage({
+    bundlePath: input.bundlePath,
+    artifactPath: row?.artifact?.path ?? '',
+    path: `treatments.${input.run.arm}.artifact.path`,
+    code: 'arena.treatment_unavailable',
+    run: input.run,
+  });
   readTreatmentAvailability(root, input.run);
   return root;
 }
 
-function gitCommitExists(repositoryDir: string, revision: string): boolean {
+function gitCommitExists(input: { repositoryDir: string; revision: string }): boolean {
   try {
     const result = spawnSync(
       arenaInfrastructureExecutable('git'),
-      ['-C', repositoryDir, 'cat-file', '-e', `${revision}^{commit}`],
+      ['-C', input.repositoryDir, 'cat-file', '-e', `${input.revision}^{commit}`],
       {
         shell: false,
         stdio: ['ignore', 'ignore', 'pipe'],
@@ -365,7 +448,7 @@ function taskPreflight(input: {
       )
     );
   }
-  if (!gitCommitExists(input.repositoryDir, input.task.revision)) {
+  if (!gitCommitExists({ repositoryDir: input.repositoryDir, revision: input.task.revision })) {
     unavailable({
       code: 'arena.revision_unavailable',
       path: 'revision',
@@ -393,6 +476,13 @@ function verifierPreflight(input: {
     });
   }
   const root = join(input.bundlePath, ...record.artifact.path.split('/'));
+  assertArtifactLineage({
+    bundlePath: input.bundlePath,
+    artifactPath: record.artifact.path,
+    path: 'verifiers.artifact.path',
+    code: 'arena.verifier_unavailable',
+    run: input.run,
+  });
   const state = inspectArenaContainedPath(root, 'verify');
   if ([state.missing, state.symlink, !state.regularFile].some(Boolean)) {
     unavailable({

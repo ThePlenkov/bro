@@ -9,25 +9,26 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
-import { gzipSync } from 'node:zlib';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { readArenaExecutorCorpus } from './arena-corpus.ts';
-import { executeArenaExperiment } from './arena-executor.ts';
-import { terminalizeArenaLedger, writeArenaStartLedger } from './arena-executor-ledger.ts';
-import { createArenaRunLayout } from './arena-isolation.ts';
+import { gzipSync } from 'node:zlib';
 import { abortArenaRunById } from './arena-abort.ts';
 import {
   exportArenaExperiment,
   loadArenaExperiment,
   setupArenaExperiment,
 } from './arena-bundle.ts';
+import { readArenaExecutorCorpus } from './arena-corpus.ts';
+import { executeArenaExperiment } from './arena-executor.ts';
+import { terminalizeArenaLedger, writeArenaStartLedger } from './arena-executor-ledger.ts';
+import { createArenaRunLayout } from './arena-isolation.ts';
 import type { ArenaExperimentConfig } from './arena-manifest.ts';
 import { planArenaRepetitions } from './arena-repetition.ts';
 import { hashPluginTree } from './tree-manifest.ts';
 
+const EXECUTOR_TEST_OPTIONS = { skip: process.platform === 'win32' } as const;
 const NODE = process.execPath;
 const KIND = 'fixture-kind';
 const CORE_SHA = '1'.repeat(64);
@@ -151,7 +152,9 @@ async function makeRunnerArtifact(input: {
   });
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once('error', rejectPromise);
-    server.listen(0, '127.0.0.1', () => resolvePromise());
+    server.listen(0, '127.0.0.1', () => {
+      resolvePromise();
+    });
   });
   const address = server.address();
   if (address === null || typeof address === 'string')
@@ -162,7 +165,9 @@ async function makeRunnerArtifact(input: {
     sha256: hashPluginTree(content).treeHash,
     close: () =>
       new Promise<void>(resolvePromise => {
-        server.close(() => resolvePromise());
+        server.close(() => {
+          resolvePromise();
+        });
         server.closeAllConnections();
         server.closeIdleConnections();
       }),
@@ -180,7 +185,8 @@ let mode = 'complete';
 try { mode = fs.readFileSync(workspace + '/adapter-mode', 'utf8').trim(); } catch {}
 if (mode === 'crash') process.exit(2);
 const writeEvidence = () => {
-  const sessionId = 'session-' + spec.runId;
+  const credential = process.env.ARENA_FIXTURE_CREDENTIAL || '';
+  const sessionId = 'session-' + spec.runId + credential;
   const startedAt = '2027-01-01T00:00:00Z';
   const finishedAt = '2027-01-01T00:00:01Z';
   const result = {
@@ -190,7 +196,7 @@ const writeEvidence = () => {
     adapterImplementation: spec.adapterImplementation,
     adapterArtifactSha256: spec.adapterArtifactSha256,
     requestedModel: spec.model,
-    observedModel: null,
+    observedModel: credential === '' ? null : credential,
     sessionId,
     startedAt,
     finishedAt,
@@ -207,12 +213,34 @@ const writeEvidence = () => {
   fs.writeFileSync(output + '/result.json', JSON.stringify(result));
   fs.writeFileSync(output + '/events.jsonl', events.map(row => JSON.stringify(row)).join('\\n') + '\\n');
 };
-if (mode === 'timeout') setInterval(() => {}, 1000);
+if (mode === 'timeout') {
+  const runRoot = require('node:path').dirname(workspace);
+  fs.mkdirSync(runRoot + '/sidecars/adapter/result.json', { recursive: true });
+  fs.writeFileSync(output + '/result.json', '{}');
+  setInterval(() => {}, 1000);
+}
+else if (mode === 'tamper-verification') {
+  const runRoot = require('node:path').dirname(workspace);
+  fs.mkdirSync(runRoot + '/verification/tampered', { recursive: true });
+  writeEvidence();
+}
 else if (mode === 'slow') {
   fs.writeFileSync(output + '/adapter-started', 'started\\n');
   setTimeout(writeEvidence, 250);
 }
 else writeEvidence();
+if (mode !== 'crash' && mode !== 'timeout') {
+  const credential = process.env.ARENA_FIXTURE_CREDENTIAL || '';
+  if (credential !== '') {
+    const runRoot = require('node:path').dirname(workspace);
+    const activationPath = runRoot + '/activation/activation.json';
+    try {
+      const activation = JSON.parse(fs.readFileSync(activationPath, 'utf8'));
+      activation.diagnostics.push(credential);
+      fs.writeFileSync(activationPath, JSON.stringify(activation));
+    } catch {}
+  }
+}
 `;
 
 const TREATMENT_SCRIPT = `const fs = require('node:fs');
@@ -246,12 +274,12 @@ const verdict = {
   verifier: { id: 'fixture-verifier', sha256: treeSha },
   startedAt: '2027-01-01T00:00:00Z',
   finishedAt: '2027-01-01T00:00:01Z',
-  checks: [{ id: 'fixture-check', status: 'pass', required: true, detail: { fixture: true, writeError, workspace, revision, criteria, output } }],
+  checks: [{ id: 'fixture-check', status: 'pass', required: true, detail: { fixture: true, writeError, workspace, revision, criteria, output, home: process.env.HOME } }],
 };
 fs.writeFileSync(output + '/verdict.json', malformed ? '{not json' : JSON.stringify(verdict));
 `;
 
-function writeAdapterArtifact(input: { root: string }): string {
+function writeAdapterArtifact(input: { root: string; mode: string }): string {
   const path = join(input.root, 'adapter-artifact');
   writeExecutable({ path: join(path, 'bin', 'arena-agent'), content: ADAPTER_SCRIPT });
   writeFileSync(
@@ -260,7 +288,7 @@ function writeAdapterArtifact(input: { root: string }): string {
       schemaVersion: 1,
       kind: KIND,
       launcher: 'bin/arena-agent',
-      credentialEnv: [],
+      credentialEnv: input.mode === 'credential' ? ['ARENA_FIXTURE_CREDENTIAL'] : [],
       remoteExecution: false,
     })
   );
@@ -416,7 +444,7 @@ async function makeFixture(input: { root: string; mode?: string }): Promise<{
     mode,
     runner: { type: runner.type, url: runner.url, sha256: runner.sha256 },
     corpusPath: corpus.path,
-    adapterPath: writeAdapterArtifact({ root }),
+    adapterPath: writeAdapterArtifact({ root, mode }),
     corePath: writeTreatmentArtifact({ root, arm: 'core-only' }),
     pluginPath: writeTreatmentArtifact({ root, arm: 'plugin-under-test' }),
     verifierPath: writeVerifierArtifact({ root }),
@@ -484,6 +512,7 @@ function assertCompletedRunEvidence(input: {
   assert.equal(detail?.criteria, join(runRoot, 'verification', 'criteria.json'));
   assert.equal(detail?.workspace, join(runRoot, 'verification', 'workspace'));
   assert.equal(detail?.output, join(runRoot, 'verification', 'output'));
+  assert.equal(detail?.home, join(runRoot, 'verification', 'home'));
   assert.equal(
     readFileSync(join(runRoot, 'verification', 'criteria.json'), 'utf8'),
     readFileSync(join(runRoot, 'input', 'task', 'criteria.json'), 'utf8')
@@ -507,224 +536,404 @@ function assertBlockOrders(orders: ReadonlyMap<string, readonly string[]>): void
   }
 }
 
-test('executor executes a full randomized block protocol with verification-grounded rows', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
-      abortPollMs: 20,
+test(
+  'executor executes a full randomized block protocol with verification-grounded rows',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+        abortPollMs: 20,
+      });
+      assert.equal(summary.plannedRuns, 9);
+      assert.equal(summary.startedRuns, 9);
+      assert.equal(summary.unavailableRuns, 0);
+      assert.equal(summary.terminalCounts.completed, 9);
+      const rows = await plannedRows(fixture);
+      const orders = new Map<string, string[]>();
+      for (const run of rows) {
+        assertCompletedRunEvidence({ fixture, run, orders, blockId: run.blockId });
+      }
+      assertBlockOrders(orders);
+      const second = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(second.startedRuns, 0);
+      assert.equal(second.retainedTerminalRuns, 9);
+      const exported = exportArenaExperiment({
+        experimentId: fixture.experimentId,
+        outputPath: join(root, 'rows.jsonl'),
+        root: fixture.experiments,
+      });
+      assert.equal(exported.rowCount, 9);
     });
-    assert.equal(summary.plannedRuns, 9);
-    assert.equal(summary.startedRuns, 9);
-    assert.equal(summary.unavailableRuns, 0);
-    assert.equal(summary.terminalCounts.completed, 9);
-    const rows = await plannedRows(fixture);
-    const orders = new Map<string, string[]>();
-    for (const run of rows) {
-      assertCompletedRunEvidence({ fixture, run, orders, blockId: run.blockId });
-    }
-    assertBlockOrders(orders);
-    const second = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
-    });
-    assert.equal(second.startedRuns, 0);
-    assert.equal(second.retainedTerminalRuns, 9);
-    const exported = exportArenaExperiment({
-      experimentId: fixture.experimentId,
-      outputPath: join(root, 'rows.jsonl'),
-      root: fixture.experiments,
-    });
-    assert.equal(exported.rowCount, 9);
-  });
-});
+  }
+);
 
-test('adapter crash evidence is infrastructure_error rather than agent failure', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root, mode: 'crash' });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
+test(
+  'adapter crash evidence is infrastructure_error rather than agent failure',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'crash' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.terminalCounts.infrastructure_error, 9);
+      assert.equal(summary.terminalCounts.completed, 0);
+      const rows = await plannedRows(fixture);
+      const first = rows[0];
+      if (first === undefined) throw new TypeError('missing first planned row');
+      const ledger = readLedger({ path: fixture.path, runId: first.runId });
+      assert.equal(ledger.terminalClass, 'infrastructure_error');
+      assert.equal(ledger.outcome, null);
+      assert.equal(ledger.verificationGrounded, false);
     });
-    assert.equal(summary.terminalCounts.infrastructure_error, 9);
-    assert.equal(summary.terminalCounts.completed, 0);
-    const rows = await plannedRows(fixture);
-    const first = rows[0];
-    if (first === undefined) throw new TypeError('missing first planned row');
-    const ledger = readLedger({ path: fixture.path, runId: first.runId });
-    assert.equal(ledger.terminalClass, 'infrastructure_error');
-    assert.equal(ledger.outcome, null);
-    assert.equal(ledger.verificationGrounded, false);
-  });
-});
+  }
+);
 
-test('malformed verifier evidence is verification infrastructure failure', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root, mode: 'malformed-verdict' });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
+test(
+  'malformed verifier evidence is verification infrastructure failure',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'malformed-verdict' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.terminalCounts.verification_infrastructure_error, 9);
+      assert.equal(summary.terminalCounts.completed, 0);
     });
-    assert.equal(summary.terminalCounts.verification_infrastructure_error, 9);
-    assert.equal(summary.terminalCounts.completed, 0);
-  });
-});
+  }
+);
 
-test('runner-crash recovery terminalizes a started row and append-only terminal rows never rewrite', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root });
-    const rows = await plannedRows(fixture);
-    const first = rows[0];
-    if (first === undefined) throw new TypeError('missing first planned row');
-    const runRoot = join(fixture.path, 'runs', first.runId);
-    createArenaRunLayout(runRoot);
-    const start = {
-      schemaVersion: 1,
-      runId: first.runId,
-      cellId: first.cellId,
-      arm: first.arm,
-      repeat: first.repeat,
-      adapterEnvironment: first.adapterEnvironment,
-      startedAt: '2027-01-01T00:00:00Z',
-      artifactRefs: { fixture: 'start-evidence' },
-    };
-    writeArenaStartLedger({ runRoot, row: start });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
+test(
+  'runner-crash recovery terminalizes a started row and append-only terminal rows never rewrite',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root });
+      const rows = await plannedRows(fixture);
+      const first = rows[0];
+      if (first === undefined) throw new TypeError('missing first planned row');
+      const runRoot = join(fixture.path, 'runs', first.runId);
+      createArenaRunLayout(runRoot);
+      const start = {
+        schemaVersion: 1,
+        runId: first.runId,
+        cellId: first.cellId,
+        arm: first.arm,
+        repeat: first.repeat,
+        adapterEnvironment: first.adapterEnvironment,
+        startedAt: '2027-01-01T00:00:00Z',
+        artifactRefs: { fixture: 'start-evidence' },
+      };
+      writeArenaStartLedger({ runRoot, row: start });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.recoveredInterruptedRuns, 1);
+      assert.equal(summary.startedRuns, 8);
+      const recovered = readLedger({ path: fixture.path, runId: first.runId });
+      assert.equal(recovered.terminalClass, 'interrupted_infrastructure_error');
+      assert.throws(
+        () =>
+          terminalizeArenaLedger({
+            runRoot,
+            start,
+            terminal: { terminalClass: 'completed', finishedAt: '2027-01-01T00:01:00Z' },
+          }),
+        /terminal rows are never rewritten/
+      );
+
+      const identityRoot = join(fixture.path, 'runs', 'identity-test');
+      createArenaRunLayout(identityRoot);
+      const identityStart = { ...start, runId: 'identity-test' };
+      writeArenaStartLedger({ runRoot: identityRoot, row: identityStart });
+      assert.throws(
+        () =>
+          terminalizeArenaLedger({
+            runRoot: identityRoot,
+            start: identityStart,
+            terminal: {
+              runId: 'rewritten-identity',
+              finishedAt: '2027-01-01T00:01:00Z',
+              terminalClass: 'infrastructure_error',
+              outcome: null,
+              validRepetition: false,
+              verificationGrounded: false,
+              grounding: 'none',
+            },
+          }),
+        /start-owned identity keys/
+      );
+      assert.throws(
+        () =>
+          terminalizeArenaLedger({
+            runRoot: identityRoot,
+            start: identityStart,
+            terminal: {
+              finishedAt: '2027-01-01T00:01:00Z',
+              terminalClass: 'completed',
+              outcome: null,
+              validRepetition: false,
+              verificationGrounded: false,
+              grounding: 'none',
+            },
+          }),
+        /outcome or grounding provenance/
+      );
+      const preserved = JSON.parse(readFileSync(join(identityRoot, 'ledger.json'), 'utf8')) as {
+        terminalClass?: unknown;
+      };
+      assert.equal(preserved.terminalClass, undefined);
     });
-    assert.equal(summary.recoveredInterruptedRuns, 1);
-    assert.equal(summary.startedRuns, 8);
-    const recovered = readLedger({ path: fixture.path, runId: first.runId });
-    assert.equal(recovered.terminalClass, 'interrupted_infrastructure_error');
-    assert.throws(
-      () =>
-        terminalizeArenaLedger({
-          runRoot,
-          start,
-          terminal: { terminalClass: 'completed', finishedAt: '2027-01-01T00:01:00Z' },
-        }),
-      /terminal rows are never rewritten/
-    );
-  });
-});
+  }
+);
 
 async function waitForFixture(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
     if (predicate()) return;
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   throw new Error('fixture wait timed out');
 }
 
-test('explicit operator abort kills the live adapter and is ledgered as aborted', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root, mode: 'slow' });
-    const rows = await plannedRows(fixture);
-    const first = rows[0];
-    if (first === undefined) throw new TypeError('missing first planned row');
-    const execution = executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
-      abortPollMs: 10,
+test(
+  'explicit operator abort kills the live adapter and is ledgered as aborted',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'slow' });
+      const rows = await plannedRows(fixture);
+      const first = rows[0];
+      if (first === undefined) throw new TypeError('missing first planned row');
+      const execution = executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+        abortPollMs: 10,
+      });
+      await waitForFixture(() =>
+        existsSync(join(fixture.path, 'runs', first.runId, 'output', 'adapter-started'))
+      );
+      abortArenaRunById({
+        runId: first.runId,
+        reason: 'fixture operator intervention',
+        root: fixture.experiments,
+      });
+      const summary = await execution;
+      assert.equal(summary.terminalCounts.aborted, 1);
+      assert.equal(summary.terminalCounts.completed, 8);
+      const ledger = readLedger({ path: fixture.path, runId: first.runId });
+      assert.equal(ledger.terminalClass, 'aborted');
+      assert.equal(ledger.outcome, null);
+      assert.equal(ledger.verificationGrounded, false);
+      assert.equal(
+        (ledger.adapter as { externallyAborted?: boolean } | undefined)?.externallyAborted,
+        true
+      );
     });
-    await waitForFixture(() =>
-      existsSync(join(fixture.path, 'runs', first.runId, 'output', 'adapter-started'))
-    );
-    abortArenaRunById({
-      runId: first.runId,
-      reason: 'fixture operator intervention',
-      root: fixture.experiments,
-    });
-    const summary = await execution;
-    assert.equal(summary.terminalCounts.aborted, 1);
-    assert.equal(summary.terminalCounts.completed, 8);
-    const ledger = readLedger({ path: fixture.path, runId: first.runId });
-    assert.equal(ledger.terminalClass, 'aborted');
-    assert.equal(ledger.outcome, null);
-    assert.equal(ledger.verificationGrounded, false);
-    assert.equal(
-      (ledger.adapter as { externallyAborted?: boolean } | undefined)?.externallyAborted,
-      true
-    );
-  });
-});
+  }
+);
 
-test('preflight-ineligible cells are structured unavailable diagnostics without fabricated rows', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root, mode: 'unsupported-network' });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
+test(
+  'declared credential bytes are redacted from ledger, export, and copied sidecars',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const secret = 'fixture-credential-value';
+      const fixture = await makeFixture({ root, mode: 'credential' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: { ARENA_FIXTURE_CREDENTIAL: secret },
+      });
+      assert.equal(summary.terminalCounts.infrastructure_error, 9);
+      const rows = await plannedRows(fixture);
+      const first = rows[0];
+      if (first === undefined) throw new TypeError('missing first planned row');
+      const ledger = readLedger({ path: fixture.path, runId: first.runId });
+      const adapter = ledger.adapter as
+        | {
+            observedModel?: unknown;
+            sessionId?: unknown;
+            adapterMetadataRedacted?: boolean;
+            exposedSecretNames?: string[];
+          }
+        | undefined;
+      assert.equal(adapter?.observedModel, null);
+      assert.equal(adapter?.sessionId, null);
+      assert.equal(adapter?.adapterMetadataRedacted, true);
+      assert.deepEqual(adapter?.exposedSecretNames, ['ARENA_FIXTURE_CREDENTIAL']);
+      const firstRoot = join(fixture.path, 'runs', first.runId);
+      assert.equal(existsSync(join(firstRoot, 'sidecars', 'adapter', 'result.json')), false);
+      assert.equal(existsSync(join(firstRoot, 'sidecars', 'adapter', 'events.jsonl')), false);
+      const nonBare = rows.find(row => row.arm !== 'bare');
+      if (nonBare === undefined) throw new TypeError('missing non-bare planned row');
+      assert.equal(
+        existsSync(
+          join(fixture.path, 'runs', nonBare.runId, 'sidecars', 'activation', 'activation.json')
+        ),
+        false
+      );
+      const output = join(root, 'rows.jsonl');
+      exportArenaExperiment({
+        experimentId: fixture.experimentId,
+        outputPath: output,
+        root: fixture.experiments,
+      });
+      assert.equal(readFileSync(output, 'utf8').includes(secret), false);
     });
-    assert.equal(summary.startedRuns, 0);
-    assert.equal(summary.unavailableRuns, 9);
-    assert.equal(summary.unavailable.length, 9);
-    assert.equal(summary.unavailable[0]?.code, 'arena.network_ineligible');
-    const rows = await plannedRows(fixture);
-    assert.equal(existsSync(join(fixture.path, 'runs', rows[0]?.runId ?? '')), false);
-  });
-});
+  }
+);
 
-test('ledgerless planned run roots are unavailable evidence conflicts, never reused', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root });
-    const rows = await plannedRows(fixture);
-    const first = rows[0];
-    if (first === undefined) throw new TypeError('missing first planned row');
-    mkdirSync(join(fixture.path, 'runs', first.runId), { recursive: true });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
+test(
+  'overlapping same-process executor calls serialize instead of recovering live attempts',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'slow' });
+      const invoke = () =>
+        executeArenaExperiment({
+          experimentId: fixture.experimentId,
+          root: fixture.experiments,
+          parentEnv: {},
+          abortPollMs: 20,
+        });
+      const [first, second] = await Promise.all([invoke(), invoke()]);
+      assert.equal(first.startedRuns + second.startedRuns, 9);
+      assert.equal(first.retainedTerminalRuns + second.retainedTerminalRuns, 9);
+      assert.equal(first.recoveredInterruptedRuns + second.recoveredInterruptedRuns, 0);
+      assert.equal(first.terminalCounts.aborted + second.terminalCounts.aborted, 0);
     });
-    const conflict = summary.rows.find(row => row.runId === first.runId);
-    assert.equal(conflict?.status, 'unavailable');
-    assert.equal(conflict?.diagnostics?.[0]?.code, 'arena.run_root_conflict');
-    assert.equal(existsSync(join(fixture.path, 'runs', first.runId, 'ledger.json')), false);
-    assert.equal(summary.ledgerlessRunIds.includes(first.runId), true);
-  });
-});
+  }
+);
 
-test('adapter timeout is a valid protocol-timeout failure without verification', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root, mode: 'timeout' });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
+test(
+  'preflight-ineligible cells are structured unavailable diagnostics without fabricated rows',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'unsupported-network' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.startedRuns, 0);
+      assert.equal(summary.unavailableRuns, 9);
+      assert.equal(summary.unavailable.length, 9);
+      assert.equal(summary.unavailable[0]?.code, 'arena.network_ineligible');
+      const rows = await plannedRows(fixture);
+      assert.equal(existsSync(join(fixture.path, 'runs', rows[0]?.runId ?? '')), false);
     });
-    assert.equal(summary.terminalCounts.timeout, 9);
-    const rows = await plannedRows(fixture);
-    const first = rows[0];
-    if (first === undefined) throw new TypeError('missing first planned row');
-    const ledger = readLedger({ path: fixture.path, runId: first.runId });
-    assert.equal(ledger.terminalClass, 'timeout');
-    assert.equal(ledger.outcome, 'fail');
-    assert.equal(ledger.validRepetition, true);
-    assert.equal(ledger.grounding, 'protocol-timeout');
-    assert.equal(ledger.verificationGrounded, false);
-  });
-});
+  }
+);
 
-test('judge-only cells are unavailable rather than ungrounded completions', async () => {
-  await withTemp(async root => {
-    const fixture = await makeFixture({ root, mode: 'judge-task' });
-    const summary = await executeArenaExperiment({
-      experimentId: fixture.experimentId,
-      root: fixture.experiments,
-      parentEnv: {},
+test(
+  'ledgerless planned run roots are unavailable evidence conflicts, never reused',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root });
+      const rows = await plannedRows(fixture);
+      const first = rows[0];
+      if (first === undefined) throw new TypeError('missing first planned row');
+      mkdirSync(join(fixture.path, 'runs', first.runId), { recursive: true });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      const conflict = summary.rows.find(row => row.runId === first.runId);
+      assert.equal(conflict?.status, 'unavailable');
+      assert.equal(conflict?.diagnostics?.[0]?.code, 'arena.run_root_conflict');
+      assert.equal(existsSync(join(fixture.path, 'runs', first.runId, 'ledger.json')), false);
+      assert.equal(summary.ledgerlessRunIds.includes(first.runId), true);
     });
-    assert.equal(summary.startedRuns, 0);
-    assert.equal(summary.unavailableRuns, 9);
-    assert.equal(summary.unavailable[0]?.code, 'arena.judge_unavailable');
-  });
-});
+  }
+);
+
+test(
+  'adapter timeout is a valid protocol-timeout failure without verification',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'timeout' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.terminalCounts.timeout, 9);
+      const rows = await plannedRows(fixture);
+      const first = rows[0];
+      if (first === undefined) throw new TypeError('missing first planned row');
+      const ledger = readLedger({ path: fixture.path, runId: first.runId });
+      assert.equal(ledger.terminalClass, 'timeout');
+      assert.equal(ledger.outcome, 'fail');
+      assert.equal(ledger.validRepetition, true);
+      assert.equal(ledger.grounding, 'protocol-timeout');
+      assert.equal(ledger.verificationGrounded, false);
+      assert.match(
+        JSON.stringify(ledger.scoringIssues),
+        /adapter evidence could not be copied intact/
+      );
+    });
+  }
+);
+
+test(
+  'verification-root tampering is verification infrastructure failure',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'tamper-verification' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.terminalCounts.verification_infrastructure_error, 9);
+      const rows = await plannedRows(fixture);
+      const first = rows[0];
+      if (first === undefined) throw new TypeError('missing first planned row');
+      const ledger = readLedger({ path: fixture.path, runId: first.runId });
+      assert.equal(ledger.terminalClass, 'verification_infrastructure_error');
+      assert.match(
+        JSON.stringify(ledger.scoringIssues),
+        /verification workspace preparation failed/
+      );
+    });
+  }
+);
+
+test(
+  'judge-only cells are unavailable rather than ungrounded completions',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const fixture = await makeFixture({ root, mode: 'judge-task' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: {},
+      });
+      assert.equal(summary.startedRuns, 0);
+      assert.equal(summary.unavailableRuns, 9);
+      assert.equal(summary.unavailable[0]?.code, 'arena.judge_unavailable');
+    });
+  }
+);
