@@ -717,6 +717,23 @@ function normalLeaseRow(fileName: string, lease: StoredLease): boolean {
   return leaseFileName(NORMAL_LEASE_SPACE, lease.key) === fileName;
 }
 
+function migrateLegacyMergeRow(ctx: BdBackendContext, fileName: string, lease: StoredLease): void {
+  const canonicalText = readBackendStorageText(ctx, {
+    directory: MERGE_LEASE_DIRECTORY,
+    fileName,
+  });
+  if (canonicalText === undefined) {
+    writeBackendStorageText(ctx, {
+      directory: MERGE_LEASE_DIRECTORY,
+      fileName,
+      content: stableJson(lease),
+    });
+  } else {
+    parseLease(canonicalText, lease.key);
+  }
+  removeBackendStorageText(ctx, { directory: LEASE_DIRECTORY, fileName });
+}
+
 function readNormalLeaseRows(ctx: BdBackendContext): StoredLease[] {
   const rows: StoredLease[] = [];
   for (const fileName of listBackendStorageFileNames(ctx, LEASE_DIRECTORY)) {
@@ -736,20 +753,7 @@ function readNormalLeaseRows(ctx: BdBackendContext): StoredLease[] {
       // classify it. Move it out while the mutation lock is held so old merge
       // lanes stop consuming the normal enumeration budget. An existing
       // canonical row already wins merge reads and is preserved.
-      const canonicalText = readBackendStorageText(ctx, {
-        directory: MERGE_LEASE_DIRECTORY,
-        fileName,
-      });
-      if (canonicalText === undefined) {
-        writeBackendStorageText(ctx, {
-          directory: MERGE_LEASE_DIRECTORY,
-          fileName,
-          content: stableJson(lease),
-        });
-      } else {
-        parseLease(canonicalText, lease.key);
-      }
-      removeBackendStorageText(ctx, { directory: LEASE_DIRECTORY, fileName });
+      migrateLegacyMergeRow(ctx, fileName, lease);
     } else {
       throwBackend({
         code: 'unavailable',
@@ -782,26 +786,66 @@ function leaseListLimit(limit: number | undefined): number {
   return limit;
 }
 
-const LEASE_CURSOR_MAX_BYTES = 8_192;
+const LEASE_CURSOR_MAX_BYTES = 256;
 
-function decodeLeaseCursor(cursor: string): string {
+interface LeaseCursorAddress {
+  digest: string;
+  bytes: number;
+}
+
+function leaseKeyDigest(key: string): string {
+  return createHash('sha256').update(key, 'utf8').digest('hex');
+}
+
+function leaseCursorAddress(key: string): LeaseCursorAddress {
+  return { digest: leaseKeyDigest(key), bytes: Buffer.byteLength(key, 'utf8') };
+}
+
+function validLeaseCursorDigest(digest: unknown): digest is string {
+  if (typeof digest !== 'string') return false;
+  if (digest.length !== 64) return false;
+  for (const char of digest) {
+    if (!LOWER_HEX.includes(char)) return false;
+  }
+  return true;
+}
+
+function validLeaseCursorAddress(value: unknown): value is [string, number] {
+  if (!Array.isArray(value)) return false;
+  if (value.length !== 2) return false;
+  if (!validLeaseCursorDigest(value[0])) return false;
+  return Number.isSafeInteger(value[1]) && value[1] >= 0;
+}
+
+/** Cursors are fixed-size keyset addresses. Hashing the key keeps pagination
+ *  valid even for legacy keys larger than any cursor input bound; rows are
+ *  never deleted, so a missing address means a stale or forged cursor. */
+function decodeLeaseCursor(cursor: string): LeaseCursorAddress {
   if (Buffer.byteLength(cursor, 'utf8') > LEASE_CURSOR_MAX_BYTES) {
     throwBackend({ code: 'invalid', message: 'leases.list cursor exceeds the input bound' });
   }
   try {
     const decoded: unknown = JSON.parse(cursor);
-    if (typeof decoded === 'string') return decoded;
+    if (validLeaseCursorAddress(decoded)) return { digest: decoded[0], bytes: decoded[1] };
   } catch {
     // Handled by the typed failure below; cursor syntax is caller input, not backend truth.
   }
   throwBackend({ code: 'invalid', message: 'leases.list cursor is malformed' });
 }
 
+function leaseCursorRow(row: StoredLease, address: LeaseCursorAddress): boolean {
+  if (Buffer.byteLength(row.key, 'utf8') !== address.bytes) return false;
+  return leaseKeyDigest(row.key) === address.digest;
+}
+
 function leasePageStart(rows: StoredLease[], cursor: string | undefined): number {
   if (cursor === undefined) return 0;
-  const after = decodeLeaseCursor(cursor);
-  const start = rows.findIndex(row => compareUtf8(row.key, after) > 0);
-  return start === -1 ? rows.length : start;
+  const address = decodeLeaseCursor(cursor);
+  const index = rows.findIndex(row => leaseCursorRow(row, address));
+  if (index === -1) {
+    throwBackend({ code: 'invalid', message: 'leases.list cursor does not match a lease row' });
+  }
+  return index + 1;
 }
 
 function listLeasesNow(
@@ -811,13 +855,15 @@ function listLeasesNow(
   const limit = leaseListLimit(input.limit);
   const rows = readNormalLeaseRows(ctx);
   const start = leasePageStart(rows, input.cursor);
-  if (start < 0) return { leases: [] };
   const page = rows.slice(start, start + limit);
   const exhausted = start + limit >= rows.length;
   const last = page.at(-1);
+  const lastKeyAddress = last === undefined ? undefined : leaseCursorAddress(last.key);
   return {
     leases: page.map(row => leaseInspection(row, nowMs(ctx))),
-    ...(!exhausted && last !== undefined ? { nextCursor: stableJson(last.key) } : {}),
+    ...(!exhausted && lastKeyAddress !== undefined
+      ? { nextCursor: stableJson([lastKeyAddress.digest, lastKeyAddress.bytes]) }
+      : {}),
   };
 }
 

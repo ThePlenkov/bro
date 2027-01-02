@@ -297,6 +297,11 @@ test('state revisions fail closed at the safe-integer boundary', t => {
   assert.equal(del.code, 'conflict');
 });
 
+function leaseCursorForKey(key: string): string {
+  const digest = createHash('sha256').update(key, 'utf8').digest('hex');
+  return JSON.stringify([digest, Buffer.byteLength(key, 'utf8')]);
+}
+
 test('lease enumeration accepts empty keys with opaque cursor paging', t => {
   const { backend } = coordinateStore(t);
   acquireLease({ backend, key: '', ttlMs: 10_000 });
@@ -321,7 +326,7 @@ test('lease enumeration accepts empty keys with opaque cursor paging', t => {
       op: 'leases.list',
       actor,
       limit: 1,
-      cursor: JSON.stringify('after-empty'),
+      cursor: leaseCursorForKey('after-empty'),
     })
   );
   assert.equal(exhausted.leases.length, 0);
@@ -457,6 +462,23 @@ test('lease reclaim fails closed at fencing-token exhaustion', t => {
     })
   );
   assert.equal(result.code, 'conflict');
+});
+
+test('lease enumeration keeps cursors bounded for legacy long keys', t => {
+  const { root, backend } = coordinateStore(t);
+  const longKey = 'x'.repeat(9_000);
+  seedNormalLease({ root, key: longKey, token: '1' });
+  acquireLease({ backend, key: 'zz-after', ttlMs: 10_000 });
+  const first = unwrap(backend.coordinateCommand({ op: 'leases.list', actor, limit: 1 }));
+  assert.equal(first.leases[0]?.key.length, 9_000);
+  assert.ok(Buffer.byteLength(first.nextCursor ?? '', 'utf8') <= 256);
+  const second = unwrap(
+    backend.coordinateCommand({ op: 'leases.list', actor, limit: 1, cursor: first.nextCursor })
+  );
+  assert.deepEqual(
+    second.leases.map(row => row.key),
+    ['zz-after']
+  );
 });
 
 interface MergeLeaseSeed {
