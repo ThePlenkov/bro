@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { bdAt, bdTimeoutMs } from './bd.ts';
 import { LockTimeout, lockHolderPid, withFileLock } from './filelock.ts';
 import { canonicalJson, isJsonValue } from './hook-event.ts';
-import { ioPathKind, ioReadText, ioWritePrivateTextAtomic } from './io.ts';
+import { ioPathKind, ioReadDirRawBounded, ioReadText, ioWritePrivateTextAtomic } from './io.ts';
 import type { AuditEvent, AuditObjectKind } from './audit-facade.ts';
 import type { Actor, Failure, ImplResult } from './work-envelope.ts';
 
@@ -450,6 +450,49 @@ function backendIoFailure(action: string, file: BackendStorageFile, error: unkno
     message: `backend storage could not ${action} ${file.path}: ${detail}`,
     retryable: true,
   });
+}
+
+const BACKEND_STORAGE_LIST_ENTRY_BOUND = 10_000;
+
+/** Enumerate regular backend-storage filenames in deterministic UTF-8 byte
+ *  order. The bound is infrastructure protection, not a pagination contract:
+ *  overflowing it fails loudly because silently truncating coordination truth
+ *  would fabricate an empty or partial success. Callers filter their own
+ *  narrower filename shape; atomic-write temp siblings may share the broad
+ *  backend-safe alphabet and are not interpreted here. */
+export function listBackendStorageFileNames(ctx: BdBackendContext, directory: string): string[] {
+  const file = { path: join(ctx.beadsDir, directory) };
+  let kind: ReturnType<typeof ioPathKind>;
+  try {
+    kind = ioPathKind(file.path);
+  } catch (error) {
+    backendIoFailure('inspect', file, error);
+  }
+  if (kind === null) return [];
+  if (kind !== 'directory') {
+    throwBackend({
+      code: 'unavailable',
+      message: `backend storage path ${file.path} is not a directory`,
+    });
+  }
+  let scanned: ReturnType<typeof ioReadDirRawBounded>;
+  try {
+    scanned = ioReadDirRawBounded(file.path, BACKEND_STORAGE_LIST_ENTRY_BOUND);
+  } catch (error) {
+    backendIoFailure('list', file, error);
+  }
+  if (scanned.overflowed) {
+    throwBackend({
+      code: 'unavailable',
+      message: `backend storage directory ${file.path} exceeds the enumeration safety bound`,
+      retryable: true,
+    });
+  }
+  return scanned.entries
+    .filter(entry => entry.isFile())
+    .map(entry => entry.name.toString('utf8'))
+    .filter(name => SAFE_BACKEND_FILE_NAME.test(name))
+    .sort(compareUtf8);
 }
 
 function readBackendText(file: BackendStorageFile): string | undefined {
