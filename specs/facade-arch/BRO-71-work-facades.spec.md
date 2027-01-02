@@ -187,23 +187,37 @@ not the backend implementation and are never required for a mutation to commit.
 type GateKind = "human"|"timer"|"task"|"github_run"|"github_pr";
 type GateStatus = "pending"|"satisfied"|"failed"|"cancelled";
 type Gate = { id:ID; kind:GateKind; target:Record<string,unknown>; status:GateStatus; createdAt:string; detail?:Record<string,unknown> };
-type Lease = { key:string; owner:Actor; token:string; acquiredAt:string; expiresAt:string };
+type ProcessLiveness = { kind:"process"; machine:string; host?:string; pid:number; start:string };
+type Lease = { key:string; owner:Actor; token:string; acquiredAt:string; expiresAt:string; liveness?:ProcessLiveness };
 type MergeLease = Lease & { lane:string };
-type CoordinateEvent = { type:"coordinate.gate_changed"|"coordinate.lease_changed"|"coordinate.merge_slot_changed"|"coordinate.state_changed"; at:string; actor:Actor; objectId:string; after:unknown };
+type LeaseSpace = "default"|"merge";
+type LeaseInspection =
+| (Lease & { space:"default"; state:"active"|"expired"|"released" }) |
+| (MergeLease & { space:"merge"; state:"active"|"expired"|"released" });
+type LeasePage = { items:LeaseInspection[]; nextCursor?:string };
+const LEGACY_NONEXPIRING_TTL_MS = 315_360_000_000;
+type CoordinateEvent =
+| { type:"coordinate.gate_changed"|"coordinate.lease_changed"|"coordinate.merge_slot_changed"; at:string; actor:Actor; objectId:string; after:unknown } |
+| { type:"coordinate.state_changed"; at:string; actor:Actor; objectId:string; after:unknown; deleted?:false } |
+| { type:"coordinate.state_changed"; at:string; actor:Actor; objectId:string; deleted:true };
 type CoordinateCommandInput =
 | { op:"capabilities" } |
 | { op:"gate.create"; kind:GateKind; target:Record<string,unknown>; actor:Actor; idempotencyKey:string } |
 | { op:"gate.check"; id:ID; actor:Actor } |
 | { op:"gate.satisfy" | "gate.fail" | "gate.cancel"; id:ID; actor:Actor; reason?:string } |
-| { op:"lease.acquire"; key:string; ttlMs:number; actor:Actor } |
+| { op:"lease.acquire"; key:string; ttlMs:number; actor:Actor; liveness?:ProcessLiveness; idempotencyKey:string } |
 | { op:"lease.heartbeat"; key:string; token:string; ttlMs:number; actor:Actor } |
 | { op:"lease.release"; key:string; token:string; actor:Actor } |
-| { op:"lease.reclaim"; key:string; ttlMs:number; evidence:string; actor:Actor } |
-| { op:"merge.acquire"; lane:string; ttlMs:number; actor:Actor } |
+| { op:"lease.get"; key:string; space?:LeaseSpace; actor:Actor } |
+| { op:"lease.list"; space?:LeaseSpace; prefix?:string; includeInactive?:boolean; limit:number; cursor?:string; actor:Actor } |
+| { op:"lease.reclaim"; key:string; space?:LeaseSpace; ttlMs:number; evidence:string; deadOwner?:boolean; actor:Actor; idempotencyKey:string } |
+| { op:"merge.acquire"; lane:string; ttlMs:number; actor:Actor; liveness?:ProcessLiveness; idempotencyKey:string } |
 | { op:"merge.heartbeat"; lane:string; token:string; ttlMs:number; actor:Actor } |
 | { op:"merge.release"; lane:string; token:string; actor:Actor } |
 | { op:"state.get"; dimension:string; key:string; actor:Actor } |
-| { op:"state.put"; dimension:string; key:string; value:unknown; baseRevision?:string; actor:Actor };
+| { op:"state.create"; dimension:string; key:string; value:unknown; actor:Actor; idempotencyKey:string } |
+| { op:"state.put"; dimension:string; key:string; value:unknown; baseRevision?:string; actor:Actor } |
+| { op:"state.delete"; dimension:string; key:string; baseRevision?:string; actor:Actor };
 ```
 
 `capabilities` returns `{gateKinds:GateKind[], maxStateBytes:number}`. Human,
@@ -219,8 +233,9 @@ hidden sixth gate kind: the ratified composition is coordinate state, with
 at opaque key `<rig>/<id>`. The watcher or owning composition interprets that
 state and enforces its own bound; coordinate stores facts and emits state
 events, while mesh never acquires gate semantics through the back door. The
-reservation is enforceable, not advisory: a public `state.put` naming
-`mesh.external` fails before dispatch with `conflict.reserved_dimension`.
+reservation is enforceable, not advisory: a public `state.create`, `state.put`,
+or `state.delete` naming `mesh.external` fails before dispatch with
+`conflict.reserved_dimension`.
 Only the locked in-process external-wait composition identity declared by
 BRO-80 may write that dimension through the coordinate facade runtime, and
 only after validating an authenticated mesh lifecycle fact. Actor fields,
@@ -229,30 +244,135 @@ proof. Adding an external `GateKind` later requires a revision of this spec,
 not a transport-local invention.
 
 Leases are mutual exclusion with fencing tokens encoded as decimal integers
-that strictly increase per key, including across expiry and reclaim. Acquire
-succeeds only when no unexpired lease exists. Heartbeat extends expiry;
-heartbeat and release fail on owner/token mismatch. Reclaim succeeds only after expiry, records
-`evidence`, and never steals an unexpired lease. Merge lanes use the same fencing
-rules in a separate key space; exactly one active holder per lane is guaranteed
-and queue ordering is not v1. `state.put` stores JSON up to the advertised
-maximum, which must be at least 64 KiB. With `baseRevision` it compare-and-swaps;
-without it the write is an unconditional upsert.
+that strictly increase per key, including across release, expiry, and reclaim.
+Acquire succeeds only when no active lease exists. `ttlMs` is a positive safe
+integer; zero, negative, non-integer, and non-finite values fail `invalid.ttl`.
+Coordinate v1 intentionally has no non-expiring lease class. A composition
+preserving legacy non-expiring behavior must use `LEGACY_NONEXPIRING_TTL_MS`
+(315,360,000,000 ms — ten 365-day years), heartbeat it, and document the bounded
+expiry rather than hiding the approximation in an arbitrary literal. Heartbeat
+extends expiry. Owner mismatch fails `conflict.owner`; token or generation
+mismatch fails `conflict.token`. Release is idempotent for the same owner and
+token while that generation remains latest: the retry returns success and emits
+no second event. Once a successor generation exists, the stale token fails
+`conflict.token`. Acquire and reclaim create a lease generation, so they carry
+`idempotencyKey`: exact replay returns the original generation without advancing
+the fencing token, and key reuse with different canonical input follows the
+common `conflict.idempotency` rule. A caller retrying an unknown outcome must
+reuse the key; choosing a fresh key is a new acquisition attempt, never a replay.
+
+Acquire may carry `liveness` process metadata. `machine` is an opaque,
+non-secret machine/boot discriminator meaningful to the verifier, `host` is
+optional human diagnostic text, `pid` the process, and `start` an opaque
+process-instance discriminator on that machine. Empty `machine`/`start` or a
+non-positive non-integer pid fails `invalid.liveness`. The machine/start encoding
+is implementation/platform-owned; a producer and verifier using different
+encodings have no verifiable evidence, never evidence of death. The backend
+stores and reports the object verbatim but treats it as an assertion, never as
+proof. The latest generation record for a key is part of fencing state and remains
+inspectable after release or expiry until replaced; storage compaction may not
+revoke fencing monotonicity or make that latest generation invisible.
+
+`lease.get` and `lease.list` are authoritative reads from the same locked
+command implementation, not derived projections. `space` defaults to `default`;
+in space `merge` the lease key and `lane` field are the same lane string.
+`lease.get` returns the latest generation, including an inactive one, or
+`not_found` when no generation exists.
+`lease.list` without `space` enumerates both spaces in `(space,key)` byte order;
+`prefix` filters keys, `includeInactive` adds expired and released generations
+to the default active-only result, and `cursor` is an opaque continuation. A
+non-positive or non-integer `limit` fails `invalid.limit`; a malformed or
+foreign cursor fails `invalid.cursor`. An implementation may return fewer than
+`limit` rows only with a continuation cursor; silent truncation is invalid.
+Results carry owner, fencing token, timestamps, liveness when present, and state
+`active`, `expired`, or `released`.
+State is evaluated at the read instant; an `active` answer is evidence for
+diagnostics and recovery decisions, never a continuing ownership guarantee.
+Both operations are side-effect-free reads; they carry the ordinary command
+implementation/backend/latency provenance and therefore need no idempotency key.
+
+`lease.reclaim` uses the same space dimension. It creates a new generation only
+when the latest generation is expired, or when it is active, `deadOwner:true`
+is present, and process death is independently verified. Verification must
+compare the stored machine, pid, and start discriminator against the execution
+environment; a caller assertion is never sufficient. If the process is live the
+operation fails `conflict.active`. If the lease lacks usable liveness metadata,
+the machine is foreign or unverifiable, or the backend cannot perform the check,
+it fails `unsupported.dead_owner_reclaim` rather than guessing. Without
+verified death an unexpired lease fails `conflict.active`. A never-existing key
+fails `not_found`; a released generation is already acquirable and reclaim fails
+`conflict.inactive`. Successful reclaim records `evidence`, strictly advances
+the fencing token, and never steals an unexpired live owner. Merge lanes use
+the same fencing rules in the `merge` key space; exactly one active holder per
+lane is guaranteed and queue ordering is not v1.
+
+State revisions are opaque generation strings. An implementation must never
+reuse a revision for one `(dimension,key)` across write, delete, or recreate
+while it accepts conditional writes. `state.create` is atomic create-if-absent:
+it succeeds only when the row is absent, fails `conflict.exists` when a live row
+exists, and treats a deleted row as absent even when the backend retains a
+hidden tombstone for revision uniqueness or audit. It carries `idempotencyKey`;
+exact replay returns the original result, and reused keys with different input
+follow the common `conflict.idempotency` rule. The implementation must perform
+the absence check and write in one backend-critical section. `state.create` and
+`state.put` store JSON up to the advertised maximum, which must be at least
+64 KiB. The bound is the UTF-8 byte length of the RFC 8785 canonical JSON value;
+an oversized value fails `invalid.too_large` before mutation. `state.put` with
+`baseRevision` compare-and-swaps a live row (`conflict.revision`, or `not_found`
+when absent); without it the write is an unconditional upsert.
+
+`state.delete` removes a live row. With `baseRevision` it compare-and-deletes:
+stale revision fails `conflict.revision` and an absent row fails `not_found`.
+Without `baseRevision` it is end-state idempotent, so deleting an absent row
+returns success but emits no event because nothing changed. That unconditional
+form is last-write-wins authority: a late retry can delete a successor row, so
+convergence-sensitive consumers must use the revision guard. JSON `null` is a
+valid stored value, not a facade tombstone; only `state.delete` deletes. A
+backend-internal tombstone is invisible through `state.get`, does not block
+`state.create`, and never erases audit.
+
+Conditional state writes, fencing, release idempotence, dead-owner verification,
+and create-if-absent atomicity are implementation responsibilities inside the
+single locked `coordinate.command` implementation. Durable idempotency-key
+replay is likewise implementation-owned because only the implementation can make
+replay atomic with the backend mutation. The facade runtime owns locked
+dispatch, timeout conversion, provenance, and envelope construction; it must not
+emulate these primitives by read-then-write, invoke another implementation for
+inspection, or retry after a timeout. Because these operations extend the
+existing command slot, this revision adds no slot, cross-slot pairing rule, or
+BRO-63 `projections` key.
+
+Coordinate v1 does not provide a multi-command transaction or a distributed
+transaction. Each command commits atomically by itself, but a crash or timeout
+between commands can commit a prefix of a composition and leaves the outcome of
+the timed-out command unknown. Lease and fencing state is authoritative;
+coordinate state rows derived from it are diagnostics or projections. Consumers
+composing leases with projections, or composing multiple state keys, must make
+every write idempotent or revision/fencing checked, treat lease inspection rather
+than projection state as ownership truth, inspect authoritative state before
+retrying an unknown outcome, and reconcile or retry release/delete work until
+the projection converges. Bounded TTLs bound owner-loss convergence; they do not
+make projection writes transactional.
 
 After a durable state change, the facade emits `coordinate.gate_changed`,
 `coordinate.lease_changed`, `coordinate.merge_slot_changed`, or
-`coordinate.state_changed` with actor, object key/id, and after-state. Observer
+`coordinate.state_changed` with actor, object key/id, and after-state. A state
+deletion event carries `deleted:true` and omits `after`; a stored JSON null uses
+`after:null` and no `deleted` flag, so the two are never conflated. Observer
 failure does not roll back the mutation; it is surfaced in diagnostics and
 audit. Delivery is at-most-once in v1 and ordered per key only when the backend
 provides ordering.
 
 Command results are typed by operation: `capabilities` returns its advertised
-object; all gate operations return `Gate`; lease acquire/heartbeat/reclaim
-return `Lease`; merge acquire/heartbeat return `MergeLease`; lease release
-returns `{key,released:true}` and merge release `{lane,released:true}`;
-`state.get` returns `{value,revision}` or `not_found`; `state.put` returns
-`{revision}`. bd directly provides gates (including GitHub-oriented types),
-heartbeat/leases, dead-worker reclaim, merge slots, and state dimensions. This
-is the strongest bd mapping and a primary dogfood target.
+object; all gate operations return `Gate`; lease acquire/heartbeat return
+`Lease`; `lease.reclaim` and `lease.get` return `LeaseInspection`; `lease.list`
+returns `LeasePage`; merge acquire/heartbeat return `MergeLease`; lease release
+returns `{key,released:true}` and merge release `{lane,released:true}`; `state.get`
+returns `{value,revision}` or `not_found`; `state.create` and `state.put` return
+`{revision}`; `state.delete` returns `{key,deleted:true}`. bd directly provides
+gates (including GitHub-oriented types), heartbeat/leases, dead-worker reclaim,
+merge slots, and state dimensions. This is the strongest bd mapping and a
+primary dogfood target.
 
 ### `workflow` facade
 
@@ -413,7 +533,7 @@ Passing one facade's tests never substitutes for another's.
 | --- | --- |
 | `task` | create/get/defaults; stale revision; same-actor and double-actor claim; release; close/reopen; idempotent retry; link direction; cycle rejection; ready exclusion; comments; delete making `get` miss; tagged multi-source provenance |
 | `project` | fixed two-level tree, diamond dependency, blocked leaf; exact rollup counts; descendant deduplication; legacy cycle reporting; blocked/actionable partition |
-| `coordinate` | truthful capabilities; one winner in competing acquire; wrong-token heartbeat; wrong-owner release; reclaim before/after expiry; merge exclusion; state CAS; reserved-dimension public-write rejection; timer/human gates; terminal immutability; event names and payloads |
+| `coordinate` | truthful capabilities; one winner in competing acquire; lease acquire/reclaim idempotent replay; wrong-token heartbeat; wrong-owner release; release retry convergence; TTL and liveness validation; reclaim before/after expiry; verifiably dead and unverifiable dead-owner reclaim; merge exclusion; lease get/list across spaces with pagination, inactive generations, fencing token, and liveness metadata; compare-create winner/loser and idempotent replay; state CAS; state size bound; delete versus stored JSON null; stale delete; revision non-reuse across delete/recreate; reserved-dimension public-write rejection; timer/human gates; terminal immutability; event names and payloads including deletion events |
 | `workflow` | interpolation and escaping; validation failures; initial frontier; progressive diamond creation; dependency edges; exact idempotent retry; pending-only cancellation; instance status |
 | `memory` | exactly one write store; key upsert and CAS; substring recall; two-provider tagged fan-out with forced timeout; tombstone; read-only lesson provider; timeout distinct from empty |
 | `audit` | scripted mutations visible in tail/history/provenance; source ordering; actor/object/action/transition fidelity; deletion preserving prior events; no failed mutation in transition history; multi-source provenance |
@@ -427,6 +547,9 @@ Passing one facade's tests never substitutes for another's.
 - Backend-scoped audit duties plus setup warnings are sufficient for v1; no universal cross-backend audit log is invented.
 - Lazy reconciliation on workflow `status`/`cancel` is sufficient for v1; no background-runner slot is invented.
 - At-most-once coordination observer events are acceptable in v1 because durable state is primary and observer failure is audit-visible.
+- A named ten-year TTL is a more honest legacy non-expiring approximation than a token non-expiring lease class that would still need recovery policy.
+- Verifiably dead-owner reclaim is sufficient for cross-process recovery in v1; no tokenless administrator override or revocable recovery-credential lifecycle is invented.
+- Authoritative lease introspection plus explicit convergence/idempotency duties is sufficient for v1; coordinate does not pretend that separate commands are a distributed transaction.
 
 ## Verify
 
