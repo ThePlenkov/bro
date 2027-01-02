@@ -1071,7 +1071,9 @@ function createState(
     key: input.idempotencyKey,
     input: canonical,
     operation: () => createStateResult(ctx, input),
-    rollback: () => rollbackCreatedState(ctx, input, ref, prior),
+    rollback: () => {
+      rollbackCreatedState(ctx, input, ref, prior);
+    },
   });
 }
 
