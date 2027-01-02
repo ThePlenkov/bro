@@ -169,6 +169,38 @@ test('state.put resurrection advances tombstone revisions and delete writes audi
   );
 });
 
+test('state parser accepts legacy tombstones that omit value', t => {
+  const { root, backend } = coordinateStore(t);
+  const pair = JSON.stringify(['merge', 'legacy-deleted']);
+  const fileName = `${createHash('sha256').update(pair, 'utf8').digest('hex')}.json`;
+  const directory = join(root, '.beads', 'bro-facade', 'state');
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, fileName),
+    JSON.stringify({
+      dimension: 'merge',
+      key: 'legacy-deleted',
+      revision: '7',
+      deletedAt: '2026-01-01T00:00:00.000Z',
+    })
+  );
+  const missing = failure(
+    backend.coordinateCommand({ op: 'state.get', dimension: 'merge', key: 'legacy-deleted', actor })
+  );
+  assert.equal(missing.code, 'not_found');
+  const created = unwrap(
+    backend.coordinateCommand({
+      op: 'state.create',
+      dimension: 'merge',
+      key: 'legacy-deleted',
+      value: { position: 8 },
+      actor,
+      idempotencyKey: 'legacy-deleted-create',
+    })
+  );
+  assert.equal(created.revision, '8');
+});
+
 interface LeaseAcquireRequest {
   backend: Backend;
   key: string;

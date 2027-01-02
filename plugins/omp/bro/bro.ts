@@ -11393,7 +11393,7 @@ function validRevision(value) {
 	return numeric < Number.MAX_SAFE_INTEGER && Number.isSafeInteger(numeric) && String(numeric) === value;
 }
 function validStatePayload(row) {
-	if (row.deletedAt !== void 0) return typeof row.deletedAt === "string" && validRfc3339(row.deletedAt) && Object.hasOwn(row, "value") && row.value === null;
+	if (row.deletedAt !== void 0) return typeof row.deletedAt === "string" && validRfc3339(row.deletedAt) && (!Object.hasOwn(row, "value") || row.value === null);
 	return Object.hasOwn(row, "value") && jsonData(row.value);
 }
 function validStateShape(row, ref) {

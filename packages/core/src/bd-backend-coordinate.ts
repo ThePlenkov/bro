@@ -64,10 +64,12 @@ interface StoredLease extends Lease {
 interface StoredState {
   dimension: string;
   key: string;
-  /** Live rows carry their JSON data. Tombstones carry JSON null rather than
-   *  the deleted payload: pre-delete data is erased, while mixed-version
+  /** Live rows carry their JSON data. New tombstones carry JSON null rather
+   *  than the deleted payload: pre-delete data is erased, while mixed-version
    *  readers that predate tombstones still parse the row as an ordinary null
-   *  value instead of failing the key as malformed backend JSON. */
+   *  value. Readers also accept the first tombstone encoding, which omitted
+   *  `value` entirely, so early rows remain deletion lineage rather than
+   *  becoming malformed backend state. */
   value?: unknown;
   revision: string;
   /** RFC 3339 deletion time. The tombstone remains backend-private so the
@@ -883,8 +885,7 @@ function validStatePayload(row: Record<string, unknown>): boolean {
     return (
       typeof row.deletedAt === 'string' &&
       validRfc3339(row.deletedAt) &&
-      Object.hasOwn(row, 'value') &&
-      row.value === null
+      (!Object.hasOwn(row, 'value') || row.value === null)
     );
   }
   return Object.hasOwn(row, 'value') && jsonData(row.value);
