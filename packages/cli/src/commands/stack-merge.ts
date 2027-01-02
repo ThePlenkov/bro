@@ -223,7 +223,7 @@ function retireLanded(mergeable: MemberView[], merged: string[], root: string): 
 function reportSlotHeld(holder: string): void {
   console.error(
     `merge slot held by ${holder} — another session is merging; ` +
-      'wait for `bd merge-slot check` to report available'
+      'wait for the current merge to finish, then retry; abandoned coordinate lanes expire automatically'
   );
 }
 

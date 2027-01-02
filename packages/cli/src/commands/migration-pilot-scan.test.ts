@@ -37,3 +37,32 @@ test('pilot commands visibly obtain coordinate-backed facades', () => {
   assert.match(goal, /createCoordinateFacade/);
   assert.match(goal, /op: 'gate\.create'/);
 });
+
+test('merge-slot migration uses the typed coordinate facade, not legacy task/bd access', () => {
+  const mergeSlot = readFileSync(
+    join(commandsDir, '..', '..', '..', 'act', 'src', 'merge-slot.ts'),
+    'utf8'
+  );
+  const forbidden = [
+    /\btaskStore\b/,
+    /\btasksAsync\b/,
+    /\bfacade\(['"]tasks['"]/,
+    /\brunBd\b/,
+    /\bbdTry\b/,
+    /\bbdJson\b/,
+    /spawnSync\(['"]bd['"]/,
+  ];
+  for (const pattern of forbidden) {
+    assert.equal(pattern.test(mergeSlot), false, `merge-slot.ts matches ${pattern}`);
+  }
+  assert.match(mergeSlot, /createCoordinateFacade/);
+  assert.match(mergeSlot, /op: 'merge\.acquire'/);
+  assert.match(mergeSlot, /op: 'merge\.release'/);
+  assert.match(mergeSlot, /op: 'merge\.heartbeat'/);
+
+  for (const commandFile of ['act-land.ts', 'merge.ts', 'stack-merge.ts']) {
+    const command = readFileSync(join(commandsDir, commandFile), 'utf8');
+    assert.match(command, /acquireMergeSlot\b/);
+    assert.match(command, /releaseMergeSlot\b/);
+  }
+});

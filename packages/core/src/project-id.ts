@@ -1,13 +1,47 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { gitCommonDir, gitTryAsync } from './git.ts';
-import { remoteUrl } from './connectors.ts';
 
 interface RemoteParts {
   host: string;
   path: string[];
+}
+
+const SYNC_PROJECT_ID_PROBE_TIMEOUT_MS = 3_000;
+
+/** Bounded sync origin probe. `gitTry` folds a timeout into its generic
+ *  failure code, which is correct for advisory probes but wrong here: a slow
+ *  remote probe must mean "identity unavailable", never a fallback to the
+ *  common-dir identity while another process successfully reads the origin. */
+interface SyncOriginProbeInput {
+  dir: string;
+}
+
+function syncOriginProbe(input: SyncOriginProbeInput): string | undefined {
+  const { dir } = input;
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_COMMON_DIR;
+  // user-installed CLI — PATH lookup is the same git contract as the shared
+  // helper; the NOSONAR must share the callee's line because biome reflows {}
+  const proc = /* NOSONAR */ spawnSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], {
+    shell: false,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    encoding: 'utf8',
+    env,
+    timeout: SYNC_PROJECT_ID_PROBE_TIMEOUT_MS,
+  });
+  if (proc.status === null) {
+    throw new Error(`project identity remote probe timed out or git did not start in ${dir}`);
+  }
+  if (proc.status !== 0) return undefined;
+  const remote = proc.stdout.trim();
+  return remote === '' ? undefined : remote;
 }
 
 function stripSuffix(value: string): string {
@@ -103,11 +137,11 @@ function digest(value: string): string {
 }
 
 export function projectId(dir: string): string {
-  const remote = remoteUrl(dir);
+  const remote = syncOriginProbe({ dir });
   if (remote !== undefined) {
     return digest(normalizeRemote(remote));
   }
-  const common = gitCommonDir(dir);
+  const common = gitCommonDir(dir, SYNC_PROJECT_ID_PROBE_TIMEOUT_MS);
   if (common === null) {
     throw new Error(`cannot identify project in ${dir} — no origin or git common dir`);
   }

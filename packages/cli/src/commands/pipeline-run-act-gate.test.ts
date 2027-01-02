@@ -8,7 +8,13 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, test } from 'node:test';
-import { machineToken, registerConnector, unregisterConnector } from '@broject/core';
+import {
+  createCoordinateFacade,
+  machineToken,
+  projectId,
+  registerConnector,
+  unregisterConnector,
+} from '@broject/core';
 import {
   appendJournalRow,
   loadPipelineFormula,
@@ -384,11 +390,32 @@ merge = { landed = "end", blocked = "work", dropped = "close" }
         cleanEnv(async () => {
           const seeded = seedPendingMerge(fx.main);
           writeHostState(fx.hostState, { prState: 'OPEN', checks: [], threads: [] });
-          const db = JSON.parse(readFileSync(fx.db, 'utf8')) as Record<string, unknown>;
-          db.mergeSlot = {
-            holder: `bro-pid|${MACHINE_IDENTITY}|999999|1|dead-owner`,
-          };
-          writeFileSync(fx.db, JSON.stringify(db));
+          const beadsDir = join(fx.main, '.beads');
+          mkdirSync(beadsDir, { recursive: true });
+          const coordinate = createCoordinateFacade({ cwd: fx.main, beadsDir });
+          const lane = `merge:${projectId(fx.main)}`;
+          const deadHolder = `bro-pid|${MACHINE_IDENTITY}|999999|1|dead-owner`;
+          const stale = coordinate.commandSync({
+            op: 'merge.acquire',
+            lane,
+            ttlMs: 10 * 365 * 24 * 60 * 60 * 1000,
+            actor: { kind: 'agent', id: deadHolder },
+          });
+          assert.equal(stale.status, 'ok');
+          if (stale.status !== 'ok') throw new Error('fixture merge lease did not acquire');
+          const projected = coordinate.commandSync({
+            op: 'state.put',
+            dimension: 'merge-slot',
+            key: lane,
+            value: {
+              holder: deadHolder,
+              token: stale.value.token,
+              acquiredAt: stale.value.acquiredAt,
+              expiresAt: stale.value.expiresAt,
+            },
+            actor: { kind: 'system', id: 'pipeline-test' },
+          });
+          assert.equal(projected.status, 'ok');
 
           // wake runs in-process in these tests, so pin the fixture bd
           // onto the process env explicitly (hostFixture.run only uses
@@ -408,10 +435,31 @@ merge = { landed = "end", blocked = "work", dropped = "close" }
           }
           assert.equal(woken.action, 'woken', JSON.stringify(woken));
           assertMergeLanding({ journal: seeded.journal, hostState: fx.hostState });
-          const after = JSON.parse(readFileSync(fx.db, 'utf8')) as {
-            mergeSlot?: { holder?: string | null };
-          };
-          assert.equal(after.mergeSlot?.holder ?? null, null);
+          const projection = coordinate.commandSync({
+            op: 'state.get',
+            dimension: 'merge-slot',
+            key: lane,
+            actor: { kind: 'system', id: 'pipeline-test' },
+          });
+          assert.equal(projection.status, 'ok');
+          if (projection.status === 'ok') {
+            assert.equal((projection.value.value as { holder?: unknown }).holder, null);
+          }
+          const probe = coordinate.commandSync({
+            op: 'merge.acquire',
+            lane,
+            ttlMs: 1_000,
+            actor: { kind: 'agent', id: 'pipeline-test-probe' },
+          });
+          assert.equal(probe.status, 'ok');
+          if (probe.status === 'ok') {
+            coordinate.commandSync({
+              op: 'merge.release',
+              lane,
+              token: probe.value.token,
+              actor: { kind: 'agent', id: 'pipeline-test-probe' },
+            });
+          }
         })
       );
     } finally {

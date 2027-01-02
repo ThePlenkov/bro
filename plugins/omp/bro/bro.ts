@@ -14310,6 +14310,36 @@ function hookSpoolFiles(spoolPath) {
 	return [`${spoolPath}.1`, spoolPath];
 }
 // packages/core/src/project-id.ts
+const SYNC_PROJECT_ID_PROBE_TIMEOUT_MS = 3e3;
+function syncOriginProbe(input) {
+	const { dir } = input;
+	const env = { ...process.env };
+	delete env.GIT_DIR;
+	delete env.GIT_WORK_TREE;
+	delete env.GIT_COMMON_DIR;
+	const proc = spawnSync("git", [
+		"-C",
+		dir,
+		"remote",
+		"get-url",
+		"origin"
+	], {
+		shell: false,
+		stdio: [
+			"ignore",
+			"pipe",
+			"pipe"
+		],
+		windowsHide: true,
+		encoding: "utf8",
+		env,
+		timeout: SYNC_PROJECT_ID_PROBE_TIMEOUT_MS
+	});
+	if (proc.status === null) throw new Error(`project identity remote probe timed out or git did not start in ${dir}`);
+	if (proc.status !== 0) return void 0;
+	const remote = proc.stdout.trim();
+	return remote === "" ? void 0 : remote;
+}
 function stripSuffix(value) {
 	return value.split(/[?#]/, 1)[0] ?? "";
 }
@@ -14370,9 +14400,9 @@ function digest$1(value) {
 	return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
 function projectId(dir) {
-	const remote = remoteUrl(dir);
+	const remote = syncOriginProbe({ dir });
 	if (remote !== void 0) return digest$1(normalizeRemote(remote));
-	const common = gitCommonDir(dir);
+	const common = gitCommonDir(dir, SYNC_PROJECT_ID_PROBE_TIMEOUT_MS);
 	if (common === null) throw new Error(`cannot identify project in ${dir} — no origin or git common dir`);
 	return digest$1(realpathSync(common));
 }
