@@ -179,10 +179,12 @@ cannot raise:
 - Exhausted means mechanical fallback: arbiter decisions fall back to the
   static priority table, router decisions fall back to the hardcoded
   mechanical default, advisor invocation is refused with a directed fix.
-- `decide` config keys are independent coarse replacement units across
-  layers: `priorityTable` is always replaced as one whole table, while
+- `decide` is the facade-owned top-level config key admitted by BRO-64. Its
+  value carries `priorityTable`, `metaBudgetRatio`, and `shadowLogMaxBytes`;
+  the key's second-level entries are independent coarse replacement units
+  across layers: `priorityTable` is always replaced as one whole table, while
   `metaBudgetRatio` and `shadowLogMaxBytes` replace independently. There is
-  no merge inside any one key.
+  no merge inside any one entry.
 - The cap ratio is operator-config legislation through
   `decide.metaBudgetRatio` with default `0.05`; no plugin, preset, or
   decision model output can raise it. Bet: the vision fixes "~5%" and the
@@ -203,11 +205,55 @@ cannot raise:
   }
   ```
 
-- The scorer is exempt from the session meta-meter: it runs inside the
-  arena harness, where its spend is arena cost attributed to the
-  measurement, not to any working session. Bet: the vision caps
-  "decision-model spend" without scoping; counting arena instrumentation
-  against a session budget would corrupt both numbers.
+- The scorer is exempt from the session meta-budget, not from the metering
+  seam: it still mints and verifies a role-bound capability when it invokes
+  the provider facade, but its measured spend is arena cost attributed to
+  the measurement and does not count toward any working session cap. Bet:
+  the vision caps "decision-model spend" without scoping; counting arena
+  instrumentation against a session budget would corrupt both numbers.
+
+### Meter capability mint/verify contract
+
+The metering seam's capability contract is internal bootstrap-core
+machinery — neither a slot nor a plugin-callable provider API:
+
+```ts
+type DecisionRole = "arbiter" | "advisor" | "scorer" | "router";
+type MeterBinding = {
+  role: DecisionRole;
+  idempotencyKey: string;
+  target: { providerId: string; modelId: string };
+  requestSha256: string;       // RFC 8785 request canonical-form hash
+};
+type MeterCapability = string; // opaque, unguessable, single-use
+
+interface DecisionMeteringSeam {
+  mint(binding: MeterBinding):
+    | { status: "ok"; meterCapability: MeterCapability }
+    | { status: "error"; code: "decide.meta_budget_exhausted" };
+  verify(input: MeterBinding & { meterCapability: MeterCapability }):
+    | { status: "ok" }
+    | { status: "error"; reason: "foreign" | "reused" | "binding-mismatch" };
+}
+```
+
+`mint` is the only capability source. It runs only after the seam admits
+and meters the invocation attempt under the meta-budget; budget refusal
+mints nothing. The minted capability is handed to exactly one provider
+invocation envelope and is never configuration, an actor claim, or input
+accepted from CLI/API wire callers. `target` is the effective locked target
+after BRO-79 default-model resolution. `verify` is an atomic
+check-and-consume operation available in-process to the provider facade:
+the binding must match exactly and a successful verification consumes the
+capability before ledgering or dispatch. A missing capability never reaches
+this seam as a valid invocation; foreign, reused, or binding-mismatched
+capabilities are rejected by the provider facade as
+`provider.decision_unmetered` per BRO-79. Exact idempotency replay is
+resolved by the provider facade before capability verification and does not
+consult the seam, so replay neither mints nor consumes a capability and is
+never rejected merely because the original capability was consumed. Token
+wire format and storage remain deliberately open here; the contract is the
+opaque single-use binding and atomic consume semantics.
 
 ### Arbiter promotion gate
 

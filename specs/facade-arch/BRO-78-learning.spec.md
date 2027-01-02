@@ -48,9 +48,11 @@ and envelope types unchanged.
 | `learning.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
 
 Flat and group aliases — `bro learn`, `bro drill`, `bro retro`,
-`bro retrospect`, `bro wtf`, `bro unwind`, `bro queue` — are compatibility
-shims over these operations and retire after one major cycle (ratified
-decision 4). `wtf` is exactly `capture` with verbatim body; `unwind` is
+`bro retrospect`, `bro wtf`, `bro unwind`, `bro queue` — are permanent
+compatibility aliases over these operations per BRO-4. Each carries
+`flatDeprecated` pointing at its canonical spelling; retirement of any
+individual spelling is a per-name BRO-4 decision, never a bulk retirement.
+`wtf` is exactly `capture` with verbatim body; `unwind` is
 exactly `frame.up`. The shim layer adds no semantics. Most operations in
 `LearningCommandInput` are primitive slot operations. The defined seams of
 shared facade composition rather than backend access are:
@@ -201,8 +203,9 @@ deliberate summary and proposed prevention actions, and moves the retro to
 result under the common envelope. `retro.close` is terminal and idempotent.
 TOML retro plan files are migration glue only (ratified decision 3): a
 `record` adapter may accept the legacy plan encoding during migration,
-flagged `deprecated` in diagnostics, and the adapter retires with the alias
-shims. The canonical input is the typed `prevention` array above.
+flagged `deprecated` in diagnostics. Adapter retirement is an explicit
+per-adapter migration decision independent of alias retirement, never a bulk
+retirement. The canonical input is the typed `prevention` array above.
 
 Prevention actions are **projections into other facades**, never direct
 backend writes. `retro.prevent.project` is the only transition from
@@ -455,19 +458,17 @@ Mandatory non-bd vectors:
 - Capture evidence rows are implementation-scoped and validated through their locked source facades; malformed Unicode in canonicalized strings fails `invalid` before hashing.
 - `"bro-78.promotedLessons.v1"` rows are unique and sorted by `(implementation, id)` in UTF-8 byte order; runtime verifies composite source identity, current active state, and canonical selection hash; retired or state-unknown lessons are not served and mismatch refuses loudly.
 - Multi-source query output preserves empty, error, timeout, and provenance distinctly.
-- TOML retro plan input is marked deprecated in diagnostics and carries a stated retirement horizon.
+- TOML retro plan input is marked deprecated in diagnostics and does not claim automatic or bulk retirement.
 
 ## Open points
 
-1. **Cross-facade composition mechanism.** BRO-71 open point 1 is unresolved
-   root architecture: whether facade composition may invoke another facade's
-   typed contract (here `task` for prevention and queue promotion, plus
-   `review`/`workflow`/`task` evidence reads for `lesson.capture`), or whether
-   projections must be config-visible pairings. This spec assumes invocation
-   through locked slots is legal for shared facade composition, never for
-   backend implementations; if the root decides otherwise, prevention
-   projection and capture harvesting need a redirection mechanism and this
-   contract's `projection`/`evidence` fields are the seams.
+1. **Cross-facade composition mechanics.** BRO-71 ratifies the facade-level
+   composition direction: shared facade composition may invoke another
+   facade's typed contract through locked slots (here `task` for prevention
+   and queue promotion, plus `review`/`workflow`/`task` evidence reads for
+   `lesson.capture`), never backend implementations. This spec relies on that
+   direction; the remaining open work is the shared
+   invocation/cancellation/provenance envelope, not a redirection fork.
 2. **Promotion vs. lockfile latency.** Lessons promoted after `bro setup`
    are queryable but not prompt-injected until the next setup. Whether that
    is acceptable friction or needs an operator-approved incremental lock

@@ -57,8 +57,10 @@ peer's trackers. Mesh moves envelopes; peers decide.
 
 The canonical machine interface follows BRO-71:
 `bro mesh <op> --json`; stdout is one JSON result envelope, diagnostics on
-stderr. Flat/group spellings (`bro mesh pull`, `bro mesh inbox`) are
-compatibility aliases retiring after one major cycle.
+stderr. Flat/group spellings (`bro mesh pull`, `bro mesh inbox`) are permanent
+compatibility aliases per BRO-4. Each carries `flatDeprecated` pointing at
+its canonical spelling; retirement of any individual spelling is a per-name
+BRO-4 decision, never a bulk retirement.
 
 | slot | contract |
 | --- | --- |
@@ -489,8 +491,8 @@ never rewrites the raw transport row after approval; consumers use the
 approved owning-facade artifact, not the raw copy, after release.
 
 `bro wait external:<rig>:<id>` remains a marker-backed watcher, not a
-coordinate gate kind: BRO-71's fixed gate targets have no external rig/id
-target, and this spec does not invent one. The coordinate-side wait
+coordinate gate kind: BRO-71 closes the v1 `GateKind` union and ratifies
+the state-dimension composition for external waits. The coordinate-side wait
 composition reads authenticated mesh lifecycle facts for the external
 request and invokes `coordinate.state.put` with dimension `mesh.external`,
 opaque key `<rig>/<id>`, and a structured value carrying at least
@@ -498,8 +500,8 @@ opaque key `<rig>/<id>`, and a structured value carrying at least
 fact. The watcher then uses `coordinate.state.get` or `coordinate.events`
 for its bounded wait. Mesh supplies the facts and never blocks, polls,
 decides a verdict, or writes coordinate state. No transport implementation
-calls coordinate. Any future external gate kind must be ratified in BRO-71
-rather than invented here.
+calls coordinate. Any future external gate kind requires a BRO-71 revision
+rather than invention here.
 
 ### Forbidden
 

@@ -49,8 +49,10 @@ implementable without emulating git's on-disk layout.
 Canonical invocation is `bro workspace <op> --json <payload>` per the
 facade-first canon (decision 4). `bro work enter|leave|list|prune`,
 `bro work groom`, `bro work stamp`, `bro review cleanup`, and
-`bro flow stack` become compatibility aliases over these ops and retire
-after one major cycle. Implementations consume the typed slot contract,
+`bro flow stack` become permanent compatibility aliases over these ops per
+BRO-4. Each carries `flatDeprecated` pointing at its canonical spelling;
+retirement of any individual spelling is a per-name BRO-4 decision, never a
+bulk retirement. Implementations consume the typed slot contract,
 never CLI text. The BRO-71 envelope applies unchanged: `actor` on every
 mutation, `idempotencyKey` on creation and non-naturally-idempotent
 mutation, `Provenance` on every result, tagged-union fan-out on multi

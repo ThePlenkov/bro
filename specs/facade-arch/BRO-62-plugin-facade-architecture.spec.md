@@ -86,7 +86,7 @@ of adversarial fusion audit, verdict "ready for spec-writing, zero blockers").
 | BRO-77 comms | mailbox admission, session messages, local bus, outbound sinks |
 | BRO-78 learning | retrospects, lessons, drill frames, intake queues, promotion gate |
 | BRO-79 provider | provider catalog, invocation ledger, route health, raw connector queries |
-| BRO-80 mesh | federation transport, peer identity, mesh/1 envelopes |
+| BRO-80 mesh | federation transport, peer identity, versioned mesh/1+mesh/2 envelopes |
 
 ## Explicit bets (working assumptions, triggers to revisit)
 
