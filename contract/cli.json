@@ -1441,10 +1441,12 @@
           "run": {
             "flags": {
               "<experimentId>": "the frozen experiment id",
-              "--root <dir>": "experiments root"
+              "--root <dir>": "experiments root",
+              "--json": "machine-readable execution result"
             },
             "exits": {
-              "1": "verified bundle, but execution refused until BRO-70.3 wires the repetition executor",
+              "0": "planned attempts executed or retained without unavailable cells",
+              "1": "input/integrity failure or at least one planned attempt unavailable",
               "2": "usage"
             }
           },

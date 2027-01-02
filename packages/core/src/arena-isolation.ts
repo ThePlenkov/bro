@@ -33,6 +33,7 @@ import {
 import { inspectArenaContainedPath } from './arena-artifact.ts';
 import { ARENA_ARMS, isArenaSlug } from './arena-manifest.ts';
 import {
+  type ArenaProcessAbortControl,
   ARENA_PROCESS_TIMEOUT_MAX_MS,
   arenaInfrastructureExecutable,
   spawnArenaProtocolProcess,
@@ -445,12 +446,15 @@ function arenaRunLayout(runRoot: string): ArenaRunLayout {
   };
 }
 
-/** Create the append-only per-run tree exactly once. Reusing any existing
- *  root is an error; later evidence is appended by the adapter/runner and
- *  preparation never rewrites it. */
-export function createArenaRunLayout(runRoot: string): ArenaRunLayout {
+/** Create only the exclusive per-run root. The executor writes the start
+ *  ledger at this point so later preparation failures belong to the attempt. */
+export function createArenaRunRoot(runRoot: string): ArenaRunLayout {
   ioCreateExclusiveDirectory(runRoot);
-  const layout = arenaRunLayout(runRoot);
+  return arenaRunLayout(runRoot);
+}
+
+/** Create the runner-owned directory skeleton inside an exclusive run root. */
+export function ensureArenaRunLayout(layout: ArenaRunLayout): ArenaRunLayout {
   for (const dir of [
     layout.inputDir,
     layout.taskDir,
@@ -461,10 +465,18 @@ export function createArenaRunLayout(runRoot: string): ArenaRunLayout {
     layout.xdgCacheDir,
     layout.tmpDir,
     layout.activationDir,
+    join(layout.root, 'verification'),
   ]) {
     ioEnsureDirectory(dir);
   }
   return layout;
+}
+
+/** Create the complete append-only per-run tree exactly once. Reusing any
+ *  existing root is an error; later evidence is appended by the adapter/runner
+ *  and preparation never rewrites it. */
+export function createArenaRunLayout(runRoot: string): ArenaRunLayout {
+  return ensureArenaRunLayout(createArenaRunRoot(runRoot));
 }
 
 /** Copy the two runner-owned task files byte-for-byte. The corpus artifact
@@ -669,12 +681,22 @@ function runEnvironmentInputIssues(input: ArenaRunEnvironmentInput): ArenaIsolat
   ];
 }
 
+function declaredEnvironmentValue(parentEnv: NodeJS.ProcessEnv, name: string): string | undefined {
+  const exact = Object.getOwnPropertyDescriptor(parentEnv, name)?.value;
+  if (typeof exact === 'string' || process.platform !== 'win32') return exact;
+  const key = Object.keys(parentEnv)
+    .sort((left, right) => comparePathBytes(left, right))
+    .find(candidate => arenaEnvNamesEqual(candidate, name));
+  if (key === undefined) return undefined;
+  return Object.getOwnPropertyDescriptor(parentEnv, key)?.value;
+}
+
 function missingCredentialNames(input: {
   credentialEnv: readonly string[];
   parentEnv: NodeJS.ProcessEnv;
 }): string[] {
   return input.credentialEnv.filter(name => {
-    const value = Object.getOwnPropertyDescriptor(input.parentEnv, name)?.value;
+    const value = declaredEnvironmentValue(input.parentEnv, name);
     return typeof value !== 'string' || value === '';
   });
 }
@@ -727,7 +749,7 @@ function copyDeclaredCredentials(input: {
 }): NodeJS.ProcessEnv {
   return Object.fromEntries(
     input.credentialEnv.flatMap(name => {
-      const value = Object.getOwnPropertyDescriptor(input.parentEnv, name)?.value;
+      const value = declaredEnvironmentValue(input.parentEnv, name);
       return typeof value === 'string' ? [[name, value] as const] : [];
     })
   );
@@ -786,7 +808,7 @@ export function arenaAdapterSecrets(input: {
 }): { name: string; value: string }[] {
   const parentEnv = input.parentEnv ?? process.env;
   return input.credentialEnv.flatMap(name => {
-    const value = Object.getOwnPropertyDescriptor(parentEnv, name)?.value;
+    const value = declaredEnvironmentValue(parentEnv, name);
     return typeof value === 'string' && value !== '' ? [{ name, value }] : [];
   });
 }
@@ -1050,6 +1072,7 @@ export interface ArenaTreatmentActivationInput {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   secrets: readonly { name: string; value: string }[];
+  abort?: ArenaProcessAbortControl;
 }
 
 function arenaTreatmentLauncher(treatmentRoot: string): string {
@@ -1097,7 +1120,12 @@ async function runArenaTreatmentActivation(input: ArenaTreatmentActivationInput,
     cwd: input.workspaceDir,
     env: input.env,
   });
-  return waitArenaProtocolProcess({ proc, done, timeoutMs: input.timeoutMs });
+  return waitArenaProtocolProcess({
+    proc,
+    done,
+    timeoutMs: input.timeoutMs,
+    ...(input.abort === undefined ? {} : { abort: input.abort }),
+  });
 }
 
 function pinnedWorkspaceRevision(workspaceDir: string): string {

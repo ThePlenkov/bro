@@ -52,11 +52,12 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
   type Dirent,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 
 /** Ensure the parent directory of an operator-named file exists. */
 export function ioEnsureParent(path: string): void {
@@ -472,4 +473,249 @@ export function ioReadDirRawBounded(
     handle.closeSync();
   }
   return { entries, overflowed: entry !== null };
+}
+
+const COPY_UTF8_FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function copyTreeEntryName(bytes: Buffer): string {
+  return COPY_UTF8_FATAL.decode(bytes);
+}
+
+const COPY_FILE_CHUNK_BYTES = 1024 * 1024;
+
+function copyRegularFileBounded(input: {
+  source: string;
+  target: string;
+  mode: number;
+  state: IoCopyTreeState;
+}): void {
+  ioEnsureParent(input.target);
+  const sourceFlags =
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const sourceFd = openSync(input.source, sourceFlags);
+  let targetFd: number | undefined;
+  try {
+    const stat = fstatSync(sourceFd);
+    if (!stat.isFile()) throw new Error(`tree copy source is not a regular file: ${input.source}`);
+    copyTreeBudget(input.state, stat.size);
+    const targetFlags =
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+    targetFd = openSync(input.target, targetFlags, input.mode & 0o777);
+    fchmodSync(targetFd, input.mode & 0o777);
+    const chunk = Buffer.allocUnsafe(Math.max(1, Math.min(COPY_FILE_CHUNK_BYTES, stat.size)));
+    let copied = 0;
+    while (copied < stat.size) {
+      const count = readSync(sourceFd, chunk, 0, Math.min(chunk.length, stat.size - copied), null);
+      if (count === 0) throw new Error(`tree copy source changed while reading: ${input.source}`);
+      writeFileSync(targetFd, chunk.subarray(0, count));
+      copied += count;
+    }
+  } finally {
+    if (targetFd !== undefined) closeSync(targetFd);
+    closeSync(sourceFd);
+  }
+}
+
+interface IoCopyTreeState {
+  sourceRoot: string;
+  entries: number;
+  bytes: number;
+  maxEntries: number;
+  maxBytes: number;
+}
+
+function copyTreeBudget(state: IoCopyTreeState, bytes: number): void {
+  state.entries += 1;
+  state.bytes += bytes;
+  if (state.entries > state.maxEntries) {
+    throw new Error(`tree copy exceeds the ${state.maxEntries} entry bound`);
+  }
+  if (state.bytes > state.maxBytes) {
+    throw new Error(`tree copy exceeds the ${state.maxBytes} byte bound`);
+  }
+}
+
+function copySymlinkTargetContained(input: {
+  sourceRoot: string;
+  source: string;
+  target: string;
+}): boolean {
+  if (isAbsolute(input.target)) return false;
+  if (process.platform === 'win32' && /^[A-Za-z]:/.test(input.target)) return false;
+  // Resolve the relative target lexically from the link's root-relative
+  // directory. Upward components are safe when their normalized result still
+  // lands inside the copied root; because every copied link is held to this
+  // same invariant, chained links cannot inductively escape either.
+  const linkDirectory = relative(input.sourceRoot, dirname(input.source));
+  const resolved = normalize(join(linkDirectory, input.target));
+  return !/^(?:\.\.)(?:[\\/]|$)/.test(resolved);
+}
+
+function copyTreeSymlink(input: {
+  source: string;
+  target: string;
+  targetBytes: Buffer | undefined;
+  state: IoCopyTreeState;
+}): void {
+  if (input.targetBytes === undefined) {
+    throw new Error(`symlink target is unreadable: ${input.source}`);
+  }
+  const targetText = copyTreeEntryName(input.targetBytes);
+  if (
+    !copySymlinkTargetContained({
+      sourceRoot: input.state.sourceRoot,
+      source: input.source,
+      target: targetText,
+    })
+  ) {
+    throw new Error(`tree copy symlink target is not safely relocation-contained: ${input.source}`);
+  }
+  copyTreeBudget(input.state, 0);
+  symlinkSync(targetText, input.target);
+}
+
+function copyTreeEntry(input: {
+  source: string;
+  target: string;
+  name: string;
+  state: IoCopyTreeState;
+}): void {
+  const source = join(input.source, input.name);
+  const target = join(input.target, input.name);
+  const kind = ioLstatKind(source, { includeSymlinkTarget: true });
+  if (kind.symbolicLink) {
+    copyTreeSymlink({
+      source,
+      target,
+      targetBytes: kind.symlinkTargetBytes,
+      state: input.state,
+    });
+    return;
+  }
+  if (kind.directory) {
+    copyTreeBudget(input.state, 0);
+    // Read-only source directories still have to receive children in the
+    // copy. Create writable, then restore the original mode afterwards.
+    mkdirSync(target, { mode: (kind.mode | 0o700) & 0o777 });
+    try {
+      copyTreeEntries({ source, target, state: input.state });
+    } finally {
+      chmodSync(target, kind.mode & 0o777);
+    }
+    return;
+  }
+  if (!kind.regularFile) throw new Error(`tree copy cannot copy non-file entry: ${source}`);
+  copyRegularFileBounded({ source, target, mode: kind.mode, state: input.state });
+}
+
+function copyTreeEntries(input: { source: string; target: string; state: IoCopyTreeState }): void {
+  // Materializing a directory can itself exceed the entry budget. Ask the
+  // bounded reader for only the entries that could still fit; one more
+  // source entry overflows before the whole directory is held in memory.
+  const remaining = input.state.maxEntries - input.state.entries;
+  const materialized = ioReadDirRawBounded(input.source, remaining);
+  if (materialized.overflowed) {
+    throw new Error(`tree copy exceeds the ${input.state.maxEntries} entry bound`);
+  }
+  const rows = materialized.entries.sort((left, right) => Buffer.compare(left.name, right.name));
+  for (const row of rows) {
+    copyTreeEntry({
+      source: input.source,
+      target: input.target,
+      name: copyTreeEntryName(row.name),
+      state: input.state,
+    });
+  }
+}
+
+/** Copy one root-contained tree without following symlinks. Contained
+ *  relative links are recreated as links rather than resolved; absolute or
+ *  root-escaping links are refused because they would make the "separate"
+ *  verification copy depend on files outside that copy. Non-regular
+ *  devices/FIFOs are refused, and explicit entry/byte bounds make verifier
+ *  workspace copies a bounded infrastructure operation instead of an
+ *  uncontrolled recursive duplicate. The target is created exclusively;
+ *  partial copies are left for the caller's contained error evidence path,
+ *  never silently reused. */
+function assertCopyTreeBounds(input: { maxEntries: number; maxBytes: number }): void {
+  if (!Number.isInteger(input.maxEntries) || input.maxEntries <= 0) {
+    throw new TypeError('tree copy entry bound must be a positive integer');
+  }
+  if (!Number.isInteger(input.maxBytes) || input.maxBytes <= 0) {
+    throw new TypeError('tree copy byte bound must be a positive integer');
+  }
+}
+
+function assertCopyTreeSource(sourceDir: string): void {
+  const sourceKind = ioLstatKind(sourceDir);
+  if (!sourceKind.directory || sourceKind.symbolicLink) {
+    throw new Error('tree copy source must be a real directory');
+  }
+}
+
+function copyTreeAncestorProblem(cursor: string): string | null {
+  const kind = ioLstatKind(cursor);
+  if (kind.symbolicLink) return `tree copy target ancestor is a symlink: ${cursor}`;
+  if (!kind.directory) return `tree copy target ancestor is not a directory: ${cursor}`;
+  return null;
+}
+
+function copyTreeLineageEnd(input: {
+  cursor: string;
+  parent: string;
+  trustedAncestor?: string;
+}): boolean {
+  return input.cursor === input.trustedAncestor || input.parent === input.cursor;
+}
+
+function assertCopyTreeTargetLineage(input: {
+  targetDir: string;
+  trustedAncestorDir?: string;
+}): void {
+  // The target itself is created exclusively below, but an attacker-created
+  // symlink in an existing ancestor would redirect that creation outside
+  // the run root. Existing lineage is inspected without following links;
+  // this is a fail-closed best-effort guard against pre-created ancestry,
+  // not a claim that POSIX rename races are impossible.
+  const trustedAncestor =
+    input.trustedAncestorDir === undefined ? undefined : resolve(input.trustedAncestorDir);
+  let cursor = dirname(resolve(input.targetDir));
+  for (;;) {
+    const problem = copyTreeAncestorProblem(cursor);
+    if (problem !== null) throw new Error(problem);
+    const parent = dirname(cursor);
+    if (copyTreeLineageEnd({ cursor, parent, trustedAncestor })) return;
+    cursor = parent;
+  }
+}
+
+export function ioCopyTree(input: {
+  sourceDir: string;
+  targetDir: string;
+  maxEntries: number;
+  maxBytes: number;
+  /** Operator-trusted real directory at which target ancestry validation
+   *  stops. Components at or below it are still validated; trusted aliases
+   *  above it (for example a symlinked /tmp or experiments root) remain the
+   *  caller's boundary rather than spuriously failing the copy. */
+  trustedAncestorDir?: string;
+}): { entries: number; bytes: number } {
+  assertCopyTreeBounds(input);
+  assertCopyTreeSource(input.sourceDir);
+  assertCopyTreeTargetLineage({
+    targetDir: input.targetDir,
+    ...(input.trustedAncestorDir === undefined
+      ? {}
+      : { trustedAncestorDir: input.trustedAncestorDir }),
+  });
+  ioCreateExclusiveDirectory(input.targetDir);
+  const state: IoCopyTreeState = {
+    sourceRoot: input.sourceDir,
+    entries: 1,
+    bytes: 0,
+    maxEntries: input.maxEntries,
+    maxBytes: input.maxBytes,
+  };
+  copyTreeEntries({ source: input.sourceDir, target: input.targetDir, state });
+  return { entries: state.entries, bytes: state.bytes };
 }

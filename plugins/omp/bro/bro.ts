@@ -6292,6 +6292,10 @@ Object.freeze({
 		fix: "use bootstrap-core’s hardcoded mechanical router default"
 	})
 });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 // packages/core/src/tree-manifest.ts
 /** Byte order of the UTF-8 encoding — NOT UTF-16 code units. For ASCII
 *  the two agree; for non-ASCII paths they do not, and the spec sorts by

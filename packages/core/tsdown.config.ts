@@ -9,6 +9,7 @@ export default defineConfig({
     'src/registry-sources.ts',
     'src/arena-adapter.ts',
     'src/arena-isolation.ts',
+    'src/arena-executor.ts',
   ],
   format: ['esm'],
   dts: true,

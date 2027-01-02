@@ -30,6 +30,10 @@
     "./arena-isolation": {
       "types": "./dist/arena-isolation.d.ts",
       "default": "./dist/arena-isolation.js"
+    },
+    "./arena-executor": {
+      "types": "./dist/arena-executor.d.ts",
+      "default": "./dist/arena-executor.js"
     }
   },
   "scripts": {

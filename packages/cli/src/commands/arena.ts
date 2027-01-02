@@ -1,12 +1,10 @@
 /**
  * `bro arena` — BRO-70's frozen measurement-plane control surface.
  *
- * This slice intentionally stops at trusted setup, adapter/isolation
- * primitives, pure repetition/scoring machinery, and measurement export.
- * `run` validates the frozen bundle before refusing execution loudly: the
- * executor wiring that drives repetitions through the isolated `arena.agent`
- * adapter does not exist yet, so pretending to execute would manufacture
- * evidence the arena exists to prevent.
+ * This slice wires trusted setup, adapter/isolation primitives, sequential
+ * executor execution, pure repetition/scoring machinery, and measurement
+ * export. `run` never fabricates rows: preflight-ineligible cells are
+ * reported as structured unavailable diagnostics instead of attempts.
  */
 import { resolve } from 'node:path';
 import {
@@ -15,10 +13,10 @@ import {
   EXIT,
   exportArenaExperiment,
   hasHelpFlag,
-  loadArenaExperiment,
   printUsage,
   setupArenaExperimentFile,
 } from '@broject/core';
+import { executeArenaExperiment } from '@broject/core/arena-executor';
 import { flag, flagZone, positionals } from './args.ts';
 
 const USAGE = `Usage: bro arena <command> [options]
@@ -27,10 +25,10 @@ Frozen experiment control surface (BRO-70):
 
   bro arena setup <experiment-config> [--root <dir>] [--json]
       Resolve verified inputs and materialize an immutable experiment bundle.
-  bro arena run <experimentId> [--root <dir>]
-      Validate the frozen bundle. Execution currently refuses loudly because
-      the executor wiring driving repetitions through the isolated adapter
-      is not yet present.
+  bro arena run <experimentId> [--root <dir>] [--json]
+      Validate the frozen bundle and execute planned initial repetitions
+      sequentially through the isolated arena.agent adapter. Ineligible cells
+      are structured unavailable diagnostics, never fabricated rows.
   bro arena export <experimentId> <jsonl> [--root <dir>] [--json]
       Validate append-only run ledgers and emit canonical JSONL plus sidecars.
   bro arena abort <runId> --reason <text> [--root <dir>] [--json]
@@ -60,7 +58,7 @@ interface ParsedArenaInvocation {
 
 const SUBCOMMANDS = [
   { name: 'setup', operands: 1, valueFlags: ['--root'], boolFlags: ['--json'] },
-  { name: 'run', operands: 1, valueFlags: ['--root'], boolFlags: [] },
+  { name: 'run', operands: 1, valueFlags: ['--root'], boolFlags: ['--json'] },
   { name: 'export', operands: 2, valueFlags: ['--root'], boolFlags: ['--json'] },
   { name: 'abort', operands: 1, valueFlags: ['--root', '--reason'], boolFlags: ['--json'] },
 ] as const;
@@ -132,15 +130,32 @@ async function runSetup(invocation: ParsedArenaInvocation): Promise<void> {
   );
 }
 
-function runExecutionGate(invocation: ParsedArenaInvocation): void {
+async function runExecutionGate(invocation: ParsedArenaInvocation): Promise<void> {
   const experimentId = invocation.positional[0] as string;
-  const bundle = loadArenaExperiment(experimentId, optionsFor(invocation));
-  throw new CommandError(
-    `arena run execution is unavailable: ${experimentId} is a verified frozen bundle at ${bundle.path}, ` +
-      'but the executor wiring driving repetitions through the isolated arena.agent ' +
-      'adapter is not wired yet. No measurement rows were fabricated.',
-    { kind: 'runtime', code: EXIT.error }
-  );
+  const result = await executeArenaExperiment({ experimentId, ...optionsFor(invocation) });
+  const unavailableLines = result.unavailable
+    .slice(0, 20)
+    .map(row => `unavailable ${row.runId ?? 'unknown'}: ${row.code} ${row.path}: ${row.message}`);
+  if (result.unavailableRuns > 0) {
+    const additional =
+      result.unavailable.length > 20
+        ? `; additional unavailable diagnostics: ${result.unavailable.length - 20}`
+        : '';
+    throw new CommandError(
+      `arena run refused ${result.unavailableRuns} planned attempt(s) as unavailable; ` +
+        'no measurement rows were fabricated for them. ' +
+        `Diagnostics: ${unavailableLines.join('; ')}${additional}`,
+      { kind: 'runtime', code: EXIT.error }
+    );
+  }
+  emitResult(invocation, result, [
+    `experiment: ${result.experimentId}`,
+    `planned runs: ${result.plannedRuns}`,
+    `started: ${result.startedRuns}`,
+    `terminal retained: ${result.retainedTerminalRuns}`,
+    `interrupted recovered: ${result.recoveredInterruptedRuns}`,
+    `unavailable: ${result.unavailableRuns}`,
+  ]);
 }
 
 function runExport(invocation: ParsedArenaInvocation): void {
