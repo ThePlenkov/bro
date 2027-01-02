@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -405,9 +413,16 @@ test('state mutations roll back when audit cannot commit', t => {
 
 test('state.create rolls back when its replay marker cannot commit', t => {
   const { root, backend } = coordinateStore(t);
+  if (process.getuid?.() === 0) {
+    t.skip('permission-based replay-marker failure requires a non-root user');
+    return;
+  }
   const idempotencyDirectory = join(root, '.beads', 'bro-facade', 'idempotency');
-  mkdirSync(dirname(idempotencyDirectory), { recursive: true });
-  writeFileSync(idempotencyDirectory, 'not a directory');
+  mkdirSync(idempotencyDirectory, { recursive: true });
+  chmodSync(idempotencyDirectory, 0o500);
+  t.after(() => {
+    if (existsSync(idempotencyDirectory)) chmodSync(idempotencyDirectory, 0o700);
+  });
   const failed = createLaneStateResult({ backend, idempotencyKey: 'replay-rollback' });
   assert.equal(failure(failed).code, 'unavailable');
   const missing = failure(
@@ -415,7 +430,7 @@ test('state.create rolls back when its replay marker cannot commit', t => {
   );
   assert.equal(missing.code, 'not_found');
 
-  rmSync(idempotencyDirectory);
+  chmodSync(idempotencyDirectory, 0o700);
   const created = createLaneState({ backend, idempotencyKey: 'replay-rollback' });
   assert.equal(created.revision, '1');
   const audit = unwrap(
@@ -439,6 +454,17 @@ test('lease enumeration rejects a symlinked storage directory', t => {
   mkdirSync(facadeDirectory, { recursive: true });
   mkdirSync(outside);
   symlinkSync(outside, join(facadeDirectory, 'leases'), 'dir');
+  const result = failure(backend.coordinateCommand({ op: 'leases.list', actor }));
+  assert.equal(result.code, 'unavailable');
+});
+
+test('lease enumeration rejects a symlinked backend parent directory', t => {
+  const { root, backend } = coordinateStore(t);
+  const beadsDirectory = join(root, '.beads');
+  const outside = join(root, 'outside-facade');
+  mkdirSync(beadsDirectory, { recursive: true });
+  mkdirSync(join(outside, 'leases'), { recursive: true });
+  symlinkSync(outside, join(beadsDirectory, 'bro-facade'), 'dir');
   const result = failure(backend.coordinateCommand({ op: 'leases.list', actor }));
   assert.equal(result.code, 'unavailable');
 });

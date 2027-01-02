@@ -9691,6 +9691,7 @@ function safeBackendFileName(fileName) {
 	return true;
 }
 function backendStorageFile(ctx, ref) {
+	backendOwnedDirectoryKind(ctx, ref.directory);
 	if (!safeBackendFileName(ref.fileName)) throwBackend({
 		code: "unavailable",
 		message: `backend storage file name ${ref.fileName} is unsafe`
@@ -9769,29 +9770,36 @@ function backendStorageEntryNames(entries, directory) {
 *  narrower filename shape; atomic-write temp siblings may share the broad
 *  backend-safe alphabet and are not interpreted here. */
 function missingStoragePath(error) {
-	const code = error.code;
-	return code === "ENOENT" || code === "ENOTDIR";
+	return error.code === "ENOENT";
 }
-/** Inspect a backend storage directory without following a final symlink.
-*  Operator corruption must not turn enumeration or legacy cleanup into reads
-*  and removals outside the `.beads` ownership boundary. */
-function storageDirectoryKind(file) {
-	let kind;
-	try {
-		kind = ioLstatKind(file.path);
-	} catch (error) {
-		if (missingStoragePath(error)) return null;
-		backendIoFailure("inspect", file, error);
+/** Validate every backend-owned directory component without following a
+*  symlink. The caller-selected beads root is the trust boundary; the
+*  backend-owned `bro-facade` tree beneath it must be real directories so
+*  operator corruption cannot turn enumeration, reads, writes, or rollback
+*  cleanup into access outside that boundary. A missing chain is absence,
+*  while a file, symlink, or other occupant is loud storage corruption. */
+function backendOwnedDirectoryKind(ctx, directory) {
+	let current = ctx.beadsDir;
+	for (const segment of directory.split("/")) {
+		current = join(current, segment);
+		let kind;
+		try {
+			kind = ioLstatKind(current);
+		} catch (error) {
+			if (missingStoragePath(error)) return "missing";
+			backendIoFailure("inspect", { path: current }, error);
+		}
+		if (kind.directory) continue;
+		throwBackend({
+			code: "unavailable",
+			message: `backend storage path ${current} is not a real directory`
+		});
 	}
-	if (kind.directory) return "directory";
-	throwBackend({
-		code: "unavailable",
-		message: `backend storage path ${file.path} is not a real directory`
-	});
+	return "directory";
 }
 function listBackendStorageFileNames(ctx, directory) {
 	const file = { path: join(ctx.beadsDir, directory) };
-	if (storageDirectoryKind(file) === null) return [];
+	if (backendOwnedDirectoryKind(ctx, directory) === "missing") return [];
 	let scanned;
 	try {
 		scanned = ioReadDirRawBounded(file.path, BACKEND_STORAGE_LIST_ENTRY_BOUND);
