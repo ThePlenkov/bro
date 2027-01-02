@@ -258,9 +258,11 @@ preserving legacy non-expiring behavior must use `LEGACY_NONEXPIRING_TTL_MS`
 (315,360,000,000 ms — ten 365-day years), heartbeat it, and document the bounded
 expiry rather than hiding the approximation in an arbitrary literal. Heartbeat
 extends expiry. Owner mismatch fails `conflict.owner`; token or generation
-mismatch fails `conflict.token`. Release is idempotent for the same owner and
-token while that generation remains latest: the retry returns success and emits
-no second event. Once a successor generation exists, the stale token fails
+mismatch fails `conflict.token`. Release of the latest generation succeeds for
+the matching owner/token whether the lease is active or expired, and records
+the released state. Release is then idempotent for the same owner and token
+while that generation remains latest: the retry returns success and emits no
+second event. Once a successor generation exists, the stale token fails
 `conflict.token`. Acquire and reclaim create a lease generation, so they carry
 `idempotencyKey`: exact replay returns the original generation without advancing
 the fencing token, and key reuse with different canonical input follows the
@@ -271,13 +273,14 @@ Acquire may carry `liveness` process metadata. `machine` is an opaque,
 non-secret machine/boot discriminator meaningful to the verifier, `host` is
 optional human diagnostic text, `pid` the process, and `start` an opaque
 process-instance discriminator on that machine. Empty `machine`/`start` or a
-non-positive non-integer pid fails `invalid.liveness`. The machine/start encoding
-is implementation/platform-owned; a producer and verifier using different
-encodings have no verifiable evidence, never evidence of death. The backend
-stores and reports the object verbatim but treats it as an assertion, never as
-proof. The latest generation record for a key is part of fencing state and remains
-inspectable after release or expiry until replaced; storage compaction may not
-revoke fencing monotonicity or make that latest generation invisible.
+pid that is not a positive safe integer fails `invalid.liveness`. The
+machine/start encoding is implementation/platform-owned; a producer and verifier
+using different encodings have no verifiable evidence, never evidence of death.
+The backend stores and reports the object verbatim but treats it as an assertion,
+never as proof. The latest generation record for a key is part of fencing state
+and remains inspectable after release or expiry until replaced; storage
+compaction may not revoke fencing monotonicity or make that latest generation
+invisible.
 
 `lease.get` and `lease.list` are authoritative reads from the same locked
 command implementation, not derived projections. `space` defaults to `default`;
@@ -288,9 +291,12 @@ in space `merge` the lease key and `lane` field are the same lane string.
 `prefix` filters keys, `includeInactive` adds expired and released generations
 to the default active-only result, and `cursor` is an opaque continuation. A
 non-positive or non-integer `limit` fails `invalid.limit`; a malformed or
-foreign cursor fails `invalid.cursor`. An implementation may return fewer than
-`limit` rows only with a continuation cursor; silent truncation is invalid.
-Results carry owner, fencing token, timestamps, liveness when present, and state
+foreign cursor fails `invalid.cursor`. An implementation may cap a page below
+`limit`, but every short page that is not the end of enumeration must carry a
+continuation cursor; silent truncation is invalid. Pagination is not a snapshot:
+concurrent generation changes may alter membership or state between pages, and
+cursors must resume by key order rather than volatile row offsets. Results carry
+owner, fencing token, timestamps, liveness when present, and state
 `active`, `expired`, or `released`.
 State is evaluated at the read instant; an `active` answer is evidence for
 diagnostics and recovery decisions, never a continuing ownership guarantee.
