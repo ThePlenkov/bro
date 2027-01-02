@@ -35,6 +35,7 @@ import {
   ok,
   property,
   readBackendStorageText,
+  removeBackendStorageText,
   stableJson,
   stringValue,
   throwBackend,
@@ -49,6 +50,7 @@ const MERGE_PREFIX = 'bro.facade.coordinate.merge.';
 const STATE_DIRECTORY = 'bro-facade/state';
 const GATE_DIRECTORY = 'bro-facade/gates';
 const LEASE_DIRECTORY = 'bro-facade/leases';
+const MERGE_LEASE_DIRECTORY = 'bro-facade/merge-leases';
 const MAX_STATE_BYTES = 65_536;
 const RFC3339_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/;
 const RFC3339_FRACTION = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+(?:Z|[+-]\d{2}:\d{2})$/;
@@ -62,8 +64,10 @@ interface StoredLease extends Lease {
 interface StoredState {
   dimension: string;
   key: string;
-  /** Live rows always carry JSON data. Tombstones deliberately omit this
-   *  property so a deleted value cannot be resurrected by observational reads. */
+  /** Live rows carry their JSON data. Tombstones carry JSON null rather than
+   *  the deleted payload: pre-delete data is erased, while mixed-version
+   *  readers that predate tombstones still parse the row as an ordinary null
+   *  value instead of failing the key as malformed backend JSON. */
   value?: unknown;
   revision: string;
   /** RFC 3339 deletion time. The tombstone remains backend-private so the
@@ -418,13 +422,25 @@ interface LeaseSpace {
   prefix: string;
   objectKind: 'lease' | 'merge_slot';
   op: 'lease' | 'merge';
+  directory: string;
+  legacyDirectory?: string;
 }
 
-const NORMAL_LEASE_SPACE: LeaseSpace = { prefix: LEASE_PREFIX, objectKind: 'lease', op: 'lease' };
+const NORMAL_LEASE_SPACE: LeaseSpace = {
+  prefix: LEASE_PREFIX,
+  objectKind: 'lease',
+  op: 'lease',
+  directory: LEASE_DIRECTORY,
+};
 const MERGE_LEASE_SPACE: LeaseSpace = {
   prefix: MERGE_PREFIX,
   objectKind: 'merge_slot',
   op: 'merge',
+  directory: MERGE_LEASE_DIRECTORY,
+  // Merge lanes originally shared the normal-lease directory. New writes are
+  // isolated so lane fanout cannot exhaust normal enumeration; legacy rows
+  // are read through the fallback and removed after the next canonical write.
+  legacyDirectory: LEASE_DIRECTORY,
 };
 
 function leaseFileName(space: LeaseSpace, key: string): string {
@@ -434,7 +450,7 @@ function leaseFileName(space: LeaseSpace, key: string): string {
 
 function validLeaseRowShape(row: Record<string, unknown>): boolean {
   const validators = [
-    () => typeof row.key === 'string' && row.key !== '',
+    () => typeof row.key === 'string',
     () => stringProperties(row, ['token', 'acquiredAt', 'expiresAt']),
     () => validActorShape(row.owner),
   ];
@@ -468,10 +484,11 @@ function readLeaseRow(
   key: string,
   space: LeaseSpace
 ): StoredLease | undefined {
-  const text = readBackendStorageText(ctx, {
-    directory: LEASE_DIRECTORY,
-    fileName: leaseFileName(space, key),
-  });
+  const fileName = leaseFileName(space, key);
+  let text = readBackendStorageText(ctx, { directory: space.directory, fileName });
+  if (text === undefined && space.legacyDirectory !== undefined) {
+    text = readBackendStorageText(ctx, { directory: space.legacyDirectory, fileName });
+  }
   return text === undefined ? undefined : parseLease(text, key);
 }
 
@@ -482,11 +499,15 @@ function requireLeaseRow(ctx: BdBackendContext, key: string, space: LeaseSpace):
 }
 
 function writeLease(ctx: BdBackendContext, lease: StoredLease, space: LeaseSpace): void {
+  const fileName = leaseFileName(space, lease.key);
   writeBackendStorageText(ctx, {
-    directory: LEASE_DIRECTORY,
-    fileName: leaseFileName(space, lease.key),
+    directory: space.directory,
+    fileName,
     content: stableJson(lease),
   });
+  if (space.legacyDirectory !== undefined) {
+    removeBackendStorageText(ctx, { directory: space.legacyDirectory, fileName });
+  }
 }
 
 interface LeaseAuditInput {
@@ -645,7 +666,13 @@ function reclaimLeaseNow(
   return lease;
 }
 
-const LEASE_STORAGE_FILE = /^[0-9a-f]{64}\.json$/;
+const LOWER_HEX = '0123456789abcdef';
+
+function leaseStorageFileName(fileName: string): boolean {
+  if (fileName.length !== 69) return false;
+  if (!fileName.endsWith('.json')) return false;
+  return [...fileName.slice(0, 64)].every(char => LOWER_HEX.includes(char));
+}
 const LEASE_LIST_DEFAULT_LIMIT = 100;
 const LEASE_LIST_MAX_LIMIT = 1_000;
 
@@ -675,18 +702,29 @@ function normalLeaseRow(fileName: string, lease: StoredLease): boolean {
 function readNormalLeaseRows(ctx: BdBackendContext): StoredLease[] {
   const rows: StoredLease[] = [];
   for (const fileName of listBackendStorageFileNames(ctx, LEASE_DIRECTORY)) {
-    if (!LEASE_STORAGE_FILE.test(fileName)) continue;
+    if (!leaseStorageFileName(fileName)) continue;
     const text = readBackendStorageText(ctx, { directory: LEASE_DIRECTORY, fileName });
     if (text === undefined) continue;
     const lease = parseUnknownLease(text);
-    // Normal and merge leases share one backend directory but occupy disjoint
-    // hash key spaces. The row key is inside the digest input, so recomputing
-    // both possible names is the migration-safe discriminator; pre-existing
-    // rows did not carry a space discriminator field. A row matching neither
-    // name is corrupted backend truth, not an empty enumeration result.
+    // Legacy normal and merge leases shared one backend directory and occupy
+    // disjoint hash key spaces. The row key is inside the digest input, so
+    // recomputing both possible names is the migration-safe discriminator;
+    // pre-existing rows did not carry a space discriminator field. A row
+    // matching neither name is corrupted backend truth, not an empty result.
     if (normalLeaseRow(fileName, lease)) {
       rows.push(lease);
-    } else if (leaseFileName(MERGE_LEASE_SPACE, lease.key) !== fileName) {
+    } else if (leaseFileName(MERGE_LEASE_SPACE, lease.key) === fileName) {
+      // Enumeration already had to parse this legacy shared-directory row to
+      // classify it. Move it out while the mutation lock is held so old merge
+      // lanes stop consuming the normal enumeration budget; duplicate canonical
+      // rows are harmless because merge reads prefer MERGE_LEASE_DIRECTORY.
+      writeBackendStorageText(ctx, {
+        directory: MERGE_LEASE_DIRECTORY,
+        fileName,
+        content: stableJson(lease),
+      });
+      removeBackendStorageText(ctx, { directory: LEASE_DIRECTORY, fileName });
+    } else {
       throwBackend({
         code: 'unavailable',
         message: 'lease row key does not match its backend storage address',
@@ -718,10 +756,26 @@ function leaseListLimit(limit: number | undefined): number {
   return limit;
 }
 
+const LEASE_CURSOR_MAX_BYTES = 8_192;
+
+function decodeLeaseCursor(cursor: string): string {
+  if (Buffer.byteLength(cursor, 'utf8') > LEASE_CURSOR_MAX_BYTES) {
+    throwBackend({ code: 'invalid', message: 'leases.list cursor exceeds the input bound' });
+  }
+  try {
+    const decoded: unknown = JSON.parse(cursor);
+    if (typeof decoded === 'string') return decoded;
+  } catch {
+    // Handled by the typed failure below; cursor syntax is caller input, not backend truth.
+  }
+  throwBackend({ code: 'invalid', message: 'leases.list cursor is malformed' });
+}
+
 function leasePageStart(rows: StoredLease[], cursor: string | undefined): number {
   if (cursor === undefined) return 0;
-  if (cursor === '') throwBackend({ code: 'invalid', message: 'leases.list cursor is empty' });
-  return rows.findIndex(row => compareUtf8(row.key, cursor) > 0);
+  const after = decodeLeaseCursor(cursor);
+  const start = rows.findIndex(row => compareUtf8(row.key, after) > 0);
+  return start === -1 ? rows.length : start;
 }
 
 function listLeasesNow(
@@ -737,7 +791,7 @@ function listLeasesNow(
   const last = page.at(-1);
   return {
     leases: page.map(row => leaseInspection(row, nowMs(ctx))),
-    ...(!exhausted && last !== undefined ? { nextCursor: last.key } : {}),
+    ...(!exhausted && last !== undefined ? { nextCursor: stableJson(last.key) } : {}),
   };
 }
 
@@ -768,7 +822,8 @@ function validStatePayload(row: Record<string, unknown>): boolean {
     return (
       typeof row.deletedAt === 'string' &&
       validRfc3339(row.deletedAt) &&
-      !Object.hasOwn(row, 'value')
+      Object.hasOwn(row, 'value') &&
+      row.value === null
     );
   }
   return Object.hasOwn(row, 'value') && jsonData(row.value);
@@ -821,9 +876,49 @@ function writeState(ctx: BdBackendContext, state: StoredState): void {
   });
 }
 
+function restoreStateRow(
+  ctx: BdBackendContext,
+  ref: StateRef,
+  prior: StoredState | undefined
+): void {
+  if (prior !== undefined) {
+    writeState(ctx, prior);
+    return;
+  }
+  removeBackendStorageText(ctx, { directory: STATE_DIRECTORY, fileName: stateFileName(ref) });
+}
+
+interface StateCommit {
+  ref: StateRef;
+  state: StoredState;
+  prior: StoredState | undefined;
+  audit: CoordinateAuditInput;
+}
+
+/** Commit one state row plus its ledger record as a compensating mutation.
+ *  Cross-file atomicity does not exist here, so an audit failure restores the
+ *  prior row (or removes a newly created one) inside the same mutation lock.
+ *  Replay-marker failure uses the same restoration seam through idempotent(). */
+function commitStateMutation(ctx: BdBackendContext, commit: StateCommit): void {
+  writeState(ctx, commit.state);
+  try {
+    auditCoordinate(ctx, commit.audit);
+  } catch (error) {
+    restoreStateRow(ctx, commit.ref, commit.prior);
+    throw error;
+  }
+}
+
 function stateRevisionAfter(state: StoredState | undefined): string {
   const current = state === undefined ? 0 : Number(state.revision);
-  return String(Number.isSafeInteger(current) ? current + 1 : 1);
+  const next = current + 1;
+  if (!Number.isSafeInteger(next) || next >= Number.MAX_SAFE_INTEGER) {
+    throwBackend({
+      code: 'conflict',
+      message: 'state revision counter is exhausted',
+    });
+  }
+  return String(next);
 }
 
 function validateStateValue(value: unknown): void {
@@ -856,14 +951,18 @@ function createStateNow(
     value: input.value,
     revision: stateRevisionAfter(prior),
   };
-  writeState(ctx, state);
-  auditCoordinate(ctx, {
-    op: 'state.create',
-    objectKind: 'state',
-    objectId: statePairId(ref),
-    actor: input.actor,
-    before: prior,
-    after: state,
+  commitStateMutation(ctx, {
+    ref,
+    state,
+    prior,
+    audit: {
+      op: 'state.create',
+      objectKind: 'state',
+      objectId: statePairId(ref),
+      actor: input.actor,
+      before: prior,
+      after: state,
+    },
   });
   return { revision: state.revision };
 }
@@ -880,11 +979,14 @@ function createState(
   input: Extract<CoordinateCommandInput, { op: 'state.create' }>
 ): ImplResult<{ revision: string }> {
   const { idempotencyKey: _key, ...canonical } = input;
+  const ref = { dimension: input.dimension, key: input.key };
+  const prior = readState(ctx, ref);
   return idempotent(ctx, {
     namespace: 'coordinate.state.create',
     key: input.idempotencyKey,
     input: canonical,
     operation: () => createStateResult(ctx, input),
+    rollback: () => restoreStateRow(ctx, ref, prior),
   });
 }
 
@@ -907,16 +1009,21 @@ function deleteStateNow(
     dimension: input.dimension,
     key: input.key,
     revision: stateRevisionAfter(prior),
+    value: null,
     deletedAt: ctx.now().toISOString(),
   };
-  writeState(ctx, tombstone);
-  auditCoordinate(ctx, {
-    op: 'state.delete',
-    objectKind: 'state',
-    objectId: statePairId(ref),
-    actor: input.actor,
-    before: prior,
-    after: tombstone,
+  commitStateMutation(ctx, {
+    ref,
+    state: tombstone,
+    prior,
+    audit: {
+      op: 'state.delete',
+      objectKind: 'state',
+      objectId: statePairId(ref),
+      actor: input.actor,
+      before: prior,
+      after: tombstone,
+    },
   });
   return { revision: tombstone.revision };
 }
@@ -956,14 +1063,19 @@ function putStateNow(
     value: input.value,
     revision: stateRevisionAfter(prior),
   };
-  writeState(ctx, state);
-  auditCoordinate(ctx, {
-    op: 'state.put',
-    objectKind: 'state',
-    objectId: statePairId({ dimension: input.dimension, key: input.key }),
-    actor: input.actor,
-    before: prior,
-    after: state,
+  const ref = { dimension: input.dimension, key: input.key };
+  commitStateMutation(ctx, {
+    ref,
+    state,
+    prior,
+    audit: {
+      op: 'state.put',
+      objectKind: 'state',
+      objectId: statePairId(ref),
+      actor: input.actor,
+      before: prior,
+      after: state,
+    },
   });
   return { revision: state.revision };
 }

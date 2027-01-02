@@ -42,9 +42,10 @@ function commandValue<T>(result: CommandResult<T>): T {
   return result.value;
 }
 
-test('the locked reference coordinate implementation executes evolution primitives', t => {
+function lockedCoordinate(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'bro-coordinate-locked-primitives-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  testGit(['init', '-q'], { cwd: root });
   mkdirSync(join(root, '.bro'), { recursive: true });
   const lock = createEmptyLock('test');
   lock.slots['coordinate.command'] = {
@@ -53,8 +54,14 @@ test('the locked reference coordinate implementation executes evolution primitiv
     disabled: [],
   };
   writeBroLockAtomic(join(root, '.bro', 'bro.lock'), lock);
-  const facade = createCoordinateFacade({ cwd: root, beadsDir: join(root, 'store') });
-  const actor = { kind: 'agent' as const, id: 'locked-test' };
+  return {
+    facade: createCoordinateFacade({ cwd: root, beadsDir: join(root, 'store') }),
+    actor: { kind: 'agent' as const, id: 'locked-test' },
+  };
+}
+
+test('the locked reference coordinate implementation executes evolution primitives', t => {
+  const { facade, actor } = lockedCoordinate(t);
 
   const lease = commandValue(
     facade.commandSync({ op: 'lease.acquire', key: 'locked-lease', ttlMs: 10_000, actor })

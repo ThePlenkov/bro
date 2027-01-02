@@ -9,7 +9,13 @@ import { join } from 'node:path';
 import { bdAt, bdTimeoutMs } from './bd.ts';
 import { LockTimeout, lockHolderPid, withFileLock } from './filelock.ts';
 import { canonicalJson, isJsonValue } from './hook-event.ts';
-import { ioPathKind, ioReadDirRawBounded, ioReadText, ioWritePrivateTextAtomic } from './io.ts';
+import {
+  ioPathKind,
+  ioReadDirRawBounded,
+  ioReadText,
+  ioRemoveFile,
+  ioWritePrivateTextAtomic,
+} from './io.ts';
 import type { AuditEvent, AuditObjectKind } from './audit-facade.ts';
 import type { Actor, Failure, ImplResult } from './work-envelope.ts';
 
@@ -400,7 +406,15 @@ interface BackendStorageFile {
   path: string;
 }
 
-const SAFE_BACKEND_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const ASCII_ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const SAFE_BACKEND_FILE_SUFFIX_CHARS = `${ASCII_ALNUM}._-`;
+
+function safeBackendFileName(fileName: string): boolean {
+  if (fileName.length === 0) return false;
+  if (fileName.length > 200) return false;
+  if (!ASCII_ALNUM.includes(fileName.charAt(0))) return false;
+  return [...fileName.slice(1)].every(char => SAFE_BACKEND_FILE_SUFFIX_CHARS.includes(char));
+}
 
 export interface BackendStorageRef {
   directory: string;
@@ -408,7 +422,7 @@ export interface BackendStorageRef {
 }
 
 function backendStorageFile(ctx: BdBackendContext, ref: BackendStorageRef): BackendStorageFile {
-  if (!SAFE_BACKEND_FILE_NAME.test(ref.fileName)) {
+  if (!safeBackendFileName(ref.fileName)) {
     throwBackend({
       code: 'unavailable',
       message: `backend storage file name ${ref.fileName} is unsafe`,
@@ -432,6 +446,31 @@ export function writeBackendStorageText(ctx: BdBackendContext, ref: BackendStora
   writeBackendText(ctx, backendStorageFile(ctx, ref), ref.content);
 }
 
+/** Remove one backend-storage row during rollback of a mutation that failed
+ *  before its replay marker became durable. Missing rows are already in the
+ *  rollback target state; non-file occupants remain loud storage corruption. */
+export function removeBackendStorageText(ctx: BdBackendContext, ref: BackendStorageRef): void {
+  const file = backendStorageFile(ctx, ref);
+  let kind: ReturnType<typeof ioPathKind>;
+  try {
+    kind = ioPathKind(file.path);
+  } catch (error) {
+    backendIoFailure('inspect', file, error);
+  }
+  if (kind === null) return;
+  if (kind !== 'file') {
+    throwBackend({
+      code: 'unavailable',
+      message: `backend storage path ${file.path} is not a file`,
+    });
+  }
+  try {
+    ioRemoveFile(file.path);
+  } catch (error) {
+    backendIoFailure('remove', file, error);
+  }
+}
+
 function auditSequenceFile(ctx: BdBackendContext): BackendStorageFile {
   return backendStorageFile(ctx, { directory: 'bro-facade', fileName: 'audit-sequence' });
 }
@@ -453,6 +492,28 @@ function backendIoFailure(action: string, file: BackendStorageFile, error: unkno
 }
 
 const BACKEND_STORAGE_LIST_ENTRY_BOUND = 10_000;
+
+/** Keep only backend-safe regular files. A safe-shaped directory or symlink
+ *  is storage corruption because it may occupy the exact address of a row;
+ *  unsafe foreign names remain outside the backend's filename alphabet. */
+function backendStorageEntryNames(
+  entries: ReturnType<typeof ioReadDirRawBounded>['entries'],
+  directory: string
+): string[] {
+  const names: string[] = [];
+  for (const entry of entries) {
+    const name = entry.name.toString('utf8');
+    if (!safeBackendFileName(name)) continue;
+    if (!entry.isFile()) {
+      throwBackend({
+        code: 'unavailable',
+        message: `backend storage entry ${join(directory, name)} is not a regular file`,
+      });
+    }
+    names.push(name);
+  }
+  return names;
+}
 
 /** Enumerate regular backend-storage filenames in deterministic UTF-8 byte
  *  order. The bound is infrastructure protection, not a pagination contract:
@@ -488,11 +549,7 @@ export function listBackendStorageFileNames(ctx: BdBackendContext, directory: st
       retryable: true,
     });
   }
-  return scanned.entries
-    .filter(entry => entry.isFile())
-    .map(entry => entry.name.toString('utf8'))
-    .filter(name => SAFE_BACKEND_FILE_NAME.test(name))
-    .sort(compareUtf8);
+  return backendStorageEntryNames(scanned.entries, file.path).sort(compareUtf8);
 }
 
 function readBackendText(file: BackendStorageFile): string | undefined {
@@ -720,6 +777,10 @@ export interface IdempotencyRequest<T> {
   key: string;
   input: unknown;
   operation: () => ImplResult<T>;
+  /** Best-effort compensation when the mutation succeeded but its replay
+   *  marker cannot be persisted. Runs inside the same backend mutation lock;
+   *  failure is loud rather than being converted into apparent success. */
+  rollback?: () => void;
 }
 
 /** Run an operation under the spec's exact-input idempotency rule. The
@@ -740,12 +801,14 @@ export function idempotent<T>(
   const result = request.operation();
   if (result.status === 'error') return result;
   const written = writeIdempotency(ctx, { ...request, value: result.value });
-  if (written.status === 'error')
+  if (written.status === 'error') {
+    request.rollback?.();
     return failureResult({
       code: written.error.code,
       message: written.error.message,
       retryable: true,
     });
+  }
   return result;
 }
 
