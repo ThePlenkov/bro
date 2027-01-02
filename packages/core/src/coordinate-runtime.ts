@@ -73,28 +73,46 @@ function exceptionEnvelope<T>(error: unknown, provenance: Provenance): CommandRe
   };
 }
 
-function validLockedSlot(value: unknown): value is { active: string[] } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const active = Object.getOwnPropertyDescriptor(value, 'active')?.value;
-  return Array.isArray(active) && active.every(plugin => typeof plugin === 'string');
+type WorkSlot = 'coordinate.command' | 'task.command';
+
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null) return false;
+  if (Array.isArray(value)) return false;
+  return typeof value === 'object';
 }
 
-function lockedWorkPlugin(
-  cwd: string,
-  slot: 'coordinate.command' | 'task.command'
-): string | undefined {
+function stringArray(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  return value.every(plugin => typeof plugin === 'string');
+}
+
+function validLockedSlot(value: unknown): value is { active: string[] } {
+  if (!objectRecord(value)) return false;
+  return stringArray(Object.getOwnPropertyDescriptor(value, 'active')?.value);
+}
+
+function lockForSlot(cwd: string, slot: WorkSlot) {
   const result = readBroLockDetailed({ path: defaultBroLockPath(cwd) });
   if (result.status === 'invalid') {
     throw new Error(`invalid bro.lock while resolving ${slot}: ${result.reason}`);
   }
-  if (result.status === 'missing') return undefined;
-  const slotsValue: unknown = (result.lock as { slots?: unknown }).slots;
-  if (typeof slotsValue !== 'object' || slotsValue === null || Array.isArray(slotsValue)) {
+  return result.status === 'missing' ? undefined : result.lock;
+}
+
+function lockSlots(lock: unknown, slot: WorkSlot): Record<WorkSlot, unknown> {
+  const slotsValue: unknown = (lock as { slots?: unknown }).slots;
+  if (!objectRecord(slotsValue)) {
     throw new Error(`invalid bro.lock while resolving ${slot}: slots must be an object`);
   }
-  const slots = slotsValue as Record<'coordinate.command' | 'task.command', unknown>;
-  const locked: unknown =
-    slot === 'coordinate.command' ? slots['coordinate.command'] : slots['task.command'];
+  return slotsValue as Record<WorkSlot, unknown>;
+}
+
+function slotBinding(slots: Record<WorkSlot, unknown>, slot: WorkSlot): unknown {
+  return slot === 'coordinate.command' ? slots['coordinate.command'] : slots['task.command'];
+}
+
+function activePlugin(slots: Record<WorkSlot, unknown>, slot: WorkSlot): string | undefined {
+  const locked = slotBinding(slots, slot);
   if (locked === undefined) return undefined;
   if (!validLockedSlot(locked)) {
     throw new Error(`invalid bro.lock while resolving ${slot}: slot binding is malformed`);
@@ -102,7 +120,12 @@ function lockedWorkPlugin(
   return locked.active[0];
 }
 
-function validateReferenceBinding(cwd: string, slot: 'coordinate.command' | 'task.command'): void {
+function lockedWorkPlugin(cwd: string, slot: WorkSlot): string | undefined {
+  const lock = lockForSlot(cwd, slot);
+  return lock === undefined ? undefined : activePlugin(lockSlots(lock, slot), slot);
+}
+
+function validateReferenceBinding(cwd: string, slot: WorkSlot): void {
   const locked = lockedWorkPlugin(cwd, slot);
   if (locked !== undefined && locked !== BD_BACKEND_PLUGIN_REF) {
     throw new Error(

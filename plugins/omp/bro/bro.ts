@@ -13495,22 +13495,41 @@ function exceptionEnvelope(error, provenance) {
 		provenance
 	};
 }
-function validLockedSlot(value) {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-	const active = Object.getOwnPropertyDescriptor(value, "active")?.value;
-	return Array.isArray(active) && active.every((plugin) => typeof plugin === "string");
+function objectRecord(value) {
+	if (value === null) return false;
+	if (Array.isArray(value)) return false;
+	return typeof value === "object";
 }
-function lockedWorkPlugin(cwd, slot) {
+function stringArray$1(value) {
+	if (!Array.isArray(value)) return false;
+	return value.every((plugin) => typeof plugin === "string");
+}
+function validLockedSlot(value) {
+	if (!objectRecord(value)) return false;
+	return stringArray$1(Object.getOwnPropertyDescriptor(value, "active")?.value);
+}
+function lockForSlot(cwd, slot) {
 	const result = readBroLockDetailed({ path: defaultBroLockPath(cwd) });
 	if (result.status === "invalid") throw new Error(`invalid bro.lock while resolving ${slot}: ${result.reason}`);
-	if (result.status === "missing") return void 0;
-	const slotsValue = result.lock.slots;
-	if (typeof slotsValue !== "object" || slotsValue === null || Array.isArray(slotsValue)) throw new Error(`invalid bro.lock while resolving ${slot}: slots must be an object`);
-	const slots = slotsValue;
-	const locked = slot === "coordinate.command" ? slots["coordinate.command"] : slots["task.command"];
+	return result.status === "missing" ? void 0 : result.lock;
+}
+function lockSlots(lock, slot) {
+	const slotsValue = lock.slots;
+	if (!objectRecord(slotsValue)) throw new Error(`invalid bro.lock while resolving ${slot}: slots must be an object`);
+	return slotsValue;
+}
+function slotBinding(slots, slot) {
+	return slot === "coordinate.command" ? slots["coordinate.command"] : slots["task.command"];
+}
+function activePlugin(slots, slot) {
+	const locked = slotBinding(slots, slot);
 	if (locked === void 0) return void 0;
 	if (!validLockedSlot(locked)) throw new Error(`invalid bro.lock while resolving ${slot}: slot binding is malformed`);
 	return locked.active[0];
+}
+function lockedWorkPlugin(cwd, slot) {
+	const lock = lockForSlot(cwd, slot);
+	return lock === void 0 ? void 0 : activePlugin(lockSlots(lock, slot), slot);
 }
 function validateReferenceBinding(cwd, slot) {
 	const locked = lockedWorkPlugin(cwd, slot);
@@ -13849,7 +13868,7 @@ async function releaseIndexLease(coordinate, lease, actor) {
 async function releaseAfterOperationFailure(coordinate, lease, actor) {
 	try {
 		await releaseIndexLease(coordinate, lease, actor);
-	} catch {}
+	} catch (error) {}
 }
 async function withIndexLock(coordinate, operation) {
 	const actor = lockActor();

@@ -158,9 +158,10 @@ async function releaseAfterOperationFailure(
 ): Promise<void> {
   try {
     await releaseIndexLease(coordinate, lease, actor);
-  } catch {
+  } catch (error) {
     // The operation's failure is primary. This lease is short-lived, so a
     // secondary cleanup failure converges at expiry instead of masking it.
+    void error;
   }
 }
 
