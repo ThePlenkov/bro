@@ -14,6 +14,7 @@ import {
   ioReadDirRawBounded,
   ioReadText,
   ioRemoveFile,
+  ioLstatKind,
   ioWritePrivateTextAtomic,
 } from './io.ts';
 import type { AuditEvent, AuditObjectKind } from './audit-facade.ts';
@@ -524,21 +525,32 @@ function backendStorageEntryNames(
  *  would fabricate an empty or partial success. Callers filter their own
  *  narrower filename shape; atomic-write temp siblings may share the broad
  *  backend-safe alphabet and are not interpreted here. */
-export function listBackendStorageFileNames(ctx: BdBackendContext, directory: string): string[] {
-  const file = { path: join(ctx.beadsDir, directory) };
-  let kind: ReturnType<typeof ioPathKind>;
+function missingStoragePath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/** Inspect a backend storage directory without following a final symlink.
+ *  Operator corruption must not turn enumeration or legacy cleanup into reads
+ *  and removals outside the `.beads` ownership boundary. */
+function storageDirectoryKind(file: BackendStorageFile): 'directory' | null {
+  let kind: ReturnType<typeof ioLstatKind>;
   try {
-    kind = ioPathKind(file.path);
+    kind = ioLstatKind(file.path);
   } catch (error) {
+    if (missingStoragePath(error)) return null;
     backendIoFailure('inspect', file, error);
   }
-  if (kind === null) return [];
-  if (kind !== 'directory') {
-    throwBackend({
-      code: 'unavailable',
-      message: `backend storage path ${file.path} is not a directory`,
-    });
-  }
+  if (kind.directory) return 'directory';
+  throwBackend({
+    code: 'unavailable',
+    message: `backend storage path ${file.path} is not a real directory`,
+  });
+}
+
+export function listBackendStorageFileNames(ctx: BdBackendContext, directory: string): string[] {
+  const file = { path: join(ctx.beadsDir, directory) };
+  if (storageDirectoryKind(file) === null) return [];
   let scanned: ReturnType<typeof ioReadDirRawBounded>;
   try {
     scanned = ioReadDirRawBounded(file.path, BACKEND_STORAGE_LIST_ENTRY_BOUND);

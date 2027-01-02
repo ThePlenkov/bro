@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -381,6 +381,82 @@ test('state.create rolls back when its replay marker cannot commit', t => {
   rmSync(idempotencyDirectory);
   const created = createLaneState({ backend, idempotencyKey: 'replay-rollback' });
   assert.equal(created.revision, '1');
+  const audit = unwrap(
+    backend.auditQuery({
+      op: 'history',
+      objectKind: 'state',
+      objectId: '["merge","create-lane"]',
+      limit: 10,
+    })
+  ).items;
+  assert.deepEqual(
+    audit.map(event => event.action),
+    ['coordinate.state.create', 'coordinate.state.create.rollback', 'coordinate.state.create']
+  );
+});
+
+test('lease enumeration rejects a symlinked storage directory', t => {
+  const { root, backend } = coordinateStore(t);
+  const facadeDirectory = join(root, '.beads', 'bro-facade');
+  const outside = join(root, 'outside-leases');
+  mkdirSync(facadeDirectory, { recursive: true });
+  mkdirSync(outside);
+  symlinkSync(outside, join(facadeDirectory, 'leases'), 'dir');
+  const result = failure(backend.coordinateCommand({ op: 'leases.list', actor }));
+  assert.equal(result.code, 'unavailable');
+});
+
+test('lease acquisition bounds keys so generated cursors remain readable', t => {
+  const { backend } = coordinateStore(t);
+  const tooLong = failure(
+    backend.coordinateCommand({
+      op: 'lease.acquire',
+      key: 'x'.repeat(1_025),
+      ttlMs: 1_000,
+      actor,
+    })
+  );
+  assert.equal(tooLong.code, 'invalid');
+  assert.equal(acquireLease({ backend, key: 'x'.repeat(1_024) }).token, '1');
+});
+
+interface NormalLeaseSeed {
+  root: string;
+  key: string;
+  token: string;
+}
+
+function seedNormalLease(seed: NormalLeaseSeed): void {
+  const digest = createHash('sha256')
+    .update(`bro.facade.coordinate.lease. ${seed.key}`, 'utf8')
+    .digest('hex');
+  const directory = join(seed.root, '.beads', 'bro-facade', 'leases');
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `${digest}.json`),
+    JSON.stringify({
+      key: seed.key,
+      owner: actor,
+      token: seed.token,
+      acquiredAt: '2025-01-01T00:00:00.000Z',
+      expiresAt: '2025-01-01T00:00:01.000Z',
+    })
+  );
+}
+
+test('lease reclaim fails closed at fencing-token exhaustion', t => {
+  const { root, backend } = coordinateStore(t);
+  seedNormalLease({ root, key: 'token-exhausted', token: String(Number.MAX_SAFE_INTEGER) });
+  const result = failure(
+    backend.coordinateCommand({
+      op: 'lease.reclaim',
+      key: 'token-exhausted',
+      ttlMs: 1_000,
+      evidence: 'expired at the token boundary',
+      actor: other,
+    })
+  );
+  assert.equal(result.code, 'conflict');
 });
 
 interface MergeLeaseSeed {
@@ -428,4 +504,27 @@ test('lease enumeration migrates legacy merge rows out of normal storage', t => 
     actor,
   });
   assert.equal(unwrap(heartbeat).lane, 'legacy-lane');
+
+  const conflictFile = seedLegacyMergeLease({ root, lane: 'conflict-lane' });
+  const canonicalDirectory = join(root, '.beads', 'bro-facade', 'merge-leases');
+  writeFileSync(
+    join(canonicalDirectory, conflictFile),
+    JSON.stringify({
+      key: 'conflict-lane',
+      owner: actor,
+      token: '9',
+      acquiredAt: '2025-01-01T00:00:00.000Z',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    })
+  );
+  unwrap(backend.coordinateCommand({ op: 'leases.list', actor }));
+  const preserved = backend.coordinateCommand({
+    op: 'merge.heartbeat',
+    lane: 'conflict-lane',
+    token: '9',
+    ttlMs: 10_000,
+    actor,
+  });
+  assert.equal(unwrap(preserved).lane, 'conflict-lane');
+  assert.equal(existsSync(join(root, '.beads', 'bro-facade', 'leases', conflictFile)), false);
 });

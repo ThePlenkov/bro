@@ -264,7 +264,7 @@ export function ioWritePrivateTextAtomic(input: IoPrivateTextWrite): void {
     ioRename(temporary, path);
   } catch (err) {
     try {
-      unlinkSync(temporary);
+      ioRemoveFile(temporary);
     } catch {
       // Best-effort cleanup: a cleanup failure must not mask the write or
       // rename failure already propagating to the caller.

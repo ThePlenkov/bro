@@ -385,7 +385,11 @@ function activeLease(lease: StoredLease | undefined, atMs: number): lease is Sto
 
 function tokenAfter(lease: StoredLease | undefined): string {
   const current = lease === undefined ? 0 : Number(lease.token);
-  return String(Number.isSafeInteger(current) ? current + 1 : 1);
+  const next = current + 1;
+  if (!Number.isSafeInteger(next)) {
+    throwBackend({ code: 'conflict', message: 'lease fencing token counter is exhausted' });
+  }
+  return String(next);
 }
 
 interface NewLeaseInput {
@@ -542,12 +546,23 @@ interface LeaseAcquireInput {
   actor: Actor;
 }
 
+const MAX_LEASE_KEY_BYTES = 1_024;
+
+function requireLeaseKey(key: string): void {
+  if (Buffer.byteLength(key, 'utf8') <= MAX_LEASE_KEY_BYTES) return;
+  throwBackend({
+    code: 'invalid',
+    message: `lease key exceeds ${MAX_LEASE_KEY_BYTES} UTF-8 bytes`,
+  });
+}
+
 function acquireLeaseNow(
   ctx: BdBackendContext,
   input: LeaseAcquireInput,
   space: LeaseSpace
 ): Lease {
   requirePositiveTtl(input.ttlMs);
+  requireLeaseKey(input.key);
   const prior = readLeaseRow(ctx, input.key, space);
   if (activeLease(prior, nowMs(ctx)))
     throwBackend({ code: 'conflict', message: 'lease is active' });
@@ -719,13 +734,21 @@ function readNormalLeaseRows(ctx: BdBackendContext): StoredLease[] {
     } else if (leaseFileName(MERGE_LEASE_SPACE, lease.key) === fileName) {
       // Enumeration already had to parse this legacy shared-directory row to
       // classify it. Move it out while the mutation lock is held so old merge
-      // lanes stop consuming the normal enumeration budget; duplicate canonical
-      // rows are harmless because merge reads prefer MERGE_LEASE_DIRECTORY.
-      writeBackendStorageText(ctx, {
+      // lanes stop consuming the normal enumeration budget. An existing
+      // canonical row already wins merge reads and is preserved.
+      const canonicalText = readBackendStorageText(ctx, {
         directory: MERGE_LEASE_DIRECTORY,
         fileName,
-        content: stableJson(lease),
       });
+      if (canonicalText === undefined) {
+        writeBackendStorageText(ctx, {
+          directory: MERGE_LEASE_DIRECTORY,
+          fileName,
+          content: stableJson(lease),
+        });
+      } else {
+        parseLease(canonicalText, lease.key);
+      }
       removeBackendStorageText(ctx, { directory: LEASE_DIRECTORY, fileName });
     } else {
       throwBackend({
@@ -977,6 +1000,29 @@ function createStateResult(
   return captureBackend(() => createStateNow(ctx, input));
 }
 
+/** Restore a create whose replay marker could not be persisted, then append
+ *  the compensating ledger transition. The original create event remains
+ *  append-only truth; this second event is what makes the failed command's
+ *  net effect explicit instead of leaving history at the intermediate row. */
+function rollbackCreatedState(
+  ctx: BdBackendContext,
+  input: Extract<CoordinateCommandInput, { op: 'state.create' }>,
+  ref: StateRef,
+  prior: StoredState | undefined
+): void {
+  const rolledBack = readState(ctx, ref);
+  restoreStateRow(ctx, ref, prior);
+  auditCoordinate(ctx, {
+    op: 'state.create.rollback',
+    objectKind: 'state',
+    objectId: statePairId(ref),
+    actor: input.actor,
+    before: rolledBack ?? null,
+    after: prior ?? null,
+    reason: 'idempotency replay marker persistence failed',
+  });
+}
+
 function createState(
   ctx: BdBackendContext,
   input: Extract<CoordinateCommandInput, { op: 'state.create' }>
@@ -989,7 +1035,7 @@ function createState(
     key: input.idempotencyKey,
     input: canonical,
     operation: () => createStateResult(ctx, input),
-    rollback: () => restoreStateRow(ctx, ref, prior),
+    rollback: () => rollbackCreatedState(ctx, input, ref, prior),
   });
 }
 

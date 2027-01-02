@@ -1,6 +1,6 @@
 // bro-adapter — ownership sentinel for `bro plugins` (isBroAdapter); do not remove
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
@@ -6931,10 +6931,27 @@ function ioWritePrivateTextAtomic(input) {
 		ioRename(temporary, path);
 	} catch (err) {
 		try {
-			unlinkSync(temporary);
+			ioRemoveFile(temporary);
 		} catch {}
 		throw err;
 	}
+}
+/** Type and mode bits of a root-contained tree file without following a
+*  final symlink. Runtime hash-on-read needs the non-following view: the
+*  tree contract forbids symlinks, so following one would silently hash
+*  content outside the manifest boundary. Repository-state hashing can ask
+*  for the link's own target bytes in the same non-following view. */
+function ioLstatKind(path, options = {}) {
+	const stat = lstatSync(path);
+	const kind = {
+		mode: stat.mode,
+		size: stat.size,
+		regularFile: stat.isFile(),
+		directory: stat.isDirectory(),
+		symbolicLink: stat.isSymbolicLink()
+	};
+	if (kind.symbolicLink && options.includeSymlinkTarget === true) kind.symlinkTargetBytes = readlinkSync(path, { encoding: "buffer" });
+	return kind;
 }
 /** Classify a scanner-resolved path, following a symlink to the target it
 *  names. Absence is null; permission and I/O errors remain loud. */
@@ -9751,19 +9768,30 @@ function backendStorageEntryNames(entries, directory) {
 *  would fabricate an empty or partial success. Callers filter their own
 *  narrower filename shape; atomic-write temp siblings may share the broad
 *  backend-safe alphabet and are not interpreted here. */
-function listBackendStorageFileNames(ctx, directory) {
-	const file = { path: join(ctx.beadsDir, directory) };
+function missingStoragePath(error) {
+	const code = error.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+}
+/** Inspect a backend storage directory without following a final symlink.
+*  Operator corruption must not turn enumeration or legacy cleanup into reads
+*  and removals outside the `.beads` ownership boundary. */
+function storageDirectoryKind(file) {
 	let kind;
 	try {
-		kind = ioPathKind(file.path);
+		kind = ioLstatKind(file.path);
 	} catch (error) {
+		if (missingStoragePath(error)) return null;
 		backendIoFailure("inspect", file, error);
 	}
-	if (kind === null) return [];
-	if (kind !== "directory") throwBackend({
+	if (kind.directory) return "directory";
+	throwBackend({
 		code: "unavailable",
-		message: `backend storage path ${file.path} is not a directory`
+		message: `backend storage path ${file.path} is not a real directory`
 	});
+}
+function listBackendStorageFileNames(ctx, directory) {
+	const file = { path: join(ctx.beadsDir, directory) };
+	if (storageDirectoryKind(file) === null) return [];
 	let scanned;
 	try {
 		scanned = ioReadDirRawBounded(file.path, BACKEND_STORAGE_LIST_ENTRY_BOUND);
@@ -10975,8 +11003,12 @@ function activeLease(lease, atMs) {
 	return !expired(lease, atMs);
 }
 function tokenAfter(lease) {
-	const current = lease === void 0 ? 0 : Number(lease.token);
-	return String(Number.isSafeInteger(current) ? current + 1 : 1);
+	const next = (lease === void 0 ? 0 : Number(lease.token)) + 1;
+	if (!Number.isSafeInteger(next)) throwBackend({
+		code: "conflict",
+		message: "lease fencing token counter is exhausted"
+	});
+	return String(next);
 }
 function newLease(input) {
 	return {
@@ -11087,8 +11119,17 @@ function leaseAudit(input) {
 function auditLease(ctx, input) {
 	auditCoordinate(ctx, leaseAudit(input));
 }
+const MAX_LEASE_KEY_BYTES = 1024;
+function requireLeaseKey(key) {
+	if (Buffer.byteLength(key, "utf8") <= MAX_LEASE_KEY_BYTES) return;
+	throwBackend({
+		code: "invalid",
+		message: `lease key exceeds ${MAX_LEASE_KEY_BYTES} UTF-8 bytes`
+	});
+}
 function acquireLeaseNow(ctx, input, space) {
 	requirePositiveTtl(input.ttlMs);
+	requireLeaseKey(input.key);
 	const prior = readLeaseRow(ctx, input.key, space);
 	if (activeLease(prior, nowMs(ctx))) throwBackend({
 		code: "conflict",
@@ -11241,11 +11282,16 @@ function readNormalLeaseRows(ctx) {
 		const lease = parseUnknownLease(text);
 		if (normalLeaseRow(fileName, lease)) rows.push(lease);
 		else if (leaseFileName(MERGE_LEASE_SPACE, lease.key) === fileName) {
-			writeBackendStorageText(ctx, {
+			const canonicalText = readBackendStorageText(ctx, {
+				directory: MERGE_LEASE_DIRECTORY,
+				fileName
+			});
+			if (canonicalText === void 0) writeBackendStorageText(ctx, {
 				directory: MERGE_LEASE_DIRECTORY,
 				fileName,
 				content: stableJson(lease)
 			});
+			else parseLease(canonicalText, lease.key);
 			removeBackendStorageText(ctx, {
 				directory: LEASE_DIRECTORY,
 				fileName
@@ -11441,6 +11487,23 @@ function createStateNow(ctx, input) {
 function createStateResult(ctx, input) {
 	return captureBackend(() => createStateNow(ctx, input));
 }
+/** Restore a create whose replay marker could not be persisted, then append
+*  the compensating ledger transition. The original create event remains
+*  append-only truth; this second event is what makes the failed command's
+*  net effect explicit instead of leaving history at the intermediate row. */
+function rollbackCreatedState(ctx, input, ref, prior) {
+	const rolledBack = readState(ctx, ref);
+	restoreStateRow(ctx, ref, prior);
+	auditCoordinate(ctx, {
+		op: "state.create.rollback",
+		objectKind: "state",
+		objectId: statePairId(ref),
+		actor: input.actor,
+		before: rolledBack ?? null,
+		after: prior ?? null,
+		reason: "idempotency replay marker persistence failed"
+	});
+}
 function createState(ctx, input) {
 	const { idempotencyKey: _key, ...canonical } = input;
 	const ref = {
@@ -11453,7 +11516,7 @@ function createState(ctx, input) {
 		key: input.idempotencyKey,
 		input: canonical,
 		operation: () => createStateResult(ctx, input),
-		rollback: () => restoreStateRow(ctx, ref, prior)
+		rollback: () => rollbackCreatedState(ctx, input, ref, prior)
 	});
 }
 function deleteStateNow(ctx, input) {
