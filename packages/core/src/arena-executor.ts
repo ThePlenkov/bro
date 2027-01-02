@@ -9,15 +9,10 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
-  ARENA_EVENTS_FILE,
-  ARENA_EVENTS_MAX_BYTES,
-  ARENA_RESULT_FILE,
-  ARENA_RESULT_MAX_BYTES,
   type ArenaAdapterInvocationResult,
   type ArenaRunSpec,
   invokeArenaAdapter,
   parseArenaRunSpec,
-  scanArenaBytesForSecrets,
 } from './arena-adapter.ts';
 import {
   type ArenaBundleVerification,
@@ -29,6 +24,13 @@ import {
   type ArenaExecutorCorpus,
   readArenaExecutorCorpus,
 } from './arena-corpus.ts';
+import { copyArenaAdapterEvidence } from './arena-executor-evidence.ts';
+import {
+  ARENA_VERIFICATION_COPY_MAX_BYTES,
+  ARENA_VERIFICATION_COPY_MAX_ENTRIES,
+  arenaVerifierOutputDir,
+  invokeArenaPinnedVerifier,
+} from './arena-executor-verifier.ts';
 import {
   readArenaRunLedger,
   scanArenaRunEvidence,
@@ -43,8 +45,16 @@ import {
   preflightArenaRun,
 } from './arena-executor-preflight.ts';
 import {
-  ARENA_ACTIVATION_FILE,
-  ARENA_ACTIVATION_MAX_BYTES,
+  adapterCopyFailureIssues,
+  adapterEvidence,
+  appendScoreIssues,
+  infrastructureScore,
+  noncompletionScore,
+  scoreExecutionFailure,
+  terminalFields,
+  verificationFailureScore,
+} from './arena-executor-score.ts';
+import {
   ARENA_TASK_CRITERIA_FILE,
   ARENA_TASK_PROMPT_FILE,
   type ArenaRunLayout,
@@ -61,7 +71,6 @@ import {
   type ArenaTerminalClass,
   canonicalRfc8785Json,
 } from './arena-manifest.ts';
-import { spawnArenaProtocolProcess, waitArenaProtocolProcess } from './arena-process.ts';
 import {
   type ArenaPlannedRun,
   type ArenaReconciliationRow,
@@ -75,18 +84,11 @@ import {
   scoreArenaVerdictFile,
 } from './arena-scoring.ts';
 import { holdFileLock } from './filelock.ts';
-import {
-  ioCopyTree,
-  ioCreateExclusiveDirectory,
-  ioLstatKind,
-  ioReadDirRawBounded,
-  ioReadRegularFileBytes,
-  ioWriteArtifactBytes,
-} from './io.ts';
+import { ioWriteArtifactBytes } from './io.ts';
 
-export const ARENA_VERIFICATION_COPY_MAX_ENTRIES = 100_000;
-export const ARENA_VERIFICATION_COPY_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const ABORT_POLL_MS = 100;
+
+export { ARENA_VERIFICATION_COPY_MAX_BYTES, ARENA_VERIFICATION_COPY_MAX_ENTRIES };
 
 export type ArenaExecutorErrorCode = 'arena.executor_unavailable' | 'arena.executor_invalid';
 
@@ -202,136 +204,6 @@ function explicitAbortNow(context: ExecutionContext, run: ArenaPlannedRun): bool
     runRoot: runRootFor(context, run),
     experimentId: context.experiment.experimentId,
     runId: run.runId,
-  });
-}
-
-function realDirectoryChain(paths: readonly string[]): boolean {
-  try {
-    return paths.every(path => {
-      const kind = ioLstatKind(path);
-      return kind.directory && !kind.symbolicLink;
-    });
-  } catch {
-    return false;
-  }
-}
-
-function copyEvidenceFile(input: {
-  source: string;
-  target: string;
-  maxBytes: number;
-  ancestors: readonly string[];
-}): boolean {
-  if (!realDirectoryChain(input.ancestors)) {
-    throw new Error(`evidence source ancestry is not a real directory chain: ${input.source}`);
-  }
-  const kind = lstatKindOrNull(input.source);
-  if (kind === null) return false;
-  if (!kind.regularFile || kind.symbolicLink) {
-    throw new Error(`evidence source is not a real regular file: ${input.source}`);
-  }
-  const bytes = ioReadRegularFileBytes(input.source, { maxBytes: input.maxBytes }).bytes;
-  ioWriteArtifactBytes(input.target, bytes, 0o644);
-  return true;
-}
-
-function copyActivationEvidence(input: {
-  layout: ArenaRunLayout;
-  secrets: readonly { name: string; value: string }[];
-}): { path: string; message: string }[] {
-  const source = join(input.layout.activationDir, ARENA_ACTIVATION_FILE);
-  if (!realDirectoryChain([input.layout.activationDir, input.layout.root])) {
-    return [
-      {
-        path: 'sidecars.activation',
-        message:
-          'activation evidence ancestry is not executor-owned real directories and was not copied',
-      },
-    ];
-  }
-  const kind = lstatKindOrNull(source);
-  if (kind === null) return [];
-  if (!kind.regularFile || kind.symbolicLink) {
-    return [
-      {
-        path: 'sidecars.activation',
-        message: 'activation evidence is not a real regular file and was not copied',
-      },
-    ];
-  }
-  try {
-    const bytes = ioReadRegularFileBytes(source, { maxBytes: ARENA_ACTIVATION_MAX_BYTES }).bytes;
-    const exposedNames = scanArenaBytesForSecrets({ bytes, secrets: input.secrets });
-    if (exposedNames.length > 0) {
-      return [
-        {
-          path: 'sidecars.activation',
-          message: `activation evidence exposed declared credential(s) ${exposedNames.join(', ')} and was not copied`,
-        },
-      ];
-    }
-    ioWriteArtifactBytes(
-      join(input.layout.root, 'sidecars', 'activation', ARENA_ACTIVATION_FILE),
-      bytes,
-      0o644
-    );
-    return [];
-  } catch (error) {
-    return [
-      {
-        path: 'sidecars.activation',
-        message: `activation evidence could not be scanned or copied intact: ${(error as Error).message}`,
-      },
-    ];
-  }
-}
-
-function copyAdapterEvidence(input: {
-  layout: ArenaRunLayout;
-  invocation: ArenaAdapterInvocationResult;
-  secrets: readonly { name: string; value: string }[];
-}): { path: string; message: string }[] {
-  const { layout, invocation, secrets } = input;
-  const copyIssues: { path: string; message: string }[] = [];
-  // The raw output remains retained in the run root for local incident
-  // analysis, but exact credential bytes must not be propagated into the
-  // exportable sidecar namespace when the adapter violated redaction.
-  if (
-    invocation.secretScan.exposedNames.length === 0 &&
-    invocation.secretScan.issues.length === 0
-  ) {
-    copyEvidenceFile({
-      source: join(layout.outputDir, ARENA_RESULT_FILE),
-      target: join(layout.root, 'sidecars', 'adapter', ARENA_RESULT_FILE),
-      maxBytes: ARENA_RESULT_MAX_BYTES,
-      ancestors: [layout.outputDir, layout.root],
-    });
-    copyEvidenceFile({
-      source: join(layout.outputDir, ARENA_EVENTS_FILE),
-      target: join(layout.root, 'sidecars', 'adapter', ARENA_EVENTS_FILE),
-      maxBytes: ARENA_EVENTS_MAX_BYTES,
-      ancestors: [layout.outputDir, layout.root],
-    });
-  }
-  copyIssues.push(
-    ...copyActivationEvidence({
-      layout,
-      secrets,
-    })
-  );
-  return copyIssues;
-}
-
-function verifierOutputDir(runRoot: string): string {
-  return join(runRoot, 'verification', 'output');
-}
-
-function copyVerdictEvidence(runRoot: string): void {
-  copyEvidenceFile({
-    source: join(verifierOutputDir(runRoot), 'verdict.json'),
-    target: join(runRoot, 'sidecars', 'verification', 'verdict.json'),
-    maxBytes: 1024 * 1024,
-    ancestors: [verifierOutputDir(runRoot), join(runRoot, 'verification'), runRoot],
   });
 }
 
@@ -516,228 +388,6 @@ async function activateIfRequired(input: {
   return activation.env;
 }
 
-function noncompletionScore(status: 'aborted' | 'infrastructure_error' | 'timeout'): ArenaRunScore {
-  return scoreArenaRunEvidence({ adapterTerminalStatus: status });
-}
-
-function verificationFailureScore(
-  issues: readonly { path: string; message: string }[]
-): ArenaRunScore {
-  return {
-    terminalClass: 'verification_infrastructure_error',
-    outcome: null,
-    validRepetition: false,
-    verificationGrounded: false,
-    grounding: 'none',
-    issues: Object.freeze([...issues]),
-  };
-}
-
-interface VerifierProcessResult {
-  aborted: boolean;
-  issues: { path: string; message: string }[];
-}
-
-interface InvokePinnedVerifierInput {
-  context: ExecutionContext;
-  run: ArenaPlannedRun;
-  task: ArenaCorpusTask;
-  layout: ArenaRunLayout;
-  preflight: ArenaRunPreflight;
-}
-
-function assertEmptyRealDirectory(path: string, label: string): void {
-  const kind = ioLstatKind(path);
-  if (kind.symbolicLink || !kind.directory) {
-    throw new Error(`${label} is not a runner-created real directory`);
-  }
-  const entries = ioReadDirRawBounded(path, 1);
-  if (entries.overflowed || entries.entries.length > 0) {
-    throw new Error(`${label} was modified before verification preparation`);
-  }
-}
-
-function prepareVerificationWorkspace(input: { layout: ArenaRunLayout; task: ArenaCorpusTask }): {
-  workspaceDir: string;
-  outputDir: string;
-  criteriaPath: string;
-} {
-  const verificationRoot = join(input.layout.root, 'verification');
-  const workspaceDir = join(verificationRoot, 'workspace');
-  const outputDir = verifierOutputDir(input.layout.root);
-  const criteriaPath = join(verificationRoot, 'criteria.json');
-  // The verification root is outside the agent workspace but inside the
-  // attempt root. It must still be the empty runner-created directory: an
-  // agent process is not OS-sandboxed, so pre-created entries here are
-  // verification infrastructure tampering rather than a contract input.
-  assertEmptyRealDirectory(verificationRoot, 'verification root');
-  ioCopyTree({
-    sourceDir: input.layout.workspaceDir,
-    targetDir: workspaceDir,
-    maxEntries: ARENA_VERIFICATION_COPY_MAX_ENTRIES,
-    maxBytes: ARENA_VERIFICATION_COPY_MAX_BYTES,
-  });
-  ioCreateExclusiveDirectory(outputDir);
-  // Criteria are runner-owned bytes captured from the verified corpus before
-  // agent start. Rewriting them after agent termination prevents workspace
-  // tampering from selecting a different verification contract.
-  ioWriteArtifactBytes(criteriaPath, input.task.criteria, 0o644);
-  return { workspaceDir, outputDir, criteriaPath };
-}
-
-function verifierArgs(input: {
-  run: ArenaPlannedRun;
-  criteriaPath: string;
-  workspaceDir: string;
-  outputDir: string;
-}): string[] {
-  return [
-    '--revision',
-    input.run.revision,
-    '--criteria',
-    input.criteriaPath,
-    '--workspace',
-    input.workspaceDir,
-    '--output',
-    input.outputDir,
-  ];
-}
-
-function verifierWaitIssues(wait: {
-  timedOut: boolean;
-  completion: { code: number | null; error?: Error };
-}): { path: string; message: string }[] {
-  const failed = [
-    wait.timedOut,
-    wait.completion.code !== 0,
-    wait.completion.error !== undefined,
-  ].some(Boolean);
-  if (!failed) return [];
-  return [
-    {
-      path: 'verifier.exit',
-      message: wait.timedOut
-        ? 'verifier execution timed out'
-        : 'verifier execution failed or exited nonzero',
-    },
-  ];
-}
-
-function verdictCopyIssues(runRoot: string): { path: string; message: string }[] {
-  try {
-    copyVerdictEvidence(runRoot);
-    return [];
-  } catch (error) {
-    return [
-      {
-        path: 'sidecars.verification.verdict.json',
-        message: `verdict evidence could not be copied intact: ${(error as Error).message}`,
-      },
-    ];
-  }
-}
-
-function createVerifierRuntimeDirs(verificationRoot: string): {
-  homeDir: string;
-  xdgStateDir: string;
-  xdgConfigDir: string;
-  xdgCacheDir: string;
-  tmpDir: string;
-} {
-  const homeDir = join(verificationRoot, 'home');
-  const xdgDir = join(homeDir, 'xdg');
-  const xdgStateDir = join(xdgDir, 'state');
-  const xdgConfigDir = join(xdgDir, 'config');
-  const xdgCacheDir = join(xdgDir, 'cache');
-  const tmpDir = join(verificationRoot, 'tmp');
-  for (const directory of [homeDir, xdgDir, xdgStateDir, xdgConfigDir, xdgCacheDir, tmpDir]) {
-    ioCreateExclusiveDirectory(directory);
-  }
-  return { homeDir, xdgStateDir, xdgConfigDir, xdgCacheDir, tmpDir };
-}
-
-function verifierEnvironment(input: InvokePinnedVerifierInput): NodeJS.ProcessEnv {
-  const dirs = createVerifierRuntimeDirs(join(input.layout.root, 'verification'));
-  return buildArenaRunEnvironment({
-    ...dirs,
-    toolchainPaths: input.preflight.toolchainPaths,
-    credentialEnv: [],
-    parentEnv: {},
-  });
-}
-
-type VerifierStart =
-  | { started: true; spawned: ReturnType<typeof spawnArenaProtocolProcess> }
-  | { started: false; result: VerifierProcessResult };
-
-function startPinnedVerifier(
-  input: InvokePinnedVerifierInput,
-  paths: ReturnType<typeof prepareVerificationWorkspace>
-): VerifierStart {
-  const launcher = input.preflight.verifierLauncherPath;
-  if (launcher === undefined) throw new TypeError('deterministic verifier preflight is missing');
-  try {
-    return {
-      started: true,
-      spawned: spawnArenaProtocolProcess({
-        executable: launcher,
-        args: verifierArgs({
-          run: input.run,
-          criteriaPath: paths.criteriaPath,
-          workspaceDir: paths.workspaceDir,
-          outputDir: paths.outputDir,
-        }),
-        cwd: paths.workspaceDir,
-        env: verifierEnvironment(input),
-      }),
-    };
-  } catch (error) {
-    return {
-      started: false,
-      result: {
-        aborted: false,
-        issues: [
-          {
-            path: 'verification.spawn',
-            message: `verifier execution could not start: ${(error as Error).message}`,
-          },
-        ],
-      },
-    };
-  }
-}
-
-async function invokePinnedVerifier(
-  input: InvokePinnedVerifierInput
-): Promise<VerifierProcessResult> {
-  let paths: ReturnType<typeof prepareVerificationWorkspace>;
-  try {
-    paths = prepareVerificationWorkspace({ layout: input.layout, task: input.task });
-  } catch (error) {
-    return {
-      aborted: false,
-      issues: [
-        {
-          path: 'verification.prepare',
-          message: `verification workspace preparation failed: ${(error as Error).message}`,
-        },
-      ],
-    };
-  }
-  const start = startPinnedVerifier(input, paths);
-  if (!start.started) return start.result;
-  const { proc, done } = start.spawned;
-  const wait = await waitArenaProtocolProcess({
-    proc,
-    done,
-    timeoutMs: input.context.manifest.timeoutMs,
-    abort: abortControl(input.context, input.run),
-  });
-  if (wait.aborted) return { aborted: true, issues: [] };
-  const copyIssues = verdictCopyIssues(input.layout.root);
-  return { aborted: false, issues: [...copyIssues, ...verifierWaitIssues(wait)] };
-}
-
 async function scoreCompletedRun(input: {
   context: ExecutionContext;
   run: ArenaPlannedRun;
@@ -750,11 +400,18 @@ async function scoreCompletedRun(input: {
       { path: 'verification.mode', message: 'judge-only execution is unavailable in v1' },
     ]);
   }
-  const processResult = await invokePinnedVerifier(input);
+  const processResult = await invokeArenaPinnedVerifier({
+    layout: input.layout,
+    criteria: input.task.criteria,
+    revision: input.run.revision,
+    timeoutMs: input.context.manifest.timeoutMs,
+    abort: abortControl(input.context, input.run),
+    preflight: input.preflight,
+  });
   if (processResult.aborted) return noncompletionScore('aborted');
   if (processResult.issues.length > 0) return verificationFailureScore(processResult.issues);
   const artifactScore = scoreArenaVerdictFile(
-    join(verifierOutputDir(input.layout.root), 'verdict.json')
+    join(arenaVerifierOutputDir(input.layout.root), 'verdict.json')
   );
   if (artifactScore.status === 'verification_infrastructure_error') {
     return verificationFailureScore(artifactScore.issues);
@@ -794,60 +451,6 @@ async function scoreAdapterInvocation(input: {
     });
   }
   return scoreCompletedRun(input);
-}
-
-function executionErrorIssues(error: unknown): { path: string; message: string }[] {
-  const rows = (error as { issues?: readonly { path: string; message: string }[] }).issues;
-  if (rows !== undefined && rows.length > 0) return rows.map(row => ({ ...row }));
-  return [{ path: 'executor', message: (error as Error).message }];
-}
-
-function scoreExecutionFailure(input: { aborted: boolean; error: unknown }): ArenaRunScore {
-  if (input.aborted) return noncompletionScore('aborted');
-  return {
-    terminalClass: 'infrastructure_error',
-    outcome: null,
-    validRepetition: false,
-    verificationGrounded: false,
-    grounding: 'none',
-    issues: Object.freeze(executionErrorIssues(input.error)),
-  };
-}
-
-function terminalFields(input: {
-  finishedAt: string;
-  score: ArenaRunScore;
-  adapter?: Record<string, unknown>;
-}): Record<string, unknown> {
-  return {
-    finishedAt: input.finishedAt,
-    terminalClass: input.score.terminalClass,
-    outcome: input.score.outcome,
-    validRepetition: input.score.validRepetition,
-    verificationGrounded: input.score.verificationGrounded,
-    grounding: input.score.grounding,
-    scoringIssues: input.score.issues,
-    ...(input.adapter === undefined ? {} : { adapter: input.adapter }),
-  };
-}
-
-function adapterEvidence(invocation: ArenaAdapterInvocationResult): Record<string, unknown> {
-  const metadataSuspect =
-    invocation.secretScan.exposedNames.length > 0 || invocation.secretScan.issues.length > 0;
-  return {
-    exitCode: invocation.exitCode,
-    timedOut: invocation.timedOut,
-    externallyAborted: invocation.aborted,
-    terminalStatus: invocation.inspection.result?.terminalStatus ?? null,
-    // These adapter-controlled strings are exportable ledger fields. Once
-    // credential scanning proves exposure — or cannot prove a clean scan —
-    // they are evidence references, not safe values to propagate.
-    observedModel: metadataSuspect ? null : (invocation.inspection.result?.observedModel ?? null),
-    sessionId: metadataSuspect ? null : (invocation.inspection.result?.sessionId ?? null),
-    adapterMetadataRedacted: metadataSuspect,
-    inspectionIssues: invocation.inspection.issues,
-    exposedSecretNames: invocation.secretScan.exposedNames,
-  };
 }
 
 interface ExecuteStartedAttemptInput {
@@ -911,24 +514,6 @@ async function scoreMeasuredAttempt(input: {
     : measured;
 }
 
-function adapterCopyFailureIssues(error: unknown): { path: string; message: string }[] {
-  return [
-    {
-      path: 'sidecars.adapter',
-      message: `adapter evidence could not be copied intact: ${(error as Error).message}`,
-    },
-  ];
-}
-
-function appendScoreIssues(
-  score: ArenaRunScore,
-  issues: readonly { path: string; message: string }[]
-): ArenaRunScore {
-  return issues.length === 0
-    ? score
-    : { ...score, issues: Object.freeze([...score.issues, ...issues]) };
-}
-
 async function executeAttemptBody(
   input: ExecuteStartedAttemptInput,
   layout: ArenaRunLayout
@@ -937,19 +522,23 @@ async function executeAttemptBody(
   const env = await attemptEnvironment(input, layout);
   const invocation = await invokeAttemptAdapter(input, layout, env);
   let copyIssues: { path: string; message: string }[] = [];
+  let credentialExposure = false;
   if (invocation !== undefined) {
     try {
-      copyIssues = copyAdapterEvidence({
+      const copied = copyArenaAdapterEvidence({
         layout,
         invocation,
         secrets: input.preflight.secrets,
       });
+      copyIssues = [...copied.issues];
+      credentialExposure = copied.credentialExposure;
     } catch (error) {
       copyIssues = adapterCopyFailureIssues(error);
     }
   }
   const measured = await scoreMeasuredAttempt({ attempt: input, layout, invocation });
-  return { invocation, score: appendScoreIssues(measured, copyIssues) };
+  const scored = appendScoreIssues(measured, copyIssues);
+  return { invocation, score: credentialExposure ? infrastructureScore(scored) : scored };
 }
 
 function executedRow(run: ArenaPlannedRun, score: ArenaRunScore): ArenaExecutorRunRow {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
@@ -185,7 +186,7 @@ let mode = 'complete';
 try { mode = fs.readFileSync(workspace + '/adapter-mode', 'utf8').trim(); } catch {}
 if (mode === 'crash') process.exit(2);
 const writeEvidence = () => {
-  const credential = process.env.ARENA_FIXTURE_CREDENTIAL || '';
+  const credential = mode === 'credential' ? process.env.ARENA_FIXTURE_CREDENTIAL || '' : '';
   const sessionId = 'session-' + spec.runId + credential;
   const startedAt = '2027-01-01T00:00:00Z';
   const finishedAt = '2027-01-01T00:00:01Z';
@@ -288,7 +289,9 @@ function writeAdapterArtifact(input: { root: string; mode: string }): string {
       schemaVersion: 1,
       kind: KIND,
       launcher: 'bin/arena-agent',
-      credentialEnv: input.mode === 'credential' ? ['ARENA_FIXTURE_CREDENTIAL'] : [],
+      credentialEnv: ['credential', 'activation-credential'].includes(input.mode)
+        ? ['ARENA_FIXTURE_CREDENTIAL']
+        : [],
       remoteExecution: false,
     })
   );
@@ -753,7 +756,7 @@ test(
   EXECUTOR_TEST_OPTIONS,
   async () => {
     await withTemp(async root => {
-      const secret = 'fixture-credential-value';
+      const secret = `fixture-${randomBytes(12).toString('hex')}`;
       const fixture = await makeFixture({ root, mode: 'credential' });
       const summary = await executeArenaExperiment({
         experimentId: fixture.experimentId,
@@ -789,6 +792,41 @@ test(
         false
       );
       const output = join(root, 'rows.jsonl');
+      exportArenaExperiment({
+        experimentId: fixture.experimentId,
+        outputPath: output,
+        root: fixture.experiments,
+      });
+      assert.equal(readFileSync(output, 'utf8').includes(secret), false);
+    });
+  }
+);
+
+test(
+  'activation-only credential exposure terminalizes as infrastructure error',
+  EXECUTOR_TEST_OPTIONS,
+  async () => {
+    await withTemp(async root => {
+      const secret = `fixture-${randomBytes(12).toString('hex')}`;
+      const fixture = await makeFixture({ root, mode: 'activation-credential' });
+      const summary = await executeArenaExperiment({
+        experimentId: fixture.experimentId,
+        root: fixture.experiments,
+        parentEnv: { ARENA_FIXTURE_CREDENTIAL: secret },
+      });
+      assert.equal(summary.terminalCounts.completed, 3);
+      assert.equal(summary.terminalCounts.infrastructure_error, 6);
+      const rows = await plannedRows(fixture);
+      const nonBare = rows.find(row => row.arm !== 'bare');
+      if (nonBare === undefined) throw new TypeError('missing non-bare planned row');
+      const ledger = readLedger({ path: fixture.path, runId: nonBare.runId });
+      assert.equal(ledger.terminalClass, 'infrastructure_error');
+      assert.equal(ledger.outcome, null);
+      assert.equal(
+        JSON.stringify(ledger.scoringIssues).includes('activation evidence exposed'),
+        true
+      );
+      const output = join(root, 'activation-rows.jsonl');
       exportArenaExperiment({
         experimentId: fixture.experimentId,
         outputPath: output,
