@@ -94,7 +94,6 @@
     "@broject/acp-session": "^0.3.4",
     "@broject/acpx": "^0.3.4",
     "@broject/act": "^0.3.4",
-    "@broject/ahp-session-store": "^0.3.4",
     "@broject/ask": "^0.3.4",
     "@broject/bro-pack": "^0.3.4",
     "@broject/brose": "^0.3.4",

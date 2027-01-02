@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "session-store facade — backend-neutral bro session storage contract",
+  "description": "session-store \u2014 backend-neutral bro session storage contract and AHP backend",
   "keywords": [
     "session",
     "storage",
@@ -41,5 +41,8 @@
   "bro": {
     "kind": "capability",
     "status": "beta"
+  },
+  "devDependencies": {
+    "@broject/acp-session": "^0.3.4"
   }
 }
