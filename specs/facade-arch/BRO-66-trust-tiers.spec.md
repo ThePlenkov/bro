@@ -184,7 +184,13 @@ Runtime reads `bro.lock` only. Before loading any artifact it recomputes
 the file-tree SHA-256 on disk and compares it against the lockfile;
 mismatch refuses the load with `lockfile.integrity_mismatch` and the
 plugin is treated as absent (fallback engages; diagnostics per invariant
-7 of BRO-62). Runtime never re-derives tiers, never re-checks signatures —
+7 of BRO-62). Failure-code precedence is unified with BRO-63: a file not
+present in the plugin manifest — including a sibling added after setup —
+is `lockfile.unlisted_file` at any enforcement point that can determine
+manifest membership; `lockfile.integrity_mismatch` covers hash mismatches
+of manifest-listed files and whole-tree comparisons where membership
+cannot be isolated. Conformance tests key on exactly one code per failure
+class under this precedence. Runtime never re-derives tiers, never re-checks signatures —
 the lockfile is the compiled record of setup-time enforcement. Signatures
 are a setup-time gate; hashes are the runtime gate.
 
