@@ -253,7 +253,7 @@ Leases are mutual exclusion with fencing tokens encoded as decimal integers
 that strictly increase per key, including across release, expiry, and reclaim.
 Acquire succeeds only when no active lease exists. `ttlMs` is a positive safe
 integer; zero, negative, non-integer, and non-finite values fail `invalid.ttl`.
-Coordinate v1 intentionally has no non-expiring lease class. A composition
+Coordinate 2.x intentionally has no non-expiring lease class. A composition
 preserving legacy non-expiring behavior must use `LEGACY_NONEXPIRING_TTL_MS`
 (315,360,000,000 ms — ten 365-day years), heartbeat it, and document the bounded
 expiry rather than hiding the approximation in an arbitrary literal. Heartbeat
@@ -316,7 +316,7 @@ fails `not_found`; a released generation is already acquirable and reclaim fails
 `conflict.inactive`. Successful reclaim records `evidence`, strictly advances
 the fencing token, and never steals an unexpired live owner. Merge lanes use
 the same fencing rules in the `merge` key space; exactly one active holder per
-lane is guaranteed and queue ordering is not v1.
+lane is guaranteed and queue ordering is not part of coordinate 2.x.
 
 State revisions are opaque generation strings. An implementation must never
 reuse a revision for one `(dimension,key)` across write, delete, or recreate
@@ -354,7 +354,7 @@ inspection, or retry after a timeout. Because these operations extend the
 existing command slot, this revision adds no slot, cross-slot pairing rule, or
 BRO-63 `projections` key.
 
-Coordinate v1 does not provide a multi-command transaction or a distributed
+Coordinate 2.x does not provide a multi-command transaction or a distributed
 transaction. Each command commits atomically by itself, but a crash or timeout
 between commands can commit a prefix of a composition and leaves the outcome of
 the timed-out command unknown. Lease and fencing state is authoritative;
@@ -372,8 +372,8 @@ After a durable state change, the facade emits `coordinate.gate_changed`,
 deletion event carries `deleted:true` and omits `after`; a stored JSON null uses
 `after:null` and no `deleted` flag, so the two are never conflated. Observer
 failure does not roll back the mutation; it is surfaced in diagnostics and
-audit. Delivery is at-most-once in v1 and ordered per key only when the backend
-provides ordering.
+audit. Delivery is at-most-once in coordinate 2.x and ordered per key only when
+the backend provides ordering.
 
 Command results are typed by operation: `capabilities` returns its advertised
 object; all gate operations return `Gate`; lease acquire/heartbeat return
@@ -558,10 +558,10 @@ Passing one facade's tests never substitutes for another's.
 - Lessons may be read-only memory query providers while drill remains separate.
 - Backend-scoped audit duties plus setup warnings are sufficient for v1; no universal cross-backend audit log is invented.
 - Lazy reconciliation on workflow `status`/`cancel` is sufficient for v1; no background-runner slot is invented.
-- At-most-once coordination observer events are acceptable in v1 because durable state is primary and observer failure is audit-visible.
+- At-most-once coordination observer events are acceptable in coordinate 2.x because durable state is primary and observer failure is audit-visible.
 - A named ten-year TTL is a more honest legacy non-expiring approximation than a token non-expiring lease class that would still need recovery policy.
-- Verifiably dead-owner reclaim is sufficient for cross-process recovery in v1; no tokenless administrator override or revocable recovery-credential lifecycle is invented.
-- Authoritative lease introspection plus explicit convergence/idempotency duties is sufficient for v1; coordinate does not pretend that separate commands are a distributed transaction.
+- Verifiably dead-owner reclaim is sufficient for cross-process recovery in coordinate 2.x; no tokenless administrator override or revocable recovery-credential lifecycle is invented.
+- Authoritative lease introspection plus explicit convergence/idempotency duties is sufficient for coordinate 2.x; coordinate does not pretend that separate commands are a distributed transaction.
 
 ## Verify
 
