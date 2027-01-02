@@ -732,7 +732,7 @@ type WorkflowInstance = { id:ID; templateName:string; templateHash:string; varia
 type WorkflowCommandInput =
 | { op:"instantiate"; template?:WorkflowTemplate; templateRef?:string; variables:Record<string,unknown>; actor:Actor; idempotencyKey:string } |
 | { op:"status"; instance:ID; actor:Actor } |
-| { op:"cancel"; instance:ID; actor:Actor; reason?:string } |
+| { op:"cancel"; instance:ID; actor:Actor; reason?:string; idempotencyKey:string } |
 | { op:"step.claim"; instance:ID; node:string; actor:Actor } |
 | { op:"step.done"; instance:ID; node:string; actor:Actor; idempotencyKey:string } |
 | { op:"step.fail"; instance:ID; node:string; reason?:string; actor:Actor; idempotencyKey:string };
@@ -779,7 +779,10 @@ Workflow instances have no separate `closed` status: `complete` is the
 terminal closed state reached by reconciliation, while `cancelled` is the
 terminal scheduling-stop state. `cancel` is valid only for a `running`
 instance: invoking it on a terminal (`complete` or `cancelled`) instance fails
-`invalid.instance_state` — a completed instance is never rewritten to
+`invalid.instance_state`, except durable replay — the same `idempotencyKey`
+with canonically identical input returns the original cancellation result
+unchanged, so a lost response never turns a successful cancellation into a
+failure on retry — a completed instance is never rewritten to
 `cancelled`, since terminal status is immutable in both directions. For a
 running instance, `cancel` commits terminal cancellation of
 scheduling in one backend-critical section: it sets instance status
