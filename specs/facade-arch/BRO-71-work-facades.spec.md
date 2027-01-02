@@ -117,6 +117,11 @@ type TaskQueryInput =
 ```
 
 Create defaults are type `task`, priority `2`, status `open`, and no labels.
+The `list` `type` filter is mandatory surface, not optional polish:
+conformance vectors probe it with the filter absent (no type restriction),
+a single type, and multiple types (union semantics — a task matching any
+listed type is included), and an implementation omitting or misreading the
+field fails conformance.
 In `TaskPatch`, absent fields are unchanged, `null` clears nullable fields, and
 `labels` replaces the entire label set. In a `Task`, `links` contains exactly
 the edges touching that task. Link direction is explicit: `blocks` means `from` blocks `to`; `parent` means
@@ -772,7 +777,11 @@ becomes `complete` when every node is terminal (`closed` or `cancelled`);
 completion means no unfinished workflow node remains, never goal success.
 Workflow instances have no separate `closed` status: `complete` is the
 terminal closed state reached by reconciliation, while `cancelled` is the
-terminal scheduling-stop state. `cancel` commits terminal cancellation of
+terminal scheduling-stop state. `cancel` is valid only for a `running`
+instance: invoking it on a terminal (`complete` or `cancelled`) instance fails
+`invalid.instance_state` — a completed instance is never rewritten to
+`cancelled`, since terminal status is immutable in both directions. For a
+running instance, `cancel` commits terminal cancellation of
 scheduling in one backend-critical section: it sets instance status
 `cancelled`, moves only unmaterialized pending nodes to `cancelled`, prevents
 them from being materialized, and leaves already-created nodes and backing
@@ -830,7 +839,12 @@ operations.
 `produces` declares the artifact names a node can emit; `inputs` declares
 artifact edges consuming them. Validation is static at instantiation:
 `fromNode` must name a node in the same template and `artifact` must appear in
-that node's `produces`, otherwise `invalid.input`. A required input is present
+that node's `produces`, otherwise `invalid.input`. The required-input graph
+must be acyclic: a node listing itself as its own `fromNode`, or any cycle of
+required input edges (A requiring an artifact of B while B requires one of A,
+directly or transitively), deadlocks promotion by construction and is
+rejected at instantiation with `invalid.input`. Optional input edges do not
+participate in cycle rejection because they never block. A required input is present
 when its statically validated producing node has reached step state `done`. A
 materialized node in `state:"created"` and step state `pending` is promoted to
 `ready` during reconciliation exactly when every `dependsOn` dependency is
@@ -865,7 +879,15 @@ the claiming actor (`conflict.owner` otherwise), and idempotent for the same
 end state. In the same backend-critical section they close the node's backing
 work, move the instance node to `state:"closed"`, and record step state
 `done` or `failed`; `failed` is unsuccessful closure evidence, not deletion
-or reopening. An implementation that cannot commit those transitions
+or reopening. The backing-work closure uses the typed close contract exactly:
+resolution is `done` in both cases, and the `CloseResult` carries
+`outcome:"success"` for `step.done` versus `outcome:"failure"` for
+`step.fail` with the step command's `reason` copied verbatim into
+`CloseResult.reason` when present. This is the ratified orthogonality in use:
+`done`+`failure` is a real state, and workflow never invents a success
+judgment the backing work did not earn. An implementation whose task backend
+cannot store the typed result fails `unsupported.close_result` rather than
+closing without it. An implementation that cannot commit those transitions
 atomically fails `unsupported` rather than leaving the node terminal in one
 dimension and live in another. Reconciliation after the transition applies
 the instance completion rule above, so closing the final nonterminal node of
