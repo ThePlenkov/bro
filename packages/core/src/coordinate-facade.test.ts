@@ -36,6 +36,14 @@ const leaseFixture: Lease = {
   expiresAt: '2026-12-31T00:00:10Z',
 };
 const mergeLeaseFixture: MergeLease = { ...leaseFixture, key: 'main', lane: 'main' };
+const leaseInspectionFixture = {
+  key: leaseFixture.key,
+  owner: leaseFixture.owner,
+  acquiredAt: leaseFixture.acquiredAt,
+  expiresAt: leaseFixture.expiresAt,
+  liveness: 'active' as const,
+  fencingToken: { redacted: true as const, scheme: 'decimal-monotonic' as const },
+};
 const eventFixture: CoordinateEvent = {
   type: 'coordinate.gate_changed',
   at: '2026-12-31T00:00:01Z',
@@ -142,10 +150,20 @@ test('coordinate payload types express the specced command union', () => {
     { op: 'lease.heartbeat', key: 'worktree', token: '1', ttlMs: 1_000, actor },
     { op: 'lease.release', key: 'worktree', token: '1', actor },
     { op: 'lease.reclaim', key: 'worktree', ttlMs: 1_000, evidence: 'expired', actor },
+    { op: 'leases.get', key: 'worktree', actor },
+    { op: 'leases.list', actor, limit: 10 },
     { op: 'merge.acquire', lane: 'main', ttlMs: 1_000, actor },
     { op: 'merge.heartbeat', lane: 'main', token: '1', ttlMs: 1_000, actor },
     { op: 'merge.release', lane: 'main', token: '1', actor },
     { op: 'state.get', dimension: 'orchestration', key: 'lane', actor },
+    {
+      op: 'state.create',
+      dimension: 'orchestration',
+      key: 'lane',
+      value: { lane: 'main' },
+      actor,
+      idempotencyKey: 'state-create-1',
+    },
     {
       op: 'state.put',
       dimension: 'orchestration',
@@ -154,8 +172,15 @@ test('coordinate payload types express the specced command union', () => {
       baseRevision: 'r1',
       actor,
     },
+    {
+      op: 'state.delete',
+      dimension: 'orchestration',
+      key: 'lane',
+      baseRevision: 'r2',
+      actor,
+    },
   ];
-  assert.equal(commands.length, 15);
+  assert.equal(commands.length, 19);
   assert.equal(commands[0].op, 'capabilities');
   assert.equal(COORDINATE_MIN_STATE_BYTES, 65_536);
 });
@@ -180,11 +205,15 @@ const coordinateCommandHandlers: CoordinateCommandHandlers = {
   'lease.heartbeat': () => ({ status: 'ok', value: leaseFixture }),
   'lease.release': input => ({ status: 'ok', value: { key: input.key, released: true } }),
   'lease.reclaim': () => ({ status: 'ok', value: leaseFixture }),
+  'leases.get': () => ({ status: 'ok', value: leaseInspectionFixture }),
+  'leases.list': () => ({ status: 'ok', value: { leases: [leaseInspectionFixture] } }),
   'merge.acquire': () => ({ status: 'ok', value: mergeLeaseFixture }),
   'merge.heartbeat': () => ({ status: 'ok', value: mergeLeaseFixture }),
   'merge.release': input => ({ status: 'ok', value: { lane: input.lane, released: true } }),
   'state.get': () => ({ status: 'ok', value: { value: null, revision: 'r1' } }),
+  'state.create': () => ({ status: 'ok', value: { revision: 'r1' } }),
   'state.put': () => ({ status: 'ok', value: { revision: 'r2' } }),
+  'state.delete': () => ({ status: 'ok', value: { revision: 'r3' } }),
 };
 
 function coordinateCommandImpl<Input extends CoordinateCommandInput>(

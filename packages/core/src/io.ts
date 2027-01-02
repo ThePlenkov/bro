@@ -231,6 +231,14 @@ export interface IoPrivateTextWrite {
   content: string;
 }
 
+/** Remove one operator-owned backend-storage file. Callers validate the path
+ *  class before invoking this seam; cleanup of atomic-write temporaries uses
+ *  the same primitive. */
+export function ioRemoveFile(path: string): void {
+  // NOSONAR tssecurity:S8707 — operator-owned backend storage or atomic temp path validated by caller seam
+  unlinkSync(path);
+}
+
 /** Atomically replace an operator-owned private state file. The temporary
  *  file is created with mode 0600 and the mode is reasserted on the open
  *  descriptor before content is written, so replacement never widens the
@@ -256,7 +264,7 @@ export function ioWritePrivateTextAtomic(input: IoPrivateTextWrite): void {
     ioRename(temporary, path);
   } catch (err) {
     try {
-      unlinkSync(temporary);
+      ioRemoveFile(temporary);
     } catch {
       // Best-effort cleanup: a cleanup failure must not mask the write or
       // rename failure already propagating to the caller.

@@ -40,6 +40,37 @@ export interface Lease {
 
 export type MergeLease = Lease & { lane: string };
 
+export type LeaseLiveness = 'active' | 'expired' | 'released';
+
+/** Observational fencing metadata for lease inspection. The raw fencing
+ *  token is deliberately absent: ownership operations return it only to the
+ *  actor that acquired, heartbeat-renewed, or reclaimed the lease, while
+ *  enumeration must not turn every observer into a release-capable caller.
+ *  Only the monotonic encoding discipline is exposed; even a digest would be
+ *  brute-forceable because the token space is decimal and sequential. */
+export interface LeaseFencingTokenMetadata {
+  redacted: true;
+  /** Fencing tokens are decimal and strictly increase per key. */
+  scheme: 'decimal-monotonic';
+}
+
+/** Lease truth safe for observers. It carries lifecycle and fencing metadata
+ *  but never the raw token required by heartbeat/release. */
+export interface LeaseInspection {
+  key: string;
+  owner: Actor;
+  acquiredAt: string;
+  expiresAt: string;
+  liveness: LeaseLiveness;
+  fencingToken: LeaseFencingTokenMetadata;
+}
+
+export interface LeaseListResult {
+  leases: LeaseInspection[];
+  /** Pass this opaque continuation token as cursor for the next page. */
+  nextCursor?: string;
+}
+
 export type CoordinateEventType =
   | 'coordinate.gate_changed'
   | 'coordinate.lease_changed'
@@ -80,16 +111,33 @@ export type CoordinateCommandInput =
   | { op: 'lease.heartbeat'; key: string; token: string; ttlMs: number; actor: Actor }
   | { op: 'lease.release'; key: string; token: string; actor: Actor }
   | { op: 'lease.reclaim'; key: string; ttlMs: number; evidence: string; actor: Actor }
+  | { op: 'leases.get'; key: string; actor: Actor }
+  | { op: 'leases.list'; actor: Actor; limit?: number; cursor?: string }
   | { op: 'merge.acquire'; lane: string; ttlMs: number; actor: Actor }
   | { op: 'merge.heartbeat'; lane: string; token: string; ttlMs: number; actor: Actor }
   | { op: 'merge.release'; lane: string; token: string; actor: Actor }
   | { op: 'state.get'; dimension: string; key: string; actor: Actor }
+  | {
+      op: 'state.create';
+      dimension: string;
+      key: string;
+      value: unknown;
+      actor: Actor;
+      idempotencyKey: string;
+    }
   | {
       op: 'state.put';
       dimension: string;
       key: string;
       value: unknown;
       baseRevision?: string;
+      actor: Actor;
+    }
+  | {
+      op: 'state.delete';
+      dimension: string;
+      key: string;
+      baseRevision: string;
       actor: Actor;
     };
 
@@ -99,6 +147,8 @@ export type LeaseReleaseResult = { key: string; released: true };
 export type MergeReleaseResult = { lane: string; released: true };
 export type CoordinateStateValue = { value: unknown; revision: string };
 export type CoordinateStatePutResult = { revision: string };
+export type CoordinateStateCreateResult = { revision: string };
+export type CoordinateStateDeleteResult = { revision: string };
 
 /** Operation-to-payload contract for successful coordinate commands. */
 export interface CoordinateCommandOutputMap {
@@ -112,11 +162,15 @@ export interface CoordinateCommandOutputMap {
   'lease.heartbeat': Lease;
   'lease.release': LeaseReleaseResult;
   'lease.reclaim': Lease;
+  'leases.get': LeaseInspection;
+  'leases.list': LeaseListResult;
   'merge.acquire': MergeLease;
   'merge.heartbeat': MergeLease;
   'merge.release': MergeReleaseResult;
   'state.get': CoordinateStateValue;
+  'state.create': CoordinateStateCreateResult;
   'state.put': CoordinateStatePutResult;
+  'state.delete': CoordinateStateDeleteResult;
 }
 
 /** Successful coordinate command payload for one operation. The default is the full union. */

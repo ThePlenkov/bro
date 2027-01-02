@@ -1,6 +1,6 @@
 // bro-adapter — ownership sentinel for `bro plugins` (isBroAdapter); do not remove
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
@@ -6905,6 +6905,12 @@ function ioRename(from, to) {
 function ioReadText(path) {
 	return readFileSync(path, "utf8");
 }
+/** Remove one operator-owned backend-storage file. Callers validate the path
+*  class before invoking this seam; cleanup of atomic-write temporaries uses
+*  the same primitive. */
+function ioRemoveFile(path) {
+	unlinkSync(path);
+}
 /** Atomically replace an operator-owned private state file. The temporary
 *  file is created with mode 0600 and the mode is reasserted on the open
 *  descriptor before content is written, so replacement never widens the
@@ -6925,10 +6931,27 @@ function ioWritePrivateTextAtomic(input) {
 		ioRename(temporary, path);
 	} catch (err) {
 		try {
-			unlinkSync(temporary);
+			ioRemoveFile(temporary);
 		} catch {}
 		throw err;
 	}
+}
+/** Type and mode bits of a root-contained tree file without following a
+*  final symlink. Runtime hash-on-read needs the non-following view: the
+*  tree contract forbids symlinks, so following one would silently hash
+*  content outside the manifest boundary. Repository-state hashing can ask
+*  for the link's own target bytes in the same non-following view. */
+function ioLstatKind(path, options = {}) {
+	const stat = lstatSync(path);
+	const kind = {
+		mode: stat.mode,
+		size: stat.size,
+		regularFile: stat.isFile(),
+		directory: stat.isDirectory(),
+		symbolicLink: stat.isSymbolicLink()
+	};
+	if (kind.symbolicLink && options.includeSymlinkTarget === true) kind.symlinkTargetBytes = readlinkSync(path, { encoding: "buffer" });
+	return kind;
 }
 /** Classify a scanner-resolved path, following a symlink to the target it
 *  names. Absence is null; permission and I/O errors remain loud. */
@@ -6943,6 +6966,35 @@ function ioPathKind(path) {
 		if (code === "ENOENT" || code === "ENOTDIR") return null;
 		throw err;
 	}
+}
+function readRawDirEntry(handle) {
+	const entry = handle.readSync();
+	if (entry === null) return null;
+	if (!Buffer.isBuffer(entry.name)) throw new Error("buffer directory encoding must yield raw entry names");
+	return entry;
+}
+/** Read at most `maxEntries` raw directory entries while probing exactly one
+*  entry past that budget. Audits use this when a hostile tree can contain
+*  unbounded fanout: an over-budget directory fails closed without first
+*  materializing every filename in memory. */
+function ioReadDirRawBounded(dir, maxEntries) {
+	if (!Number.isInteger(maxEntries) || maxEntries < 0) throw new Error(`directory read bound must be a non-negative integer: ${maxEntries}`);
+	const handle = opendirSync(dir, { encoding: "buffer" });
+	const entries = [];
+	let entry = null;
+	try {
+		entry = readRawDirEntry(handle);
+		while ([entry !== null, entries.length < maxEntries].every(Boolean)) {
+			if (entry !== null) entries.push(entry);
+			entry = readRawDirEntry(handle);
+		}
+	} finally {
+		handle.closeSync();
+	}
+	return {
+		entries,
+		overflowed: entry !== null
+	};
 }
 new TextDecoder("utf-8", {
 	fatal: true,
@@ -9629,9 +9681,18 @@ function auditDetails(input) {
 	if (input.reason !== void 0) details.reason = input.reason;
 	return details;
 }
-const SAFE_BACKEND_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const ASCII_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const SAFE_BACKEND_FILE_SUFFIX_CHARS = `${ASCII_ALNUM}._-`;
+function safeBackendFileName(fileName) {
+	if (fileName.length === 0) return false;
+	if (fileName.length > 200) return false;
+	if (!ASCII_ALNUM.includes(fileName.charAt(0))) return false;
+	for (const char of fileName.slice(1)) if (!SAFE_BACKEND_FILE_SUFFIX_CHARS.includes(char)) return false;
+	return true;
+}
 function backendStorageFile(ctx, ref) {
-	if (!SAFE_BACKEND_FILE_NAME.test(ref.fileName)) throwBackend({
+	backendOwnedDirectoryKind(ctx, ref.directory);
+	if (!safeBackendFileName(ref.fileName)) throwBackend({
 		code: "unavailable",
 		message: `backend storage file name ${ref.fileName} is unsafe`
 	});
@@ -9642,6 +9703,28 @@ function readBackendStorageText(ctx, ref) {
 }
 function writeBackendStorageText(ctx, ref) {
 	writeBackendText(ctx, backendStorageFile(ctx, ref), ref.content);
+}
+/** Remove one backend-storage row during rollback of a mutation that failed
+*  before its replay marker became durable. Missing rows are already in the
+*  rollback target state; non-file occupants remain loud storage corruption. */
+function removeBackendStorageText(ctx, ref) {
+	const file = backendStorageFile(ctx, ref);
+	let kind;
+	try {
+		kind = ioLstatKind(file.path);
+	} catch (error) {
+		if (missingStoragePath(error)) return;
+		backendIoFailure("inspect", file, error);
+	}
+	if (!kind.regularFile) throwBackend({
+		code: "unavailable",
+		message: `backend storage path ${file.path} is not a regular file`
+	});
+	try {
+		ioRemoveFile(file.path);
+	} catch (error) {
+		backendIoFailure("remove", file, error);
+	}
 }
 function auditSequenceFile(ctx) {
 	return backendStorageFile(ctx, {
@@ -9663,17 +9746,84 @@ function backendIoFailure(action, file, error) {
 		retryable: true
 	});
 }
+const BACKEND_STORAGE_LIST_ENTRY_BOUND = 1e4;
+/** Keep only backend-safe regular files. A safe-shaped directory or symlink
+*  is storage corruption because it may occupy the exact address of a row;
+*  unsafe foreign names remain outside the backend's filename alphabet. */
+function backendStorageEntryNames(entries, directory) {
+	const names = [];
+	for (const entry of entries) {
+		const name = entry.name.toString("utf8");
+		if (!safeBackendFileName(name)) continue;
+		if (!entry.isFile()) throwBackend({
+			code: "unavailable",
+			message: `backend storage entry ${join(directory, name)} is not a regular file`
+		});
+		names.push(name);
+	}
+	return names;
+}
+/** Enumerate regular backend-storage filenames in deterministic UTF-8 byte
+*  order. The bound is infrastructure protection, not a pagination contract:
+*  overflowing it fails loudly because silently truncating coordination truth
+*  would fabricate an empty or partial success. Callers filter their own
+*  narrower filename shape; atomic-write temp siblings may share the broad
+*  backend-safe alphabet and are not interpreted here. */
+function missingStoragePath(error) {
+	return error.code === "ENOENT";
+}
+/** Validate every backend-owned directory component without following a
+*  symlink. The caller-selected beads root is the trust boundary; the
+*  backend-owned `bro-facade` tree beneath it must be real directories so
+*  operator corruption cannot turn enumeration, reads, writes, or rollback
+*  cleanup into access outside that boundary. A missing chain is absence,
+*  while a file, symlink, or other occupant is loud storage corruption. */
+function backendOwnedDirectoryKind(ctx, directory) {
+	let current = ctx.beadsDir;
+	for (const segment of directory.split("/")) {
+		current = join(current, segment);
+		let kind;
+		try {
+			kind = ioLstatKind(current);
+		} catch (error) {
+			if (missingStoragePath(error)) return "missing";
+			backendIoFailure("inspect", { path: current }, error);
+		}
+		if (kind.directory) continue;
+		throwBackend({
+			code: "unavailable",
+			message: `backend storage path ${current} is not a real directory`
+		});
+	}
+	return "directory";
+}
+function listBackendStorageFileNames(ctx, directory) {
+	const file = { path: join(ctx.beadsDir, directory) };
+	if (backendOwnedDirectoryKind(ctx, directory) === "missing") return [];
+	let scanned;
+	try {
+		scanned = ioReadDirRawBounded(file.path, BACKEND_STORAGE_LIST_ENTRY_BOUND);
+	} catch (error) {
+		backendIoFailure("list", file, error);
+	}
+	if (scanned.overflowed) throwBackend({
+		code: "unavailable",
+		message: `backend storage directory ${file.path} exceeds the enumeration safety bound`,
+		retryable: true
+	});
+	return backendStorageEntryNames(scanned.entries, file.path).sort(compareUtf8);
+}
 function readBackendText(file) {
 	let kind;
 	try {
-		kind = ioPathKind(file.path);
+		kind = ioLstatKind(file.path);
 	} catch (error) {
+		if (missingStoragePath(error)) return void 0;
 		backendIoFailure("inspect", file, error);
 	}
-	if (kind === null) return void 0;
-	if (kind !== "file") throwBackend({
+	if (!kind.regularFile) throwBackend({
 		code: "unavailable",
-		message: `backend storage path ${file.path} is not a file`
+		message: `backend storage path ${file.path} is not a regular file`
 	});
 	try {
 		return ioReadText(file.path);
@@ -9852,11 +10002,14 @@ function idempotent(ctx, request) {
 		...request,
 		value: result.value
 	});
-	if (written.status === "error") return failureResult({
-		code: written.error.code,
-		message: written.error.message,
-		retryable: true
-	});
+	if (written.status === "error") {
+		request.rollback?.();
+		return failureResult({
+			code: written.error.code,
+			message: written.error.message,
+			retryable: true
+		});
+	}
 	return result;
 }
 function jsonBytes(value) {
@@ -10587,6 +10740,7 @@ const MERGE_PREFIX = "bro.facade.coordinate.merge.";
 const STATE_DIRECTORY = "bro-facade/state";
 const GATE_DIRECTORY = "bro-facade/gates";
 const LEASE_DIRECTORY = "bro-facade/leases";
+const MERGE_LEASE_DIRECTORY = "bro-facade/merge-leases";
 const MAX_STATE_BYTES = 65536;
 const RFC3339_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/;
 const RFC3339_FRACTION = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+(?:Z|[+-]\d{2}:\d{2})$/;
@@ -10857,8 +11011,12 @@ function activeLease(lease, atMs) {
 	return !expired(lease, atMs);
 }
 function tokenAfter(lease) {
-	const current = lease === void 0 ? 0 : Number(lease.token);
-	return String(Number.isSafeInteger(current) ? current + 1 : 1);
+	const next = (lease === void 0 ? 0 : Number(lease.token)) + 1;
+	if (!Number.isSafeInteger(next)) throwBackend({
+		code: "conflict",
+		message: "lease fencing token counter is exhausted"
+	});
+	return String(next);
 }
 function newLease(input) {
 	return {
@@ -10882,19 +11040,22 @@ function leaseMatches(lease, actor, token) {
 const NORMAL_LEASE_SPACE = {
 	prefix: LEASE_PREFIX,
 	objectKind: "lease",
-	op: "lease"
+	op: "lease",
+	directory: LEASE_DIRECTORY
 };
 const MERGE_LEASE_SPACE = {
 	prefix: MERGE_PREFIX,
 	objectKind: "merge_slot",
-	op: "merge"
+	op: "merge",
+	directory: MERGE_LEASE_DIRECTORY,
+	legacyDirectory: LEASE_DIRECTORY
 };
 function leaseFileName(space, key) {
 	return `${createHash("sha256").update(`${space.prefix}\0${key}`, "utf8").digest("hex")}.json`;
 }
-function validLeaseShape(row, key) {
+function validLeaseRowShape(row) {
 	return [
-		() => row.key === key,
+		() => typeof row.key === "string",
 		() => stringProperties(row, [
 			"token",
 			"acquiredAt",
@@ -10903,17 +11064,32 @@ function validLeaseShape(row, key) {
 		() => validActorShape(row.owner)
 	].every((valid) => valid());
 }
+function validLeaseShape(row, key) {
+	return row.key === key && validLeaseRowShape(row);
+}
 function isStoredLease(value, key) {
 	const row = objectValue(value);
 	return row !== void 0 && validLeaseShape(row, key);
 }
+function isUnknownStoredLease(value) {
+	const row = objectValue(value);
+	return row !== void 0 && validLeaseRowShape(row);
+}
 function parseLease(text, key) {
 	return parseBackendDocument(text, "lease", (value) => isStoredLease(value, key));
 }
+function parseUnknownLease(text) {
+	return parseBackendDocument(text, "lease", isUnknownStoredLease);
+}
 function readLeaseRow(ctx, key, space) {
-	const text = readBackendStorageText(ctx, {
-		directory: LEASE_DIRECTORY,
-		fileName: leaseFileName(space, key)
+	const fileName = leaseFileName(space, key);
+	let text = readBackendStorageText(ctx, {
+		directory: space.directory,
+		fileName
+	});
+	if (text === void 0 && space.legacyDirectory !== void 0) text = readBackendStorageText(ctx, {
+		directory: space.legacyDirectory,
+		fileName
 	});
 	return text === void 0 ? void 0 : parseLease(text, key);
 }
@@ -10926,10 +11102,15 @@ function requireLeaseRow(ctx, key, space) {
 	return lease;
 }
 function writeLease(ctx, lease, space) {
+	const fileName = leaseFileName(space, lease.key);
 	writeBackendStorageText(ctx, {
-		directory: LEASE_DIRECTORY,
-		fileName: leaseFileName(space, lease.key),
+		directory: space.directory,
+		fileName,
 		content: stableJson(lease)
+	});
+	if (space.legacyDirectory !== void 0) removeBackendStorageText(ctx, {
+		directory: space.legacyDirectory,
+		fileName
 	});
 }
 function leaseAudit(input) {
@@ -11020,6 +11201,12 @@ function releaseLeaseNow(ctx, input, space) {
 		after: lease
 	});
 }
+/** Cross-process dead-owner recovery seam: reclaim is deliberately the only
+*  ownership transfer operation. It requires observed expiry plus operator
+*  evidence, allocates the next fencing token in the same per-key sequence,
+*  and never inspects or depends on a dead owner's process. Observers can use
+*  leases.get/list to establish liveness before invoking this seam; an
+*  unexpired lease still fails closed rather than being stolen. */
 function reclaimLeaseNow(ctx, input) {
 	requirePositiveTtl(input.ttlMs);
 	const prior = requireLeaseRow(ctx, input.key, NORMAL_LEASE_SPACE);
@@ -11053,6 +11240,155 @@ function reclaimLeaseNow(ctx, input) {
 	});
 	return lease;
 }
+const LOWER_HEX = "0123456789abcdef";
+function leaseStorageFileName(fileName) {
+	if (fileName.length !== 69) return false;
+	if (!fileName.endsWith(".json")) return false;
+	for (const char of fileName.slice(0, 64)) if (!LOWER_HEX.includes(char)) return false;
+	return true;
+}
+const LEASE_LIST_DEFAULT_LIMIT = 100;
+const LEASE_LIST_MAX_LIMIT = 1e3;
+function leaseLiveness(lease, atMs) {
+	if (lease.released === true) return "released";
+	return expired(lease, atMs) ? "expired" : "active";
+}
+function leaseInspection(lease, atMs) {
+	return {
+		key: lease.key,
+		owner: lease.owner,
+		acquiredAt: lease.acquiredAt,
+		expiresAt: lease.expiresAt,
+		liveness: leaseLiveness(lease, atMs),
+		fencingToken: {
+			redacted: true,
+			scheme: "decimal-monotonic"
+		}
+	};
+}
+function normalLeaseRow(fileName, lease) {
+	return leaseFileName(NORMAL_LEASE_SPACE, lease.key) === fileName;
+}
+function migrateLegacyMergeRow(ctx, fileName, lease) {
+	const canonicalText = readBackendStorageText(ctx, {
+		directory: MERGE_LEASE_DIRECTORY,
+		fileName
+	});
+	if (canonicalText === void 0) writeBackendStorageText(ctx, {
+		directory: MERGE_LEASE_DIRECTORY,
+		fileName,
+		content: stableJson(lease)
+	});
+	else parseLease(canonicalText, lease.key);
+	removeBackendStorageText(ctx, {
+		directory: LEASE_DIRECTORY,
+		fileName
+	});
+}
+function readNormalLeaseRows(ctx) {
+	const rows = [];
+	for (const fileName of listBackendStorageFileNames(ctx, LEASE_DIRECTORY)) {
+		if (!leaseStorageFileName(fileName)) continue;
+		const text = readBackendStorageText(ctx, {
+			directory: LEASE_DIRECTORY,
+			fileName
+		});
+		if (text === void 0) continue;
+		const lease = parseUnknownLease(text);
+		if (normalLeaseRow(fileName, lease)) rows.push(lease);
+		else if (leaseFileName(MERGE_LEASE_SPACE, lease.key) === fileName) migrateLegacyMergeRow(ctx, fileName, lease);
+		else throwBackend({
+			code: "unavailable",
+			message: "lease row key does not match its backend storage address"
+		});
+	}
+	return rows.sort((left, right) => compareUtf8(left.key, right.key));
+}
+function getLeaseNow(ctx, input) {
+	return leaseInspection(requireLeaseRow(ctx, input.key, NORMAL_LEASE_SPACE), nowMs(ctx));
+}
+function rejectLeaseListLimit() {
+	throwBackend({
+		code: "invalid",
+		message: `leases.list limit must be an integer from 1 through ${LEASE_LIST_MAX_LIMIT}`
+	});
+}
+function leaseListLimit(limit) {
+	if (limit === void 0) return LEASE_LIST_DEFAULT_LIMIT;
+	if (!Number.isSafeInteger(limit)) rejectLeaseListLimit();
+	if (limit <= 0) rejectLeaseListLimit();
+	if (limit > LEASE_LIST_MAX_LIMIT) rejectLeaseListLimit();
+	return limit;
+}
+const LEASE_CURSOR_MAX_BYTES = 256;
+function leaseKeyDigest(key) {
+	return createHash("sha256").update(key, "utf8").digest("hex");
+}
+function leaseCursorAddress(key) {
+	return {
+		digest: leaseKeyDigest(key),
+		bytes: Buffer.byteLength(key, "utf8")
+	};
+}
+function validLeaseCursorDigest(digest) {
+	if (typeof digest !== "string") return false;
+	if (digest.length !== 64) return false;
+	for (const char of digest) if (!LOWER_HEX.includes(char)) return false;
+	return true;
+}
+function validLeaseCursorAddress(value) {
+	if (!Array.isArray(value)) return false;
+	if (value.length !== 2) return false;
+	if (!validLeaseCursorDigest(value[0])) return false;
+	return Number.isSafeInteger(value[1]) && value[1] >= 0;
+}
+/** Cursors are fixed-size keyset addresses. Hashing the key keeps pagination
+*  valid even for legacy keys larger than any cursor input bound; rows are
+*  never deleted, so a missing address means a stale or forged cursor. */
+function decodeLeaseCursor(cursor) {
+	if (Buffer.byteLength(cursor, "utf8") > LEASE_CURSOR_MAX_BYTES) throwBackend({
+		code: "invalid",
+		message: "leases.list cursor exceeds the input bound"
+	});
+	try {
+		const decoded = JSON.parse(cursor);
+		if (validLeaseCursorAddress(decoded)) return {
+			digest: decoded[0],
+			bytes: decoded[1]
+		};
+	} catch {}
+	throwBackend({
+		code: "invalid",
+		message: "leases.list cursor is malformed"
+	});
+}
+function leaseCursorRow(row, address) {
+	if (Buffer.byteLength(row.key, "utf8") !== address.bytes) return false;
+	return leaseKeyDigest(row.key) === address.digest;
+}
+function leasePageStart(rows, cursor) {
+	if (cursor === void 0) return 0;
+	const address = decodeLeaseCursor(cursor);
+	const index = rows.findIndex((row) => leaseCursorRow(row, address));
+	if (index === -1) throwBackend({
+		code: "invalid",
+		message: "leases.list cursor does not match a lease row"
+	});
+	return index + 1;
+}
+function listLeasesNow(ctx, input) {
+	const limit = leaseListLimit(input.limit);
+	const rows = readNormalLeaseRows(ctx);
+	const start = leasePageStart(rows, input.cursor);
+	const page = rows.slice(start, start + limit);
+	const exhausted = start + limit >= rows.length;
+	const last = page.at(-1);
+	const lastKeyAddress = last === void 0 ? void 0 : leaseCursorAddress(last.key);
+	return {
+		leases: page.map((row) => leaseInspection(row, nowMs(ctx))),
+		...!exhausted && lastKeyAddress !== void 0 ? { nextCursor: stableJson([lastKeyAddress.digest, lastKeyAddress.bytes]) } : {}
+	};
+}
 function statePairId(ref) {
 	return stableJson([ref.dimension, ref.key]);
 }
@@ -11064,12 +11400,16 @@ function validRevision(value) {
 	const numeric = Number(value);
 	return numeric < Number.MAX_SAFE_INTEGER && Number.isSafeInteger(numeric) && String(numeric) === value;
 }
+function validStatePayload(row) {
+	if (row.deletedAt !== void 0) return typeof row.deletedAt === "string" && validRfc3339(row.deletedAt) && (!Object.hasOwn(row, "value") || row.value === null);
+	return Object.hasOwn(row, "value") && jsonData(row.value);
+}
 function validStateShape(row, ref) {
 	return [
 		() => row.dimension === ref.dimension,
 		() => row.key === ref.key,
 		() => validRevision(row.revision),
-		() => Object.hasOwn(row, "value") && jsonData(row.value)
+		() => validStatePayload(row)
 	].every((valid) => valid());
 }
 function isStoredState(value, ref) {
@@ -11086,17 +11426,57 @@ function readState(ctx, ref) {
 	});
 	return text === void 0 ? void 0 : parseState(text, ref);
 }
+function stateDeleted(state) {
+	return state.deletedAt !== void 0;
+}
 function requireState(ctx, ref) {
 	const state = readState(ctx, ref);
-	if (state === void 0) throwBackend({
+	if (state === void 0 || stateDeleted(state)) throwBackend({
 		code: "not_found",
 		message: "state row was not found"
 	});
 	return state;
 }
+function writeState(ctx, state) {
+	writeBackendStorageText(ctx, {
+		directory: STATE_DIRECTORY,
+		fileName: stateFileName({
+			dimension: state.dimension,
+			key: state.key
+		}),
+		content: stableJson(state)
+	});
+}
+function restoreStateRow(ctx, ref, prior) {
+	if (prior !== void 0) {
+		writeState(ctx, prior);
+		return;
+	}
+	removeBackendStorageText(ctx, {
+		directory: STATE_DIRECTORY,
+		fileName: stateFileName(ref)
+	});
+}
+/** Commit one state row plus its ledger record as a compensating mutation.
+*  Cross-file atomicity does not exist here, so an audit failure restores the
+*  prior row (or removes a newly created one) inside the same mutation lock.
+*  Replay-marker failure uses the same restoration seam through idempotent(). */
+function commitStateMutation(ctx, commit) {
+	writeState(ctx, commit.state);
+	try {
+		auditCoordinate(ctx, commit.audit);
+	} catch (error) {
+		restoreStateRow(ctx, commit.ref, commit.prior);
+		throw error;
+	}
+}
 function stateRevisionAfter(state) {
-	const current = state === void 0 ? 0 : Number(state.revision);
-	return String(Number.isSafeInteger(current) ? current + 1 : 1);
+	const next = (state === void 0 ? 0 : Number(state.revision)) + 1;
+	if (!Number.isSafeInteger(next) || next >= Number.MAX_SAFE_INTEGER) throwBackend({
+		code: "conflict",
+		message: "state revision counter is exhausted"
+	});
+	return String(next);
 }
 function validateStateValue(value) {
 	if (!jsonData(value)) throwBackend({
@@ -11107,6 +11487,111 @@ function validateStateValue(value) {
 		code: "invalid",
 		message: `state value exceeds ${MAX_STATE_BYTES} canonical bytes`
 	});
+}
+function createStateNow(ctx, input) {
+	validateStateValue(input.value);
+	const ref = {
+		dimension: input.dimension,
+		key: input.key
+	};
+	const prior = readState(ctx, ref);
+	if (prior !== void 0 && !stateDeleted(prior)) throwBackend({
+		code: "conflict.exists",
+		message: "state row already exists"
+	});
+	const state = {
+		dimension: input.dimension,
+		key: input.key,
+		value: input.value,
+		revision: stateRevisionAfter(prior)
+	};
+	commitStateMutation(ctx, {
+		ref,
+		state,
+		prior,
+		audit: {
+			op: "state.create",
+			objectKind: "state",
+			objectId: statePairId(ref),
+			actor: input.actor,
+			before: prior,
+			after: state
+		}
+	});
+	return { revision: state.revision };
+}
+function createStateResult(ctx, input) {
+	return captureBackend(() => createStateNow(ctx, input));
+}
+/** Restore a create whose replay marker could not be persisted, then append
+*  the compensating ledger transition. The original create event remains
+*  append-only truth; this second event is what makes the failed command's
+*  net effect explicit instead of leaving history at the intermediate row. */
+function rollbackCreatedState(ctx, input, ref, prior) {
+	const rolledBack = readState(ctx, ref);
+	restoreStateRow(ctx, ref, prior);
+	auditCoordinate(ctx, {
+		op: "state.create.rollback",
+		objectKind: "state",
+		objectId: statePairId(ref),
+		actor: input.actor,
+		before: rolledBack ?? null,
+		after: prior ?? null,
+		reason: "idempotency replay marker persistence failed"
+	});
+}
+function createState(ctx, input) {
+	const { idempotencyKey: _key, ...canonical } = input;
+	const ref = {
+		dimension: input.dimension,
+		key: input.key
+	};
+	const prior = readState(ctx, ref);
+	return idempotent(ctx, {
+		namespace: "coordinate.state.create",
+		key: input.idempotencyKey,
+		input: canonical,
+		operation: () => createStateResult(ctx, input),
+		rollback: () => {
+			rollbackCreatedState(ctx, input, ref, prior);
+		}
+	});
+}
+function deleteStateNow(ctx, input) {
+	const ref = {
+		dimension: input.dimension,
+		key: input.key
+	};
+	const prior = readState(ctx, ref);
+	if (prior === void 0 || stateDeleted(prior)) throwBackend({
+		code: "not_found",
+		message: "state row was not found"
+	});
+	if (prior.revision !== input.baseRevision) throwBackend({
+		code: "conflict.revision",
+		message: "state revision does not match baseRevision"
+	});
+	const tombstone = {
+		dimension: input.dimension,
+		key: input.key,
+		revision: stateRevisionAfter(prior),
+		value: null,
+		deletedAt: ctx.now().toISOString()
+	};
+	commitStateMutation(ctx, {
+		ref,
+		state: tombstone,
+		prior,
+		audit: {
+			op: "state.delete",
+			objectKind: "state",
+			objectId: statePairId(ref),
+			actor: input.actor,
+			before: prior,
+			after: tombstone
+		}
+	});
+	return { revision: tombstone.revision };
 }
 function validateStateBase(prior, input) {
 	if (input.baseRevision === void 0) return;
@@ -11132,24 +11617,22 @@ function putStateNow(ctx, input) {
 		value: input.value,
 		revision: stateRevisionAfter(prior)
 	};
-	writeBackendStorageText(ctx, {
-		directory: STATE_DIRECTORY,
-		fileName: stateFileName({
-			dimension: input.dimension,
-			key: input.key
-		}),
-		content: stableJson(state)
-	});
-	auditCoordinate(ctx, {
-		op: "state.put",
-		objectKind: "state",
-		objectId: statePairId({
-			dimension: input.dimension,
-			key: input.key
-		}),
-		actor: input.actor,
-		before: prior,
-		after: state
+	const ref = {
+		dimension: input.dimension,
+		key: input.key
+	};
+	commitStateMutation(ctx, {
+		ref,
+		state,
+		prior,
+		audit: {
+			op: "state.put",
+			objectKind: "state",
+			objectId: statePairId(ref),
+			actor: input.actor,
+			before: prior,
+			after: state
+		}
 	});
 	return { revision: state.revision };
 }
@@ -11198,6 +11681,8 @@ const COORDINATE_HANDLERS = /* @__PURE__ */ new Map([
 		};
 	})],
 	["lease.reclaim", (ctx, input) => wrap(() => reclaimLeaseNow(ctx, input))],
+	["leases.get", (ctx, input) => wrap(() => getLeaseNow(ctx, input))],
+	["leases.list", (ctx, input) => wrap(() => listLeasesNow(ctx, input))],
 	["merge.acquire", (ctx, input) => wrap(() => {
 		const row = input;
 		return mergeLeaseValue(acquireLeaseNow(ctx, mergeInput(row), MERGE_LEASE_SPACE), row.lane);
@@ -11229,7 +11714,9 @@ const COORDINATE_HANDLERS = /* @__PURE__ */ new Map([
 			revision: state.revision
 		};
 	})],
-	["state.put", (ctx, input) => wrap(() => putStateNow(ctx, input))]
+	["state.create", (ctx, input) => createState(ctx, input)],
+	["state.put", (ctx, input) => wrap(() => putStateNow(ctx, input))],
+	["state.delete", (ctx, input) => wrap(() => deleteStateNow(ctx, input))]
 ]);
 function createBdCoordinateCommand(ctx) {
 	const implementation = (input) => {

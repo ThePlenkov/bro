@@ -8,8 +8,10 @@ import { createCoordinateFacade } from './coordinate-runtime.ts';
 import { claimsFacade } from './claims-store.ts';
 import { ledgerFacade } from './ledger-store.ts';
 import { createEmptyLock, writeBroLockAtomic } from './bro-lock.ts';
+import { BD_BACKEND_PLUGIN_REF } from './bd-backend.ts';
 import { testGit } from './testkit.ts';
 import type { ClaimFacade } from './claims.ts';
+import type { CommandResult } from './work-envelope.ts';
 
 interface ClaimsFixture {
   root: string;
@@ -33,6 +35,70 @@ test('coordinate facade envelopes carry implementation provenance', async t => {
   assert.equal(result.provenance.implementation, '@broject/bd-backend');
   assert.equal(result.provenance.backend, 'bd');
   assert.equal(typeof result.provenance.latencyMs, 'number');
+});
+
+function commandValue<T>(result: CommandResult<T>): T {
+  if (result.status === 'error') throw new Error(result.error.message);
+  return result.value;
+}
+
+function lockedCoordinate(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'bro-coordinate-locked-primitives-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  testGit(['init', '-q'], { cwd: root });
+  mkdirSync(join(root, '.bro'), { recursive: true });
+  const lock = createEmptyLock('test');
+  lock.slots['coordinate.command'] = {
+    mode: 'single',
+    active: [BD_BACKEND_PLUGIN_REF],
+    disabled: [],
+  };
+  writeBroLockAtomic(join(root, '.bro', 'bro.lock'), lock);
+  return {
+    facade: createCoordinateFacade({ cwd: root, beadsDir: join(root, 'store') }),
+    actor: { kind: 'agent' as const, id: 'locked-test' },
+  };
+}
+
+test('the locked reference coordinate implementation executes evolution primitives', t => {
+  const { facade, actor } = lockedCoordinate(t);
+
+  const lease = commandValue(
+    facade.commandSync({ op: 'lease.acquire', key: 'locked-lease', ttlMs: 10_000, actor })
+  );
+  assert.equal(lease.token, '1');
+  const inspected = commandValue(
+    facade.commandSync({ op: 'leases.get', key: 'locked-lease', actor })
+  );
+  assert.equal(inspected.liveness, 'active');
+  assert.equal(Object.hasOwn(inspected, 'token'), false);
+  const listed = commandValue(facade.commandSync({ op: 'leases.list', actor }));
+  assert.deepEqual(
+    listed.leases.map(row => row.key),
+    ['locked-lease']
+  );
+
+  const created = commandValue(
+    facade.commandSync({
+      op: 'state.create',
+      dimension: 'locked',
+      key: 'state',
+      value: { ready: true },
+      actor,
+      idempotencyKey: 'locked-state-create',
+    })
+  );
+  assert.equal(created.revision, '1');
+  const deleted = commandValue(
+    facade.commandSync({
+      op: 'state.delete',
+      dimension: 'locked',
+      key: 'state',
+      baseRevision: created.revision,
+      actor,
+    })
+  );
+  assert.equal(deleted.revision, '2');
 });
 
 test('locked external coordinate implementations and malformed locks fail loudly', t => {
