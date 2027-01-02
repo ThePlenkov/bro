@@ -112,7 +112,7 @@ type TaskCommandInput =
 | { op:"link" | "unlink"; link:TaskLink; actor:Actor };
 type TaskQueryInput =
 | { op:"get"; id:ID } | { op:"ready"; actor?:string; limit:number } |
-| { op:"list"; status?:TaskStatus[]; labels?:string[]; assignee?:string; limit:number } |
+| { op:"list"; status?:TaskStatus[]; type?:TaskType[]; labels?:string[]; assignee?:string; limit:number } |
 | { op:"dependencies"; id:ID; direction:"incoming" | "outgoing" | "both"; depth:number };
 ```
 
@@ -134,8 +134,9 @@ changing a closed task's resolution requires reopen then close. `delete` makes
 subsequent `get` return `not_found` but never erases audit. In `dependencies`,
 `outgoing` follows edges `from` the id, `incoming` follows edges pointing to it,
 `both` is their union, depth `1` is direct only, and depth `0` returns the empty
-neighborhood; negative depth is `invalid`. `list` statuses are a union and labels are conjunctive. `ready`
-returns non-deferred, unclosed tasks with no unclosed transitive blocker:
+neighborhood; negative depth is `invalid`. `list` statuses and types are
+unions and labels are conjunctive. `ready` returns non-deferred, unclosed
+tasks with no unclosed transitive blocker:
 unassigned tasks when `actor` is absent, otherwise tasks assigned to that actor.
 `blocked` is derived dependency information, never a stored status.
 
@@ -172,12 +173,20 @@ than silently picking a winner. Maximum 16 refs per task, `system`/`id` each
 at most 128 bytes UTF-8, `url` at most 2,048 bytes, `label` at most 256 bytes;
 violations fail `invalid.external_ref` before mutation.
 
-`metadata` is a namespaced flat key-value map for small scalar facts (ready
-ordering hints, routing provenance, drill-frame markers). Keys must be
+`metadata` is a namespaced flat key-value map for small scalar facts (routing
+provenance, drill-frame markers). Keys must be
 namespaced `<ns>.<name>` with `ns` matching `[a-z][a-z0-9-]*`. Namespace
 reservation is generic over implementation identity: the `bro.` namespace is
 reserved for spec-owned keys, and each implementation owns exactly one
-reserved namespace equal to its own implementation id. A caller write to `bro.`
+reserved namespace derived from its implementation id, never the id verbatim.
+The derivation is `impl-` followed by the lowercase hexadecimal encoding of
+the UTF-8 bytes of the implementation id. Hex encoding is injective, so
+distinct implementation ids cannot collide, and its alphabet satisfies the
+namespace grammar; for example `@broject/arena.agent` owns
+`impl-4062726f6a6563742f6172656e612e6167656e74`. If the encoded namespace
+leaves no room for `.` and a non-empty `<name>` within the key bound, that
+implementation has no representable metadata keys; shortening the encoding or
+substituting a hash is nonconformant. A caller write to `bro.`
 or to an implementation-owned namespace fails `invalid.metadata_key` unless
 the spec or that implementation's documented contract defines the key; no
 contract shape names any specific backend's namespace. Values are scalars
@@ -211,9 +220,17 @@ loss is worse than loud partial rendering. Legacy unnamespaced keys that
 pre-facade renderers consumed (`pr`, `pull_request`, `github_pr`, `issue`,
 `github_issue`) map losslessly onto typed refs: the pull-request keys become
 `{system:"github.pr", id}` and the issue keys `{system:"github.issue", id}`;
-values that cannot be classified are preserved verbatim under the metadata key
-`legacy.external_ref` rather than dropped. v1 implementations that never
-implement these fields remain conformant for v1 vectors; v2 vectors probe the
+values that cannot be classified are preserved losslessly in encoded form
+rather than dropped: each value is stored under `bro.legacy-er-<hex>`, where
+`<hex>` is the lowercase hexadecimal encoding of the UTF-8 bytes of its
+original metadata key, and the scalar value is a string containing the RFC
+8785 canonical JSON of the original value. The hex suffix is injective, so
+distinct legacy keys cannot collide, and decoding the canonical JSON recovers
+the original JSON type and structure despite the flat scalar map. Values that
+are not RFC 8785-serializable or cannot fit the metadata bounds follow the
+preceding omit-and-report rule rather than failing the task. v1
+implementations that never implement these fields remain conformant for v1
+vectors; v2 vectors probe the
 fields through documented inputs and expect `unsupported` or correct
 round-trip.
 
@@ -497,8 +514,14 @@ unsupported creation fails with `unsupported` and must never be emulated as a
 human gate.
 Targets are fixed: timer `{notBefore:RFC3339}`, task `{taskId:string}`, human
 `{}`, ci run `{repo:string,runId:string}`, review request `{repo:string,pr:number}`.
-Created gates begin `pending`; `gate.check` reevaluates derived gates. Manual
-satisfy/fail applies only to human gates. Terminal gate states are immutable.
+In both external targets `repo` is a canonically host-qualified reference
+spelled `<host>/<repo-path>`: `<host>` is the lowercase URI authority of the
+change host with userinfo removed (including a non-default port, excluding the
+scheme) and `<repo-path>` is the canonical repository path on that host,
+without leading or trailing slashes. Implementations must not infer or
+default the host from the local environment; a `repo` value outside this form
+fails `invalid`. Created gates begin `pending`; `gate.check` reevaluates
+derived gates. Manual satisfy/fail applies only to human gates. Terminal gate states are immutable.
 The `GateKind` union is closed for v1. External federation waits are not a
 hidden sixth gate kind: the ratified composition is coordinate state, with
 `mesh.external` reserved for BRO-80's authenticated external-lifecycle facts
@@ -697,7 +720,7 @@ one template encoding, not the contract and never a requirement.
 
 ```ts
 type VarType = "string"|"number"|"boolean";
-type WorkflowTemplate = { format:"bro.workflow/v1"; name:string; variables:Record<string,{type:VarType; required:boolean; default?:string|number|boolean}>; nodes:WorkflowNode[] };
+type WorkflowTemplate = { format:"bro.workflow/v1"|"bro.workflow/v2"; name:string; variables:Record<string,{type:VarType; required:boolean; default?:string|number|boolean}>; nodes:WorkflowNode[] };
 type WorkflowNode = { key:string; title:string; body?:string; type?:TaskType; priority?:0|1|2|3|4; labels?:string[]; dependsOn:string[]; stepType?:StepType; inputs?:StepInput[]; produces?:string[] };
 type WorkRef = { backend:string; id:ID; kind:"task"|"external" };
 type WorkflowInstance = { id:ID; templateName:string; templateHash:string; variables:Record<string,string|number|boolean>; status:"running"|"complete"|"cancelled"; nodes:InstanceNode[] };
@@ -711,25 +734,57 @@ type WorkflowCommandInput =
 ```
 
 Exactly one of `template` or `templateRef` is present. Inline templates use the
-normalized format; references are backend-local and non-portable. String fields
-interpolate `{{variable}}` after defaults; `\{{` emits a literal marker,
-replacement is single-pass, booleans/numbers use JSON spelling. Missing required
-variables, unknown input variables, variable type mismatch, unknown dependencies,
-and cycles fail with `invalid`. `templateHash` is lowercase hex SHA-256 of the
+normalized format; references are backend-local and non-portable.
+`bro.workflow/v2` is the current normalized format. `bro.workflow/v1` is
+accepted only for dependency-only templates: `stepType`, `inputs`, or
+`produces` in a v1 template fails `invalid`; a template using any step field
+must declare v2. A dependency-only document can be relabelled v2 without
+semantic change. String fields interpolate `{{variable}}` after defaults;
+`\{{` emits a literal marker, replacement is single-pass, booleans/numbers
+use JSON spelling. Missing required variables, unknown input variables,
+variable type mismatch, unknown dependencies, and cycles fail with `invalid`. `templateHash` is lowercase hex SHA-256 of the
 RFC 8785 canonical JSON template before interpolation.
 
-Instantiation creates the initial frontier — dependency-free nodes — in input
-order. The backing work store must record the dependency edge for every
-template edge. A pending node is created when every dependency is closed;
-closure unlocks dependents regardless of close resolution because workflow
-tracks scheduling, not goal success. Deletion is not closure. Every `status` or
-`cancel` invocation must first reconcile closed dependencies and create any
-newly eligible nodes; backends may also progress eagerly, but no background
-runner is required by the contract. Retrying the same idempotency key and
-canonical input returns the same instance without duplicate nodes. `cancel`
-commits a terminal cancellation preventing all still-pending nodes from being
-created; it neither deletes nor rewrites already-created work. `status` reports
-recorded node states after reconciliation and does not judge goal achievement.
+Instantiation records every template node in input order and starts the
+instance `running`. It materializes the initial frontier — dependency-free
+nodes — in input order: materialization creates backing work, sets
+`state:"created"`, initializes `stepState:"pending"`, and leaves
+unmaterialized nodes `state:"pending"` with no `work`. The backing work store
+must record the dependency edge for every template edge. A pending node is
+materialized when every `dependsOn` dependency is closed; closure unlocks
+dependents regardless of close resolution because workflow tracks scheduling,
+not goal success. Deletion is not closure. Every `status` or step command
+invocation must first reconcile. For a running instance reconciliation
+refreshes closure state of created nodes from backing work, materializes newly
+eligible pending nodes in input order, promotes ready steps under the rule
+below, and applies instance completion. Once an instance is terminal,
+reconciliation is limited to already-created nodes: it refreshes closure and
+step promotion but never materializes pending nodes. When reconciliation
+observes backing work closed without a terminal step transition, it moves the
+node to `state:"closed"` but leaves `stepState` unchanged as evidence that no
+step completion was recorded.
+`cancel` refreshes closure state for already-created nodes but never
+materializes additional nodes; cancellation must not create work as a side
+effect. Backends may also progress eagerly, but no background runner is
+required by the contract. Retrying the same idempotency key and canonical
+input returns the same instance without duplicate nodes. A running instance
+becomes `complete` when every node is terminal (`closed` or `cancelled`);
+completion means no unfinished workflow node remains, never goal success.
+Workflow instances have no separate `closed` status: `complete` is the
+terminal closed state reached by reconciliation, while `cancelled` is the
+terminal scheduling-stop state. `cancel` commits terminal cancellation of
+scheduling in one backend-critical section: it sets instance status
+`cancelled`, moves only unmaterialized pending nodes to `cancelled`, prevents
+them from being materialized, and leaves already-created nodes and backing
+work unchanged. Already-created work is not cancelled by workflow. Created
+nodes may continue through the step machine, and their backing work remains
+owned by its work surface, where it may be finished, closed, or abandoned.
+Node transitions may therefore still proceed in a cancelled instance;
+terminal immutability applies to the instance status, not to already-created
+work. Later closure may be reflected in node state during `status`
+reconciliation, but never materializes more nodes or changes the terminal
+`cancelled` instance status. `status` reports recorded node states after
+reconciliation and does not judge goal achievement.
 
 A `WorkRef` is portable only as provenance. If the same implementation also
 fills the active task slots, referenced work must be visible through
@@ -775,23 +830,50 @@ operations.
 `produces` declares the artifact names a node can emit; `inputs` declares
 artifact edges consuming them. Validation is static at instantiation:
 `fromNode` must name a node in the same template and `artifact` must appear in
-that node's `produces`, otherwise `invalid.input`. An input edge is an
-additional eligibility constraint beyond `dependsOn`: a pending node becomes
-eligible only when every dependency is closed *and* every required input's
-producing node has reached step state `done`; optional inputs never block.
-Step-type namespaces must be declared by an active plugin in the locked setup;
-an undeclared namespace fails `invalid.step_type` at instantiation. Task-typed
-nodes need no declaration.
+that node's `produces`, otherwise `invalid.input`. A required input is present
+when its statically validated producing node has reached step state `done`. A
+materialized node in `state:"created"` and step state `pending` is promoted to
+`ready` during reconciliation exactly when every `dependsOn` dependency is
+closed and every required input is present; optional inputs never block. Promotion is
+automatic reconciliation, never a caller mutation. Step-type namespaces must be declared
+by an active plugin in the locked setup; an undeclared namespace fails
+`invalid.step_type` at instantiation. Task-typed nodes need no declaration.
 
-Step state is a small machine on instance nodes: `pending` (created but not
-yet eligible or not yet started), `ready` (eligible and unclaimed), `claimed`
-(held by `claimedBy`), `done`, `failed`. `step.claim` atomically moves a
-`ready` node to `claimed` for the actor, is idempotent for the same actor, and
-fails `conflict.claimed` for another holder. `step.done` and `step.fail` are
-terminal for the node, valid only from `claimed` by the claiming actor
-(`conflict.owner` otherwise), and idempotent for the same end state. Instance
-`cancel` moves unterminated nodes to `cancelled` exactly as v1. Step state is
-scheduling evidence, not goal judgment, mirroring the instance-state rule.
+`type` and `stepType` are different axes. `type` remains the closed
+backing-work classification used when a step materializes task-shaped work;
+it never encodes plugin step semantics. `stepType` is the authoritative
+workflow step type. When `stepType` is absent, the step type is `type` when
+present and `task` otherwise. When `stepType` is a built-in `TaskType`, an
+absent `type` defaults to the same value and a present `type` must agree with
+it (`invalid.step_type` on mismatch). When `stepType` is plugin-namespaced,
+an absent `type` defaults to `task`, and a present `type` classifies the
+backing work without affecting step-type validation or dispatch. Custom step
+types are therefore expressed in `stepType` only, without opening the closed
+`TaskType` union.
+
+Step state is a small machine on materialized instance nodes: `pending`
+(materialized but not yet eligible), `ready` (eligible and unclaimed),
+`claimed` (held by `claimedBy`), `done`, `failed`. Step commands are valid
+only while the instance node is `state:"created"`; closure or cancellation
+freezes `stepState` as evidence, and a new step transition on such a node
+fails `invalid` except for the terminal end-state idempotence below.
+`step.claim` atomically moves a `ready` node to `claimed` for the actor, is
+idempotent for the same actor, and fails `conflict.claimed` for another
+holder. `step.done` and `step.fail` are terminal scheduling transitions,
+valid only from `claimed` by
+the claiming actor (`conflict.owner` otherwise), and idempotent for the same
+end state. In the same backend-critical section they close the node's backing
+work, move the instance node to `state:"closed"`, and record step state
+`done` or `failed`; `failed` is unsuccessful closure evidence, not deletion
+or reopening. An implementation that cannot commit those transitions
+atomically fails `unsupported` rather than leaving the node terminal in one
+dimension and live in another. Reconciliation after the transition applies
+the instance completion rule above, so closing the final nonterminal node of
+a running instance makes that instance `complete`; `complete` still carries
+no success judgment because failed or otherwise unsuccessful closure counts
+as closure. Instance `cancel` follows the pending-only rule above and never
+moves already-created nodes to `cancelled`. Step state is scheduling evidence,
+not goal judgment, mirroring the instance-state rule.
 
 Instance listing is a query, so the workflow facade gains a `workflow.query`
 slot (`query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout
@@ -946,7 +1028,7 @@ Passing one facade's tests never substitutes for another's.
 - A single-parent hierarchy is sufficient for v1; graph reads remain available for non-tree relations.
 - Lessons may be read-only memory query providers while drill remains separate.
 - Backend-scoped audit duties plus setup warnings are sufficient for v1; no universal cross-backend audit log is invented.
-- Lazy reconciliation on workflow `status`/`cancel` is sufficient for v1; no background-runner slot is invented.
+- Lazy reconciliation on workflow `status` and step commands, plus non-creating closure refresh on `cancel`, is sufficient for v1; no background-runner slot is invented.
 - At-most-once coordination observer events are acceptable in coordinate 2.x because durable state is primary and observer failure is audit-visible.
 - A named ten-year TTL is a more honest legacy non-expiring approximation than a token non-expiring lease class that would still need recovery policy.
 - Verifiably dead-owner reclaim is sufficient for cross-process recovery in coordinate 2.x; no tokenless administrator override or revocable recovery-credential lifecycle is invented.
