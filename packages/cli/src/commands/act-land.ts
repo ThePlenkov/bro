@@ -333,7 +333,7 @@ function acquireMergeSlotOrThrow(): ReturnType<typeof acquireMergeSlot> {
   }
   const message =
     `merge slot held by ${slot.holder} — another session is merging; ` +
-    'wait for `bd merge-slot check` to report available, or `bd merge-slot release` a crashed holder';
+    'wait for the current merge to finish, then retry; abandoned coordinate lanes expire automatically';
   console.error(message);
   throw new CommandError(message, { kind: 'runtime' });
 }
