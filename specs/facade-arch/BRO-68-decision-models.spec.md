@@ -317,10 +317,12 @@ timed-out, and cancelled attempts follow the same rule because a provider
 may have consumed tokens before failing. Arena-scoped scorer settlement
 instead records reported usage as measurement cost; it has no session
 reservation to release, and incomplete usage remains incomplete measurement
-evidence rather than a working-session charge. Another session-scoped call
-may be admitted only after the prior capability has settled and enough
-unspent budget remains under the then-current cumulative working-token
-denominator. If a
+evidence rather than a working-session charge. Admission is per session scope: another session-scoped call within the
+same scope may be admitted only after that scope's prior capability has
+settled and enough unspent budget remains in that scope under the
+then-current cumulative working-token denominator. An unsettled capability
+in one session scope never blocks admission in an unrelated session scope
+with its own unspent budget. If a
 process failure prevents settlement, the reservation is never silently
 released; recovery must treat the unsettled attempt as fully charged unless
 durable provider evidence later supplies a complete settlement. Token wire
