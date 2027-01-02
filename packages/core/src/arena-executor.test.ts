@@ -24,6 +24,7 @@ import {
 import { readArenaExecutorCorpus } from './arena-corpus.ts';
 import { executeArenaExperiment } from './arena-executor.ts';
 import { terminalizeArenaLedger, writeArenaStartLedger } from './arena-executor-ledger.ts';
+import { infrastructureScore, noncompletionScore } from './arena-executor-score.ts';
 import { createArenaRunLayout } from './arena-isolation.ts';
 import type { ArenaExperimentConfig } from './arena-manifest.ts';
 import { planArenaRepetitions } from './arena-repetition.ts';
@@ -979,3 +980,15 @@ test(
     });
   }
 );
+test('credential exposure downgrades preserve measured noncompletion classes', () => {
+  const exposure = {
+    path: 'sidecars.activation',
+    message: 'activation evidence exposed a credential',
+  };
+  for (const terminalClass of ['aborted', 'timeout'] as const) {
+    const measured = noncompletionScore(terminalClass);
+    const score = infrastructureScore({ ...measured, issues: Object.freeze([exposure]) });
+    assert.equal(score.terminalClass, terminalClass);
+    assert.deepEqual(score.issues.at(-1), exposure);
+  }
+});

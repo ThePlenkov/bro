@@ -94,6 +94,7 @@ export function appendScoreIssues(
 }
 
 export function infrastructureScore(score: ArenaRunScore): ArenaRunScore {
+  if (score.terminalClass !== 'completed') return score;
   return {
     terminalClass: 'infrastructure_error',
     outcome: null,

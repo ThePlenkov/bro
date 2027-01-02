@@ -18,6 +18,7 @@ import {
   ARENA_ACTIVATION_FILE,
   ARENA_ACTIVATION_MAX_BYTES,
   type ArenaRunLayout,
+  parseArenaTreatmentActivation,
 } from './arena-isolation.ts';
 import {
   ioCreateExclusiveDirectory,
@@ -115,6 +116,16 @@ function activationIssue(input: {
   ];
 }
 
+function activationSchemaProblem(bytes: Buffer): string | null {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    parseArenaTreatmentActivation(JSON.parse(text));
+    return null;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
 function copyActivationEvidence(input: {
   layout: ArenaRunLayout;
   secrets: readonly { name: string; value: string }[];
@@ -142,6 +153,12 @@ function copyActivationEvidence(input: {
         credentialExposure: true,
       });
     }
+    const schemaProblem = activationSchemaProblem(bytes);
+    if (schemaProblem !== null) {
+      return activationIssue({
+        message: `activation evidence is malformed and was not copied: ${schemaProblem}`,
+      });
+    }
     ensureTargetDirectoryChain([
       input.layout.root,
       join(input.layout.root, 'sidecars'),
@@ -167,7 +184,12 @@ export function copyArenaAdapterEvidence(input: {
 }): ArenaAdapterEvidenceCopy {
   const { layout, invocation, secrets } = input;
   const outputExposure = invocation.secretScan.exposedNames.length > 0;
-  if (!outputExposure && invocation.secretScan.issues.length === 0) {
+  const copyIssues: ArenaEvidenceCopyIssue[] = [];
+  if (
+    !outputExposure &&
+    invocation.secretScan.issues.length === 0 &&
+    invocation.inspection.issues.length === 0
+  ) {
     copyEvidenceFile({
       source: join(layout.outputDir, ARENA_RESULT_FILE),
       target: join(layout.root, 'sidecars', 'adapter', ARENA_RESULT_FILE),
@@ -190,8 +212,14 @@ export function copyArenaAdapterEvidence(input: {
         join(layout.root, 'sidecars', 'adapter'),
       ],
     });
+  } else if (invocation.inspection.issues.length > 0) {
+    copyIssues.push({
+      path: 'sidecars.adapter',
+      message:
+        'adapter evidence could not be copied intact: output evidence failed contract validation',
+    });
   }
-  const issues = copyActivationEvidence({ layout, secrets });
+  const issues = [...copyIssues, ...copyActivationEvidence({ layout, secrets })];
   return {
     issues: Object.freeze(issues),
     credentialExposure: outputExposure || issues.some(issue => issue.credentialExposure === true),
