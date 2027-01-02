@@ -434,8 +434,9 @@ illusion that promotion is instant prompt law.
 ### Replaceability conformance
 
 Conformance is slot-contract level and backend-neutral, per BRO-71: it runs
-in a temporary directory without the bd binary, Dolt, or tracker access.
-Mandatory non-bd vectors:
+in a temporary directory without any incumbent backend binary, database, or
+tracker access.
+Mandatory backend-neutral vectors:
 
 | area | vectors |
 | --- | --- |
@@ -445,13 +446,13 @@ Mandatory non-bd vectors:
 | quarantine | probe never returns non-active lessons; prompt-facing reads serve active only; explicit `state:"quarantined"` list remains available for reviewer approval workflows; quarantined retros are available only to explicit reviewer queries and never prompt-injected; memory.query provider (if filled) serves active only |
 | frame | down/up nesting depth correct; up without result fails `invalid`; park/wake round-trip; distill yields quarantined lessons with frame provenance |
 | queue | rank ordering with UTF-8 id tiebreak; explicit frame/task promotion target; root intake frame promotion creates a root frame; promote idempotent exactly once; rm tombstones |
-| boundary | conformance harness observes zero direct bd/tracker invocations when task projection or capture composition is exercised against stub task/review/workflow facades |
+| boundary | conformance harness observes zero direct tracker-backend invocations when task projection or capture composition is exercised against stub task/review/workflow facades |
 
 ## Verify
 
 - `bro spec lint` accepts this document and the facade-architecture index remains valid.
 - Every slot carries shape, semver, modes, timeout, and query merge/error policy.
-- Conformance suite passes without bd, Dolt, or tracker network access, including the no-direct-tracker boundary vector.
+- Conformance suite passes without any specific backend binary, database, or tracker network access, including the no-direct-tracker boundary vector.
 - `bro learning <op> --json` covers every operation of the four legacy surfaces (`learn`, `retro`/`wtf`, `drill`/`unwind`, `queue`); aliases are shims with no added semantics.
 - `memory.write` accepts no lesson/drill/retro payload; the boundary vector proves it.
 - Promotion of captured or distilled artifacts is impossible without `lesson.promote` by a human-tier actor, and same-session self-promotion or missing creator provenance fails closed.

@@ -355,8 +355,8 @@ mismatch refuses service loudly rather than writing unverified injections.
   kind inside comms.
 - Sinks that mutate bro state, reply into events, or carry credentials in
   `list` output or audit records.
-- Implementations requiring a specific session-ledger or file layout; bd,
-  files, and sockets are backend details.
+- Implementations requiring a specific session-ledger or file layout; storage
+  backends, files, and sockets are implementation details.
 - Silent downgrade of quarantined items, including "helpful" draining with a
   warning. Quarantine release is an explicit act with an actor.
 

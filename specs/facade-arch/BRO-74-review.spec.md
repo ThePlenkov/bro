@@ -288,7 +288,7 @@ host-specific name guessing in shared logic, drive classification. A scan error 
 ### One-way projection into task
 
 `review debt.project` replaces `debt sync`. It composes `review.debt.query`, `review.debt.command`, and `task` only. It never invokes
-bd or a ledger-specific sync plugin. Projection reads only the tagged query source whose provenance implementation is the locked
+a work-store backend or ledger-specific sync plugin directly. Projection reads only the tagged query source whose provenance implementation is the locked
 `writeImplementation`; records returned by auxiliary read-only providers remain query-visible but are never projected, because their ids
 and revisions do not belong to the write store that receives `attach-task`. An error, timeout, or missing write-source result fails the
 projection loudly rather than falling back to another provider. Unprojected open/claimed write-store records create one task using locked
@@ -360,7 +360,7 @@ failure is `unavailable` or `invalid` with provenance, never empty review state.
 
 ### Forbidden behavior
 
-- No direct `gh`/`glab`, host API, bd, tracker, session-store, or provider access in shared logic/composition; cross-facade work uses facades.
+- No direct host CLI or host API, tracker-backend, session-store, or provider access in shared logic/composition; cross-facade work uses facades.
 - No runtime host/plugin resolution, probing to choose an implementation, hot reload, hidden fallback host, or parsing opaque ids outside their emitter.
 - No treating missing, truncated, unauthenticated, or partial evidence as empty/green; no merge without lease, pinned head, a complete passing gate, and post-landing evidence.
 - No externally dispatched `pr.merge`, automated merge of draft/TRY work, or agent/system use of `admin:true`.
@@ -384,7 +384,7 @@ failure is `unavailable` or `invalid` with provenance, never empty review state.
 
 ## Open points
 
-1. **Host-neutral coordinate gate kind.** BRO-71 currently names GitHub gate kinds. Review migration requires `review_pr`/review-run kinds or a ratified namespaced extension; using GitHub spelling for GitLab is non-portable.
+1. **Host-neutral coordinate gate kind — resolved.** BRO-71 now ratifies host-neutral `ci_run`/`review_pr` gate kinds instead of vendor-named ones; review migration composes those. Any remaining host-specific gate need is a ratified namespaced extension, never vendor spelling in the closed union.
 2. **Session spawn contract.** Translation of `spawn-fixer` depends on the future session facade. This spec fixes ownership and the action boundary, not session input shape.
 3. **Coverage handoff representation.** Non-expiring handoff coverage does not fit a lease cleanly. Coordinate must choose small state versus a coverage object; review must not keep the legacy file store as a parallel contract.
 4. **Richer debt feeds.** SARIF/scanner import scopes are represented, but the boundary between review-native artifact debt and core scanner findings needs one scanner-owner decision before more sources are ratified.

@@ -316,13 +316,15 @@ target, operation class, and failing stage.
 - Native type, sub-issue, blocked-by, Project membership, and Project status
   appear in recorded payloads. No `type::` label is emitted and no mutation
   targets "Sub-issue progress" or "Parent issue".
-- Leaf beads are absent by default, present after explicit or subtree opt-in,
-  and bootstrap does not create hundreds of ordinary beads.
+- Leaf tasks are absent by default, present after explicit or subtree opt-in,
+  and bootstrap does not create hundreds of ordinary task records.
 - Queue truncation, crash before drain, duplicate markers, auth failure, rate
   limiting, missing Project options, unsupported endpoints, and backend
   delete produce visible state or dead letters.
-- The implementation never calls bd pull or unqualified `bd github sync` and
-  never writes backend content or created tracker references back into bd.
+- The implementation never invokes the source backend's own out-of-contract
+  sync/pull facilities (for the bd backend: `bd pull` or unqualified
+  `bd github sync`) and never writes backend content or created tracker
+  references back into the source work store.
 
 ## Open points
 

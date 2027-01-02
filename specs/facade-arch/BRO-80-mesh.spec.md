@@ -72,8 +72,10 @@ individual per-name retirement decision.
 | `mesh.inbox` | `query` 1.0.0; modes `["single"]`; merge `tagged-union`; timeout 10,000 ms; onError `fail-open-with-provenance` |
 
 `mesh.transport` is the only multi-mode command slot in the facade: several
-transport bindings (local, beads-remote, github, nats) may be active at
-once, and fan-out provenance per BRO-71 applies — which transports
+transport bindings may be active at
+once — the first implementation ships `local`, `beads-remote`, `github`,
+and `nats` binding plugins, which are implementation instances, not contract
+vocabulary — and fan-out provenance per BRO-71 applies — which transports
 accepted, refused, timed out, or skipped as unaddressed is always tagged.
 Config legislates which bindings are active and which peers route over which
 binding; a binding never decides its own activation (invariant 3). BRO-63
@@ -316,7 +318,7 @@ Interop is contractual, not best-effort:
   never be silently dropped: the send fails loud with
   `unsupported.peer_version` and provenance. Replies to mesh/1 threads use
   `thread` exactly as mesh/1 requires — the request id.
-- **Bead encoding.** On beads-backed transports the mesh/1 label encoding
+- **Bead encoding (implementation mapping).** On beads-backed transports the mesh/1 label encoding
   remains byte-for-byte unchanged for mesh/1 envelopes. mesh/2 does not
   extend that label-as-record rule: beads labels are bounded query indexes,
   not a nested document encoding. A mesh/2 bead instead carries the exact
@@ -372,7 +374,9 @@ type MeshTransportResult =
 | { op:"probe"; info:MeshTransportInfo };
 ```
 
-Ratified v1 bindings: `local` (same-machine checkouts, filesystem drop),
+The first implementation's v1 binding plugins (implementation mapping, not
+contract vocabulary — a binding is a plugin instance behind the
+`mesh.transport` slot): `local` (same-machine checkouts, filesystem drop),
 `beads-remote` (Dolt remote refs as the carrier), `github` (issue/comment
 plane — the proven no-checkout plane), `nats` (operator-provided NATS
 subjects). Wasteland is recorded as direction, not v1 contract. A binding
