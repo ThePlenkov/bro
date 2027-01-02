@@ -51,18 +51,30 @@ Flat and group aliases — `bro learn`, `bro drill`, `bro retro`,
 `bro retrospect`, `bro wtf`, `bro unwind`, `bro queue` — are compatibility
 shims over these operations and retire after one major cycle (ratified
 decision 4). `wtf` is exactly `capture` with verbatim body; `unwind` is
-exactly `frame.up`. The shim layer adds no semantics.
+exactly `frame.up`. The shim layer adds no semantics. All operations in
+`LearningCommandInput` are primitive slot operations except `lesson.capture`,
+which is facade composition over locked evidence facades plus primitive
+`lesson.add` writes.
 
 ### Artifact types
 
 ```ts
 type LessonState = "draft" | "quarantined" | "active" | "retired";
+type LessonEvidence =
+  | { facade: "learning"; kind: "frame" | "retro"; id: ID }
+  | { facade: "review"; kind: "debt"; id: ID }
+  | { facade: "workflow"; kind: "instance"; id: ID }
+  | { facade: "task"; kind: "task"; id: ID };
+type LessonSource =
+  | { kind: "manual" }
+  | { kind: "capture"; evidence: LessonEvidence[] }
+  | { kind: "distill"; frameId: ID };
 type Lesson = {
   id: ID; revision: string; state: LessonState;
   title: string; body: string; tags: string[];
   scope: "global" | "project" | "local";
-  source: { kind: "manual" | "capture" | "distill"; frameId?: ID; retroId?: ID };
-  contentHash: string;            // lowercase hex SHA-256 of canonical body
+  source: LessonSource;
+  contentHash: string;            // lowercase hex SHA-256 of the canonical prompt-selection payload
   createdAt: string; updatedAt: string; promotedAt?: string; promotedBy?: Actor;
 };
 
@@ -103,6 +115,15 @@ type QueueItem = {
 };
 ```
 
+A lesson `contentHash` is the lowercase hex SHA-256 of RFC 8785 canonical
+JSON of `{body, scope, tags, title}`; `tags` are deduplicated and sorted in
+UTF-8 byte order before canonicalization. It therefore pins every field that
+probe or prompt selection may match or filter, not just the body.
+For capture sources, `source.evidence` rows are deduplicated and sorted by
+UTF-8 byte order of `facade`, `kind`, then `id`; capture provenance must name
+at least one evidence row. These canonical forms are integrity facts, not
+caller-authoritative trust decisions.
+
 All four artifact types are retrospective artifacts: they record how work
 went or what to do differently. None of them is operational session state;
 `memory.write` must never carry them (BRO-71 boundary, ratified decision 6).
@@ -113,6 +134,19 @@ returning `kind:"lesson"` for `active` lessons only — never `draft`,
 ### Commands
 
 ```ts
+type LessonCaptureSourceKind = "frame" | "retro" | "review-debt" | "workflow";
+type LessonCaptureCandidate = {
+  dedupeKey: string;              // the contentHash this candidate would receive
+  title: string; body: string; tags: string[]; scope: Lesson["scope"];
+  evidence: LessonEvidence[];
+};
+type LessonCaptureResult = {
+  dryRun: boolean;
+  candidates: LessonCaptureCandidate[];
+  created: { dedupeKey: string; lessonId: ID }[];
+  duplicates: { dedupeKey: string; existingLessonId: ID }[];
+};
+
 type LearningCommandInput =
   // retrospects
   | { op: "retro.capture"; trigger: string; verbatim: string; actor: Actor; idempotencyKey: string }
@@ -120,7 +154,8 @@ type LearningCommandInput =
   | { op: "retro.close"; id: ID; actor: Actor }
   | { op: "retro.prevent.update"; retroId: ID; actionId: ID; state: "projected" | "rejected" | "done"; projection?: { facade: "task"; id: ID }; actor: Actor }
   // lessons
-  | { op: "lesson.add"; title: string; body: string; tags?: string[]; scope: Lesson["scope"]; source?: { kind: "manual" | "capture" | "distill"; frameId?: ID; retroId?: ID }; actor: Actor; idempotencyKey: string }
+  | { op: "lesson.add"; title: string; body: string; tags?: string[]; scope: Lesson["scope"]; source?: LessonSource; actor: Actor; idempotencyKey: string }
+  | { op: "lesson.capture"; sources?: LessonCaptureSourceKind[]; since?: string; dryRun?: boolean; actor: Actor; idempotencyKey: string }
   | { op: "lesson.promote"; id: ID; actor: Actor }
   | { op: "lesson.retire" | "lesson.forget"; id: ID; actor: Actor; reason?: string }
   // drill frames
@@ -132,7 +167,7 @@ type LearningCommandInput =
   | { op: "queue.add"; frame?: ID; body: string; rank?: number; actor: Actor; idempotencyKey: string }
   | { op: "queue.bump"; id: ID; rank: number; actor: Actor }
   | { op: "queue.rm"; id: ID; actor: Actor; reason?: string }
-  | { op: "queue.promote"; id: ID; actor: Actor; idempotencyKey: string };
+  | { op: "queue.promote"; id: ID; target: "frame" | "task"; actor: Actor; idempotencyKey: string };
 ```
 
 `retro.capture` is the vent path (`wtf`): it stores the verbatim text
@@ -158,17 +193,16 @@ for other planes; v1 records them without projecting.
 `lesson.add` carries explicit provenance in `source` because provenance
 determines the initial state: an absent `source` or `kind:"manual"` creates
 a `draft` lesson; `kind:"capture"` or `kind:"distill"` creates a
-`quarantined` one. `capture` may carry the originating `retroId`; `distill`
-must carry the originating `frameId` — a distill source without one fails
-`invalid`, and unknown frame/retro references fail `not_found`. The input
-provenance is copied verbatim into the stored `Lesson.source`; a caller
-cannot launder captured or distilled content into `draft` by omitting or
-rewriting provenance, and implementations must reject a `manual` source
-carrying `frameId`/`retroId` as `invalid`. `frame.distill` output enters the
-store through this same operation with `kind:"distill"` provenance, never
-through a private write path. `lesson.promote` is the BRO-66 approval gate:
-it moves a lesson to `active`, records `promotedBy`, and is the only path to
-`active`. `lesson.forget` tombstones; deletion never erases audit.
+`quarantined` one. A capture source requires a non-empty evidence list;
+`distill` must carry the originating `frameId` — a distill source without one
+fails `invalid`, and unknown frame references fail `not_found`. The input
+provenance is stored without semantic rewriting, with capture evidence in its
+canonical deduplicated sorted order; a caller cannot launder captured or
+distilled content into `draft` by omitting or rewriting provenance. `frame.distill` output enters the store through this
+same operation with `kind:"distill"` provenance, never through a private
+write path. `lesson.promote` is the BRO-66 approval gate: it moves a lesson
+to `active`, records `promotedBy`, and is the only path to `active`.
+`lesson.forget` tombstones; deletion never erases audit.
 
 `frame.down` enters a frame; explicit `parent` must be `active` or the call
 fails `conflict.frame`. `frame.up` requires `result` — a frame never closes
@@ -178,12 +212,49 @@ prevention memos into `quarantined` lesson candidates (source `distill`,
 `frameId` set). Distillation is deterministic for the same frame revision;
 it never auto-promotes.
 
-`queue.promote` drills into or files the item: with the item's frame present
-it may create a child frame (`facade:"frame"` projection) or project a task
-through the locked `task` facade (`facade:"task"`). Either way the item
-becomes `promoted` exactly once per idempotency key. `rank` is a dense
-operator-visible ordering key; within one `(frame, status)` ordering, rows
-sort by `rank` ascending then UTF-8 byte order of `id`.
+`lesson.capture` is the typed harvest path behind legacy `bro learn capture`.
+It is composite facade logic, not permission for a learning implementation
+to read other backends: harvest reads frame and retro artifacts through this
+facade, review findings through locked `review.debt.query`, and workflow
+instances plus their work artifacts through the locked `workflow`/`task`
+facades. Shared composition then writes non-duplicate candidates through the
+primitive `lesson.add` operation with `kind:"capture"` provenance. `sources`
+is an inclusion filter; absent means every supported source kind, an empty
+array is `invalid`, and a requested source kind that cannot be read
+through the locked facades fails `unsupported` or `unavailable` loudly rather
+than being silently omitted. `since` is an inclusive RFC 3339 lower bound on
+artifact completion or closure time.
+
+Candidates are deterministic for the same artifact revisions and policy:
+frames contribute done-frame result/prevention memos; retros contribute the
+deliberate summary and prevention actions, never a wholesale verbatim vent;
+review debt contributes terminal or recurrent findings with their recurrence
+metadata; workflows contribute terminal artifacts explicitly marked as
+learning outcomes. Every candidate carries the typed evidence rows used to
+derive it. `dedupeKey` is exactly the `contentHash` the candidate would
+receive. Raw harvests with the same `dedupeKey` are coalesced into one
+candidate before writing, unioning their canonical evidence rows, so result
+candidates are unique by key. When the target write store already contains a
+lesson with that hash, capture reports a duplicate instead of creating a
+second row. `dryRun` defaults to `false`; when true it returns the same
+candidate and duplicate plan but performs no writes. Both dry and non-dry
+runs return `LessonCaptureResult`, with `candidates`, `created`, and
+`duplicates` each sorted by UTF-8 byte order of `dedupeKey`. Retrying the
+same capture idempotency key returns the original result; child `lesson.add`
+writes use idempotency keys derived deterministically from the capture key
+and candidate `dedupeKey`, so one capture creates each candidate at most
+once. Capture never auto-promotes.
+
+`queue.promote` requires the caller to select the promotion target. With
+`target:"frame"` it drills into the item: it creates a child frame under the
+item's frame, or a root frame when the item came from root intake, and records
+a `facade:"frame"` projection. With `target:"task"` it files the item as a
+task through the locked `task` facade and records a `facade:"task"`
+projection. The legacy `bro queue drill` shim always supplies
+`target:"frame"`; implementations never choose the target themselves. Either
+way the item becomes `promoted` exactly once per idempotency key. `rank` is a
+dense operator-visible ordering key; within one `(frame, status)` ordering,
+rows sort by `rank` ascending then UTF-8 byte order of `id`.
 
 ### Queries
 
@@ -217,14 +288,17 @@ item per frame: `{frame, result?, preventionMemo?, distilledLessonIds}`.
 Trust is enforced at setup, verified at runtime (BRO-62 invariant 4), and
 learning is where the `distilled` tier does its work:
 
-- **Capture is unconditionally accepted.** `retro.capture`, `lesson.add`,
-  and `frame.distill` output are `distilled`-tier artifacts, quarantined by
-  construction. Quarantine is a property of the artifact, not a config
-  toggle.
-- **Promotion is human or operator-approved.** `lesson.promote` requires
-  `actor.kind:"human"` or an operator-configured delegate; non-interactive
-  workers must refuse promotion of content they generated in the same
-  session (`conflict.self_promotion`). Approval-on-write is a defect.
+- **Capture is unconditionally accepted.** `retro.capture`, capture/distill
+  `lesson.add` output, `lesson.capture` output, and `frame.distill` output
+  are `distilled`-tier artifacts, quarantined by construction. Manual
+  `lesson.add` output is `draft` rather than quarantined, but it is equally
+  ineligible for prompt injection until promotion. Quarantine is a property
+  of the artifact, not a config toggle.
+- **Promotion is human.** `lesson.promote` requires `actor.kind:"human"`;
+  agent, system, and other non-interactive workers never approve distilled
+  artifacts, even when configured as operational delegates. Non-interactive
+  workers must refuse promotion of content they generated in the same session
+  (`conflict.self_promotion`). Approval-on-write is a defect.
 - **Prompt injection reads only `active`.** Any hook, skill, or agent
   surface that injects lessons into prompts must read `lesson.probe`/
   `lesson.list` filtered to `active`, and runtime verifies artifact hashes
@@ -242,7 +316,8 @@ lives at key `"bro-78.promotedLessons"` with schema
 interface PromotedLessonsProjection {
   schema: "bro-78.promotedLessons.v1";
   lessons: {
-    id: string;                   // facade lesson id
+    implementation: string;       // locked query implementation id from Provenance.implementation
+    id: string;                   // facade lesson id within that implementation
     contentHash: string;          // matches Lesson.contentHash at setup
     scope: "global" | "project" | "local";
     tags: string[];
@@ -250,13 +325,22 @@ interface PromotedLessonsProjection {
 }
 ```
 
-Rows are unique and sorted by UTF-8 byte order of `id`. A row exists exactly
-when the lesson was `active` at `bro setup` time. Runtime prompt assembly
-verifies each served lesson's hash against this table and refuses mismatches
-loudly; lessons promoted after setup are fully queryable through the facade
-but enter prompt-injection surfaces only on the next `bro setup`. This is
-invariant 2 applied to knowledge: no runtime re-resolution of what shapes
-agent behavior, and no illusion that promotion is instant prompt law.
+Rows are unique and sorted by UTF-8 byte order of `implementation`, then
+UTF-8 byte order of `id`. A row exists exactly when the lesson was `active`
+at `bro setup` time. Runtime prompt assembly looks up the served lesson by
+the composite key `(provenance.implementation, id)` and verifies its
+`contentHash` against this table, refusing mismatches loudly. Because the
+hash covers title, body, tags, and scope, none of those selection-affecting
+fields can change undetected. The lock row is necessary but never sufficient:
+the current facade record must still have `state:"active"` at serve time.
+`lesson.retire` and `lesson.forget` therefore invalidate prompt eligibility
+immediately, even before the next setup removes the stale row; if runtime
+cannot determine current state, it treats the lesson as ineligible and emits
+a loud provenance-bearing diagnostic rather than serving it. Lessons promoted
+after setup are fully queryable through the facade but enter prompt-injection
+surfaces only on the next `bro setup`. This is invariant 2 applied to
+knowledge: no runtime re-resolution of what shapes agent behavior, and no
+illusion that promotion is instant prompt law.
 
 ### What is forbidden
 
@@ -283,11 +367,12 @@ Mandatory non-bd vectors:
 | area | vectors |
 | --- | --- |
 | retro | capture preserves verbatim byte-exactly; record attaches prevention; close terminal and idempotent; prevention projection recorded as reference |
-| lesson | add defaults to correct state by source; promote requires human actor; self-promotion refused; retire/forget tombstone with audit intact |
-| quarantine | probe and list never leak non-active lessons; memory.query provider (if filled) serves active only |
+| lesson | add defaults to correct state by source; contentHash changes when title, body, tags, or scope change; promote requires human actor; self-promotion refused; retire/forget tombstone with audit intact |
+| capture | dry-run writes nothing; harvested candidates carry typed evidence and content-hash dedupe; non-dry capture creates quarantined lessons exactly once per idempotency key; unavailable requested sources fail loudly |
+| quarantine | probe never returns non-active lessons; prompt-facing reads serve active only; explicit `state:"quarantined"` list remains available for reviewer approval workflows; memory.query provider (if filled) serves active only |
 | frame | down/up nesting depth correct; up without result fails `invalid`; park/wake round-trip; distill yields quarantined lessons with frame provenance |
-| queue | rank ordering with UTF-8 id tiebreak; promote idempotent exactly once; rm tombstones |
-| boundary | conformance harness observes zero direct bd/tracker invocations when task projection is exercised against a stub task facade |
+| queue | rank ordering with UTF-8 id tiebreak; explicit frame/task promotion target; root intake frame promotion creates a root frame; promote idempotent exactly once; rm tombstones |
+| boundary | conformance harness observes zero direct bd/tracker invocations when task projection or capture composition is exercised against stub task/review/workflow facades |
 
 ## Verify
 
@@ -297,19 +382,21 @@ Mandatory non-bd vectors:
 - `bro learning <op> --json` covers every operation of the four legacy surfaces (`learn`, `retro`/`wtf`, `drill`/`unwind`, `queue`); aliases are shims with no added semantics.
 - `memory.write` accepts no lesson/drill/retro payload; the boundary vector proves it.
 - Promotion of captured or distilled artifacts is impossible without `lesson.promote` by a human-tier actor.
-- `"bro-78.promotedLessons.v1"` rows are unique, UTF-8 byte-order sorted, and hash-verified at runtime; mismatch refuses loudly.
+- `"bro-78.promotedLessons.v1"` rows are unique and sorted by `(implementation, id)` in UTF-8 byte order; runtime verifies composite source identity, current active state, and canonical selection hash; retired or state-unknown lessons are not served and mismatch refuses loudly.
 - Multi-source query output preserves empty, error, timeout, and provenance distinctly.
 - TOML retro plan input is marked deprecated in diagnostics and carries a stated retirement horizon.
 
 ## Open points
 
 1. **Cross-facade composition mechanism.** BRO-71 open point 1 is unresolved
-   root architecture: whether a facade implementation may invoke another
-   facade's typed contract (here `task` for prevention and queue promotion),
-   or whether projections must be config-visible pairings. This spec assumes
-   invocation through the locked `task` slot is legal; if the root decides
-   otherwise, prevention projection needs a redirection mechanism and this
-   contract's `projection` field is the seam.
+   root architecture: whether facade composition may invoke another facade's
+   typed contract (here `task` for prevention and queue promotion, plus
+   `review`/`workflow`/`task` evidence reads for `lesson.capture`), or whether
+   projections must be config-visible pairings. This spec assumes invocation
+   through locked slots is legal for shared facade composition, never for
+   backend implementations; if the root decides otherwise, prevention
+   projection and capture harvesting need a redirection mechanism and this
+   contract's `projection`/`evidence` fields are the seams.
 2. **Promotion vs. lockfile latency.** Lessons promoted after `bro setup`
    are queryable but not prompt-injected until the next setup. Whether that
    is acceptable friction or needs an operator-approved incremental lock

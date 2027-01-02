@@ -28,8 +28,8 @@ current blob under a facade name.
 
 The canonical machine surface is `bro review <op> --json`; old grouped/flat spellings (`bro review act ...`, `bro act ...`, `bro debt ...`)
 are compatibility aliases for one major cycle only. Machine stdout is one result envelope; diagnostics go to stderr. Primitive `op`
-discriminants in the typed unions are canonical operation tokens; composite canonical operations are `status`, `gate`, `merge`,
-`debt.collect`, `debt.project`, `debt.prs`, and `drive.decide` (outputs respectively: `ReviewSnapshot`, `ReviewGateVerdict`,
+discriminants in the typed unions are canonical operation tokens unless the operation is explicitly sealed below a composite;
+composite canonical operations are `status`, `gate`, `merge`, `debt.collect`, `debt.project`, `debt.prs`, and `drive.decide` (outputs respectively: `ReviewSnapshot`, `ReviewGateVerdict`,
 `LandingEvidence`, `DebtHarvestSummary`, `DebtProjectionSummary`, `DebtPrCoverageRow[]`, and `ReviewDriveAction[]`). Legacy TOML review/debt plans are migration glue that compiles to these same operations; no plan executor is a review slot.
 
 | current surface | target ownership |
@@ -69,7 +69,10 @@ Debt fan-out may be partial only with provenance; empty, error, and timeout stay
 
 `review.command` and `review.query` bind to exactly one active host implementation at setup. Passing another repository is input to that
 locked implementation, never runtime host detection. `review.debt.command` has exactly one write store. Several read-only debt query
-providers may fan out, but setup warns when the write store is absent from query fan-out.
+providers may fan out; setup warns when the write store is absent from query fan-out for read-only use. A `projectionMode:"manual"`
+configuration instead fails setup in that case: projection requires the write implementation in query fan-out so task creation and
+`attach-task` address the same store. Auxiliary read-only providers never become projection sources merely because they can return
+matching records.
 
 ### Host-neutral review model
 
@@ -85,7 +88,9 @@ type ReviewThread = { id:string; resolved:boolean; outdated:boolean; comment:Rev
 type ReviewNote = { id:string; author:string; bot:boolean; body:string; createdAt:string; updatedAt?:string; url?:string };
 type CheckInfo = { name:string; state:string; bucket:"pass"|"fail"|"pending"|"skipping"|"cancel"; app?:string }; type RequiredCheckSpec = { name:string; app?:string };
 type MergeRoute = { base?:string; stacked?:boolean; queued?:boolean };
-type ApprovalVerdict = { approved:boolean; reason?:string; headSha?:string; hostApproved?:boolean };
+type ApprovalVerdict =
+  | { approved:false; reason?:string; headSha?:string; hostApproved?:boolean }
+  | { approved:true; reason?:string; headSha:string; hostApproved?:boolean };
 type VetoReview = { id:string; author:string; submittedAt:string; commitSha:string; threads:number; stale:boolean; body?:string };
 type EvidenceGap = { dimension:string; reason:string };
 type ReviewSnapshot = {
@@ -142,7 +147,7 @@ type ReviewHostCommandInput =
 | { op:"review.dismiss"; target:ReviewTarget; reviewId:string; message:string; actor:Actor }
 | { op:"reaction.apply"|"reaction.remove"; artifact:ReviewTarget|string; reaction:ReviewReactionKind; actor:Actor }
 | { op:"branch.update"; target:ReviewTarget; expectedHeadSha:string; actor:Actor }
-| { op:"pr.merge"; target:ReviewTarget; method:MergeMethod; mode:MergeMode; expectedHeadSha:string; deleteBranch?:boolean; admin?:boolean; actor:Actor; idempotencyKey:string };
+| { op:"pr.merge"; target:ReviewTarget; method:MergeMethod; mode:MergeMode; expectedHeadSha:string; admin?:boolean; actor:Actor; idempotencyKey:string };
 ```
 
 Resolve, unresolve, reaction removal, and same-end-state reactions are idempotent; reaction counts are post-mutation canonical totals, zero-filled. `thread.reply` and `pr.merge` are not naturally
@@ -151,7 +156,8 @@ and never posts or lands twice. If that is impossible, the implementation must n
 
 Reaction names are canonical; implementations map `up`, `down`, and `eyes` to host spellings internally. URL parsing happens through `pr.parse` in composition; a string passed to `reaction.apply/remove` is already an opaque artifact id, never a URL to inspect. Unsupported kinds or artifacts
 fail `unsupported`. `branch.update` returns `{disposition:"updated"|"already-current"|"refused"}`. A refusal is never merge success.
-`pr.merge` is pinned to `expectedHeadSha`; a moved head fails `conflict.revision`. `admin:true` is an explicit operator override never supplied by drive/automation or defaulted by policy, and a host without it fails `unsupported`. Repeating one pinned request joins or resumes the
+`pr.merge` is sealed below composite `review merge`: it is implementation input only, never a canonical top-level operation. CLI, server, and MCP projections must reject an externally supplied `review.command` envelope whose op is `pr.merge` with `invalid.sealed` before dispatch; only the composite merge's internal dispatch may use it. The operation has no branch-delete option because cleanup belongs to `workspace`.
+The mutation is pinned to `expectedHeadSha`; a moved head fails `conflict.revision`. The host implementation must also reject a draft target with `invalid.draft` rather than relying on the caller, because draft is the TRY-work representation and no machine landing is permitted. `admin:true` is an explicit operator override never supplied by drive/automation or defaulted by policy. It is valid only for an authenticated `kind:"human"` actor whose host permission is verified at mutation time; `agent`/`system` actors or a merely caller-asserted identity fail `invalid.actor`, and a host without the capability fails `unsupported`. Repeating one pinned request joins or resumes the
 same host landing where possible and never submits an independent second landing. Its result is `{state,url,mergeSha?,route?,observedAt}`.
 `enqueue` and `arm-auto` are not landed until a later snapshot proves `state:"MERGED"` and supplies `mergeSha`.
 
@@ -169,7 +175,7 @@ type ReviewGateVerdict = { ok:boolean; blockers:GateBlocker[]; alerts:string[]; 
 
 Policy is operator config resolved at setup. Blockers sort by UTF-8 byte order of `code`, then `dimension`, then `message`. Evidence incompleteness blocks merge automation; alerts never merge into blockers.
 Reviewer/SAST tables are facade-owned versioned data and may be replaced only by setup config; host connectors never classify checks. A reviewer name matches case-insensitively on an alphanumeric word boundary; a SAST stem matches after lowercasing and stripping non-alphanumerics. Setup normalizes a bare ignore string to `{consecutiveFailures:3,threadWindowDays:7}`. An ignore rule is a case-insensitive substring match and excludes its check from gate blocking. A failing ignored check earns quiet ignore only with both `consecutiveFailures` failing heads and fresh thread activity inside `threadWindowDays`; otherwise it is an alert. A configured `selfCheck` name is normalized case-insensitively and excluded from every check dimension so the gate never waits for itself.
-Draft state, conflict/behind-base state, unresolved threads, reopened-thread evidence, CI, missing required contexts, reviewer infrastructure, SAST/annotation state, vetoes, approval, watched notes, and round caps are independent host-neutral dimensions. Watched notes scope to the head by a full/seven-character hex token or activity at/after `headCommittedAt`; missing clock evidence fails open but is incomplete. Only the newest scoped note per author decides; a valid `blockPattern` blocks in `gate` mode and alerts in `advisory` mode, while an invalid or over-512-character pattern is a loud configuration blocker.
+Draft state, conflict/behind-base state, unresolved threads, reopened-thread evidence, CI, missing required contexts, reviewer infrastructure, SAST/annotation state, vetoes, approval, watched notes, and round caps are independent host-neutral dimensions. Watched notes scope to the head by a full/seven-character hex token or activity at/after `headCommittedAt`; missing clock evidence fails open but is incomplete. Only the newest scoped note per author decides; a valid `blockPattern` blocks in `gate` mode and alerts in `advisory` mode. A `blockPattern` is not evaluated with a backtracking host regex engine: setup must compile it in an RE2-compatible linear-time subset, reject constructs outside that subset (including backreferences and look-around), and treat an invalid or over-512-character pattern as a loud configuration blocker. Evaluation scans at most 65,536 UTF-8 bytes of a note, cutting only at a codepoint boundary; an oversized note is scanned only within that bound and always marks the watched-note evidence incomplete, so automation cannot pass by truncation.
 A positive annotation count blocks for every non-ignored live SAST check; an unreadable annotation endpoint blocks as unknown only when that check is required, never merely because it exists. `fixRounds` counts reviewed head SHAs after the first reviewer comment; `maxRounds:0` means uncapped.
 
 `docsPaths` is gitignore-lite: no slash matches the basename glob, trailing `/` matches that directory at any depth, otherwise the full path glob; `*` stays in one segment and `**` crosses `/`. Empty files or patterns are unknown scope, never docs-only, and `docsMaxRounds` may only tighten `maxRounds`.
@@ -181,21 +187,31 @@ Handoff coverage is coordinate state or a coordination object, not a review-host
 ### Landing evidence and the merge lease
 
 Canonical `review merge` is composite and must: (1) resolve target/policy from locked setup output; (2) acquire a coordinate merge lane
-before any host mutation; (3) read a fresh snapshot, evaluate the gate, and pin `headSha`; (4) heartbeat before mutation when more than
-half the TTL elapsed, aborting on lease loss; (5) invoke pinned `pr.merge`; (6) re-read PR state and commit evidence before reporting
-success; and (7) release with the same fencing token. If the lease is lost after mutation, report that loudly rather than pretending
-rollback is possible.
+before any host mutation; (3) read a fresh snapshot, evaluate the gate, and pin `headSha`; (4) stop before every host mutation when the
+snapshot is draft/TRY, gate evaluation cannot complete, `evidenceComplete` is false, `ok` is false, or `evaluatedHeadSha` differs from the pinned
+head; (5) heartbeat before mutation when more than half the TTL elapsed, aborting on lease loss; (6) invoke the sealed pinned `pr.merge`
+only after a complete `ok:true` verdict on that exact head; (7) re-read PR state and commit evidence before reporting success; and (8)
+release with the same fencing token. A draft/TRY target fails `invalid.draft` before mutation. If the lease is lost after mutation, report
+that loudly rather than pretending rollback is possible.
 
 The lane key is `review.merge/<percent-encoded-repo>/<percent-encoded-baseRef>`.
 Every byte outside `[A-Za-z0-9._~-]` is uppercase UTF-8 percent-encoded.
 
 ```ts
-type LandingEvidence = { target:ReviewTarget; observedAt:string; headSha:string; mergeSha?:string; mergedAt?:string; mergedBy?:string;
-  state:"OPEN"|"MERGED"|"CLOSED"; route?:MergeRoute; commit?:CommitEvidence; headCommit?:CommitEvidence; requiredChecks?:CheckInfo[]; requiredCheckSpecs?:RequiredCheckSpec[]; incomplete:EvidenceGap[];
-  verdict:"landed-green"|"landed-unproven"|"not-landed"|"evidence-incomplete" };
+type LandingEvidenceBase = { target:ReviewTarget; observedAt:string; headSha:string; mergeSha?:string; mergedAt?:string; mergedBy?:string;
+  state:"OPEN"|"MERGED"|"CLOSED"; route?:MergeRoute; commit?:CommitEvidence; headCommit?:CommitEvidence; requiredChecks?:CheckInfo[]; requiredCheckSpecs?:RequiredCheckSpec[]; incomplete:EvidenceGap[] };
+type LandedEvidence = Omit<LandingEvidenceBase,"state"|"mergeSha"|"mergedAt"|"mergedBy"|"commit"|"headCommit"|"requiredChecks"|"requiredCheckSpecs"|"incomplete"> & {
+  state:"MERGED"; mergeSha:string; mergedAt:string; mergedBy:string;
+  commit:CommitEvidence & { complete:true; incomplete:[] }; headCommit:CommitEvidence & { complete:true; incomplete:[] };
+  requiredChecks:CheckInfo[]; requiredCheckSpecs:RequiredCheckSpec[]; incomplete:[]; verdict:"landed-green"|"landed-unproven" };
+type LandingEvidence =
+  | LandedEvidence
+  | (LandingEvidenceBase & { state:"OPEN"|"CLOSED"; verdict:"not-landed" })
+  | (LandingEvidenceBase & { verdict:"evidence-incomplete" });
 ```
 
-`landed-green` requires merged state, merge SHA, actor, complete landed/head commit evidence, and complete required-check specs. Every required spec needs a direct landed `pass`, except tree-identical inheritance: when the spec never reports on the landed SHA and both tree SHAs are equal, a settled head `pass` may inherit only when an app pin equals the reporting row app or the spec is unpinned. A landed row always overrides inheritance, even when red; pending, cancel, skipping, unknown, or missing head rows are never proof.
+Both landed variants require the complete landed-evidence shape: merged state, merge SHA, terminal merge timestamp, merging actor, `commit.complete` and `headCommit.complete` true, their `incomplete` arrays and the top-level `incomplete` array empty, and `requiredChecks`/`requiredCheckSpecs` from one complete ruleset snapshot. If any of that evidence is missing, partial, unreachable, or unpinned, the verdict is `evidence-incomplete`, never a landed verdict.
+`landed-green` additionally requires every required spec to have a direct landed `pass`. A direct pass counts only when the spec is unpinned or its app pin equals the reporting row app; an absent or different row app is never a match for a pinned spec. The only exception is tree-identical inheritance: when the spec never reports on the landed SHA and both tree SHAs are equal, a settled head `pass` may inherit under that same app-pin rule. A landed row always overrides inheritance, even when red; pending, cancel, skipping, unknown, or missing head rows are never proof.
 `not-landed` means unmerged or merely queued/armed; `landed-unproven` means landed with red required evidence; `evidence-incomplete` means missing, partial, unreachable, or unpinned evidence. Missing actor/checks/requiredness/commit evidence is never green. Learning consumes this object for retro capture; review never writes retrospective artifacts.
 
 ### Review-native debt ledger
@@ -249,7 +265,7 @@ before open clamps to zero length. `next` considers open rows only and uses lock
 by `firstSeen` ascending, UTF-8 byte order of `dedupeKey`, then UTF-8 byte order of `id`; `list` uses that same ordering after filtering. Multi-source results remain tagged union and
 are never deduplicated across ledgers.
 
-Coverage `targetUpdatedAt` is the scan-time host `updatedAt` when present, otherwise the selection row value. `debt.prs` is composite, not a ledger query: select terminal PRs with `merged.list`, join `coverage`, and emit scan facts plus the independent mark. Coverage is `unprocessed` without a complete scan, `covered` when a complete scan's `targetUpdatedAt` equals the current list row, or `stale` when it moved; `findingCount` is null without a complete scan.
+Coverage `targetUpdatedAt` is the scan-time host `updatedAt` when present, otherwise the selection row value. `debt.prs` is composite, not a ledger query: select terminal PRs with `merged.list`, join `coverage`, and emit scan facts plus the independent mark. Coverage is `unprocessed` without a complete scan. It is `covered` only when a complete scan's `targetUpdatedAt` and the current list row's `updatedAt` are both non-null and equal; it is `stale` when either version is missing or they differ. Two missing timestamps are never proof of coverage. `findingCount` is null without a complete scan.
 Rows sort by UTF-8 byte order of repo then numeric PR. Failed coverage is never processed evidence. During one-time migration a host `debt:*` label may seed an absent native mark with precedence `skipped`>`collected`>`clean`; it never overrides native coverage afterward. Compatibility rendering may collapse `skipped` first, then `collected`/`clean`, then the coverage word, but must not erase the underlying fields.
 
 Collection is facade composition, not host access inside the debt store. The facade selects candidates with `merged.list` when explicit ids are absent, seeds a legacy `debt:skipped` label into absent native coverage and skips that target during the same one-time migration, reads `merged.scan`, converts threads under locked
@@ -262,15 +278,19 @@ host-specific name guessing in shared logic, drive classification. A scan error 
 ### One-way projection into task
 
 `review debt.project` replaces `debt sync`. It composes `review.debt.query`, `review.debt.command`, and `task` only. It never invokes
-bd or a ledger-specific sync plugin. Unprojected open/claimed records create one task using locked mapping. Defaults: type `bug` for
-`blocking`, otherwise `task`; task priority `1`/`2`/`3`/`3`/`4` for `blocking`/`human`/`nit`/`scan`/`noise`; labels are exactly the locked projection labels. The body carries thread URL,
-source PR URL, author, path/line, fingerprint, and debt id. Success attaches `{backend,id,projectedRevision}`.
+bd or a ledger-specific sync plugin. Projection reads only the tagged query source whose provenance implementation is the locked
+`writeImplementation`; records returned by auxiliary read-only providers remain query-visible but are never projected, because their ids
+and revisions do not belong to the write store that receives `attach-task`. An error, timeout, or missing write-source result fails the
+projection loudly rather than falling back to another provider. Unprojected open/claimed write-store records create one task using locked
+mapping. Defaults: type `bug` for `blocking`, otherwise `task`; task priority `1`/`2`/`3`/`3`/`4` for
+`blocking`/`human`/`nit`/`scan`/`noise`; labels are exactly the locked projection labels. The body carries thread URL,
+source PR URL, author, path/line, fingerprint, and debt id. Success attaches `{backend,id,projectedRevision}` in that same write store.
 
 Later projection closes terminal debt and reopens reopened debt. Closure uses the `task.command` close operation, so the mapping is
 into BRO-71's `CloseResolution` vocabulary (`"done"|"wontdo"|"duplicate"|"superseded"`), never into task status directly: debt `done`
 closes with resolution `done`, debt `wontfix` with resolution `wontdo`, and debt `duplicate` with resolution `duplicate`. These are
-close resolutions on a `closed` task, exactly as BRO-71 defines them; projection never writes a resolution word as a task status. If task
-revision differs from `projectedRevision`, projection reports `conflict.projection` and does not overwrite unless `force:true`. Task
+close resolutions on a `closed` task, exactly as BRO-71 defines them; projection never writes a resolution word as a task status. Before close or reopen, projection re-reads the task and compares its revision with `projectedRevision`. If task
+revision differs from `projectedRevision`, projection reports `conflict.projection` and does not overwrite unless `force:true`. Because BRO-71's `close` and `reopen` operations currently accept no `baseRevision`, that guard is explicitly best-effort and non-atomic: a concurrent task mutation after the check can still win, and projection must not claim atomic protection until BRO-71 ratifies revision-guarded lifecycle operations. Task
 edits never write back. Conflicts sort by UTF-8 byte order of `debtId`. The ledger remains authoritative; task is a derived work view.
 
 ### Drive, watch, and composition boundaries
@@ -285,8 +305,9 @@ type ReviewDriveAction =
 ```
 
 Multiple actions sort by UTF-8 byte order of `kind`, then repo, then numeric PR. Composition maps `spawn-fixer` to the future `session`
-spawn contract, `wait` to coordinate gates, `merge` to the guarded operation above, and `handoff` to coordinate coverage state. Host/debt
-implementations never spawn agents, install daemons, or mutate coordinate state. Until session exists, drive may expose the decision half
+spawn contract, `wait` to coordinate gates, `merge` to the guarded operation above, and `handoff` to coordinate coverage state. `drive.decide`
+must never emit a `merge` action for a draft/TRY target; when current draft state is unavailable it chooses `wait` or `stop`, never `merge`.
+Host/debt implementations never spawn agents, install daemons, or mutate coordinate state. Until session exists, drive may expose the decision half
 but must not claim autonomous completion. Watch is the same boundary read-only: review contributes snapshots/verdicts; coordinate and
 session own scheduling and supervision.
 
@@ -328,7 +349,8 @@ failure is `unavailable` or `invalid` with provenance, never empty review state.
 
 - No direct `gh`/`glab`, host API, bd, tracker, session-store, or provider access in shared logic/composition; cross-facade work uses facades.
 - No runtime host/plugin resolution, probing to choose an implementation, hot reload, hidden fallback host, or parsing opaque ids outside their emitter.
-- No treating missing, truncated, unauthenticated, or partial evidence as empty/green; no merge without lease, pinned head, and post-landing evidence.
+- No treating missing, truncated, unauthenticated, or partial evidence as empty/green; no merge without lease, pinned head, a complete passing gate, and post-landing evidence.
+- No externally dispatched `pr.merge`, automated merge of draft/TRY work, or agent/system use of `admin:true`.
 - No agent spawning, daemon installation, polling loops, or lease mutation in host/debt implementations.
 - No review-owned branch/worktree deletion, retrospective writes, drill/lesson state, bidirectional task sync, ledger sync bypassing `task.command`, or cost claims without arena numbers.
 
@@ -336,11 +358,13 @@ failure is `unavailable` or `invalid` with provenance, never empty review state.
 
 - `bro spec lint` accepts this document and the facade-architecture index remains valid.
 - Every slot declares shape, semver, modes, timeout, merge/error policy, and MCP exposure exactly as above.
-- GitHub and GitLab pass the same host-neutral vectors: snapshot normalization, incomplete evidence, thread history, reply/resolve idempotency, reactions, approval trust, vetoes, pinned merge, queue/arm distinction, and commit evidence.
+- GitHub and GitLab pass the same host-neutral vectors: snapshot normalization, incomplete evidence, thread history, reply/resolve idempotency, reactions, approval trust, vetoes, pinned merge, queue/arm distinction, commit evidence, direct `pr.merge` rejection, draft/TRY refusal, and admin-actor enforcement.
 - A non-JSONL debt backend passes harvest retry idempotence, reharvest reopen/preservation rules, note exclusion, atomic claim CAS, stale set CAS, deterministic `next`, skipped-precedence coverage marks, artifact-scoped close, and tagged multi-source reads.
-- A forced partial host page never produces a green gate or `landed-green` evidence.
+- Gate vectors prove backtracking-regex rejection, bounded oversized-note scanning, and mandatory `ok:true` plus complete evidence before merge mutation.
+- A forced partial host page never produces a green gate or `landed-green` evidence; a same-named check from the wrong app never satisfies a pinned required spec.
 - A migrated merge path proves lease acquisition before mutation and release or loud lease-loss reporting afterward.
-- `debt.project` creates/closes derived tasks solely through `task.command` and reports projection conflicts without overwriting them.
+- `debt.project` reads only the locked write store's tagged source, creates/closes derived tasks solely through `task.command`, and reports projection conflicts without overwriting them.
+- `debt.prs` reports `stale`, never `covered`, when either the scan or current row lacks `updatedAt`.
 - Migrated `act`/`debt` commands contain no direct host/tracker calls; wait/rearm/handoff is coordinate state, drive spawning is session composition, and cleanup is workspace-owned.
 
 ## Open points
@@ -351,3 +375,4 @@ failure is `unavailable` or `invalid` with provenance, never empty review state.
 4. **Richer debt feeds.** SARIF/scanner import scopes are represented, but the boundary between review-native artifact debt and core scanner findings needs one scanner-owner decision before more sources are ratified.
 5. **Full PR-management surface.** Creation, retargeting, general label mutation, body trailers, and stack operations remain connector capabilities used by flow/workspace and are outside this migration contract until their owning facades are specified.
 6. **Cross-facade composition mechanics.** BRO-71 leaves general invocation/cancellation/provenance of facade-to-facade composition to the root architecture. Review uses that mechanism once ratified; it does not invent a private one. Exact composite input payloads (`status`, `gate`, `merge`, `debt.*`, `drive.decide`) remain command-adapter contracts until that root mechanism is ratified.
+7. **Atomic task lifecycle projection.** BRO-71 does not yet provide revision-guarded `close`/`reopen`. Until it does, projection's lifecycle revision check is documented best-effort, not atomic compare-and-swap.

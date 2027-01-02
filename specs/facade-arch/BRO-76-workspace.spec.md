@@ -94,6 +94,9 @@ type Worktree = {
 type StackEdge = {
   stack: string;             // stack name, e.g. "feat"
   position: number;          // 1-based position in the chain
+  branch: string;            // full branch name this edge represents; required so
+                             // the top of the stack and same-worktree positions are
+                             // identifiable without a separate Worktree record
   parentBranch?: string;     // absent at position 1 (base is defaultBranch)
   work?: { backend: string; id: ID };  // optional workflow/task provenance
 };
@@ -101,6 +104,8 @@ type StackEdge = {
 type BuildStamp = {
   schema: "bro-76.buildStamp.v1";
   output: string;            // repo-relative path of the shared output
+  outputHash: string;        // "<alg>:<hex>" digest of the output bytes the writer
+                             // produced; binds attribution to verifiable content
   worktree: ID;
   branch: string;
   head: string;
@@ -109,26 +114,77 @@ type BuildStamp = {
 };
 ```
 
-`state` is derived, never stored as truth: `active` means the worktree is
-registered with the backend and its branch is unmerged; `stale` means the
-branch is merged or the owning session is dead per evidence the backend
-can cite; `orphaned` means the directory exists but backend registration
-is gone. A backend that cannot distinguish returns `unsupported` on the
-affected query rather than fabricating states.
+`outputHash` is a detection seam, not a lock: because an output can be
+overwritten between another worktree's build and its stamp write, readers
+must compare the stamp's hash against the current output bytes and treat a
+mismatch as unattributed/stale attribution — never trust actor or branch of
+a stamp whose hash does not match the bytes on disk. Writers must hash the
+exact bytes they produced, not re-hash the path at a later time.
+
+```ts
+type PruneCandidate = {
+  worktree?: ID;             // present when the candidate is a worktree
+  branch?: string;           // present when a branch retirement is proposed
+  path: string;              // directory that would be removed
+  action: "remove" | "skip";
+  evidence: {
+    kind: "merged" | "dead-owner" | "expired-age" | "orphaned" | "active" | "dirty" | "unmerged";
+    detail: string;          // human-auditable citation: merged ref, owner
+                             // session evidence, age versus staleAfterMs, etc.
+  }[];                       // every contributing evidence row, never empty
+  reason?: string;           // required when action is "skip"
+};
+```
+
+`state` is derived, never stored as truth, and the predicates are
+mutually exclusive by precedence — the first matching row wins:
+
+1. `orphaned` — the directory exists but backend registration is gone.
+2. `stale` — registered, and the backend can cite evidence that the
+   branch is merged **or** that the owning session is dead. A dead-owner
+   claim requires positive evidence (dead session plus no writes younger
+   than `staleAfterMs` from the retention policy); absence of evidence
+   is not death.
+3. `active` — registered, branch unmerged, and no dead-owner evidence.
+
+A registered worktree with an unmerged branch whose owner is dead is
+therefore `stale`, never `active` — the overlap is resolved by the
+precedence order, and backends must not classify it both ways. A backend
+that cannot distinguish returns `unsupported` on the affected query
+rather than fabricating states.
+
+State is visibility, not a license to delete: mergedness says nothing
+about uncommitted files or session liveness. No workspace operation may
+remove a worktree directory or delete its branch while the checkout has
+uncommitted changes or the owning session is alive, whatever the state
+label says — destructive eligibility requires both a clean checkout and
+dead-owner (or operator-explicit) evidence, cited per object. This is the
+guard that keeps cleanup of a merged-but-dirty or merged-but-occupied
+worktree from destroying live work.
 
 ### Command operations
 
 ```ts
 type WorkspaceCommandInput =
-| { op:"enter"; root?:ID; name:string; baseRef?:string; stack?:{ stack:string; position:number }; actor:Actor; idempotencyKey:string } |
-| { op:"leave"; worktree:ID; deleteBranch?:boolean; actor:Actor } |
-| { op:"prune"; root?:ID; dryRun:boolean; actor:Actor; idempotencyKey:string } |
-| { op:"groom"; root:ID; remote?:boolean; sweep?:boolean; actor:Actor; idempotencyKey:string } |
-| { op:"cleanup.merged"; root:ID; remote?:boolean; dryRun:boolean; actor:Actor; idempotencyKey:string } |
-| { op:"stack.push"; worktree:ID; slug:string; actor:Actor; idempotencyKey:string } |
-| { op:"stack.restack"; worktree:ID; actor:Actor } |
-| { op:"stamp.record"; root:ID; output:string; actor:Actor; idempotencyKey:string } |
-| { op:"stamp.clear"; root:ID; output:string; actor:Actor };
+  | { op:"enter"; root?:ID; name:string; baseRef?:string; stack?:{ stack:string; position:number }; actor:Actor; idempotencyKey:string }
+  | { op:"leave"; worktree:ID; deleteBranch?:boolean; force?:boolean; actor:Actor }
+  | { op:"prune"; root?:ID; dryRun:boolean; planToken?:string; actor:Actor; idempotencyKey:string }
+  | { op:"groom"; root:ID; remote?:boolean; sweep?:boolean; actor:Actor; idempotencyKey:string }
+  | { op:"cleanup.merged"; root:ID; remote?:boolean; dryRun:boolean; mergeEvidence?:MergeEvidence[]; actor:Actor; idempotencyKey:string }
+  | { op:"stack.push"; worktree:ID; slug:string; actor:Actor; idempotencyKey:string }
+  | { op:"stack.restack"; worktree:ID; actor:Actor }
+  | { op:"stamp.record"; root:ID; output:string; actor:Actor; idempotencyKey:string }
+  | { op:"stamp.clear"; root:ID; output:string; actor:Actor };
+
+// Caller-composed merge evidence for cleanup.merged: the typed result of a
+// review-facade read, passed in by the caller so the workspace implementation
+// never polls PRs itself.
+type MergeEvidence = {
+  branch: string;            // local branch the evidence is about
+  mergedHead: string;        // commit-ish the upstream PR merged (the evidenced head)
+  source: string;            // provenance, e.g. "review:github-pr#123"
+  at: string;                // when the evidence was observed
+};
 ```
 
 **`enter`** creates a worktree plus branch. `name` is the branch/worktree
@@ -142,22 +198,47 @@ respect to other workspace mutations (see Concurrency) and idempotent on
 `idempotencyKey`: a retry returns the original `Worktree` without
 duplicating branches or directories. Enter must fail with
 `conflict.exists` when the computed branch or path is already taken by an
-active worktree, never silently reuse it. Returns the created `Worktree`.
+active worktree, never silently reuse it.
 
-**`leave`** removes the worktree registration and directory. By default
-the branch is kept; `deleteBranch: true` removes it only when the branch
-is merged or fully contained in its stack parent — otherwise
-`conflict.unmerged`. Missing directories never fail the op (leave is
-idempotent toward the end state). Returns `{id, removed:true}`.
+Enter is crash-recoverable, not just retry-safe: the implementation must
+persist the enter intent (idempotency key, computed branch, path, base
+ref) in the backend metadata area **before** creating the branch or
+worktree. If the process dies mid-enter, a retry with the same key reads
+that intent and either adopts the partially created resources once they
+verify against the intent (branch points at the intended base, directory
+matches the intended path) or rolls them back and re-creates them
+atomically. A leftover resource that does not match any recorded intent
+is treated as foreign — reported as `conflict.exists`, never silently
+adopted. Returns the created `Worktree`.
+
+**`leave`** removes the worktree registration and directory. Leave must
+never destroy uncommitted work: when the checkout is dirty it fails
+`conflict.dirty` with the dirty-path evidence unless the caller passes
+`force: true` — an explicit, per-invocation operator choice that is
+recorded in the result's provenance. By default the branch is kept;
+`deleteBranch: true` removes it only when the branch is merged or fully
+contained in its stack parent — otherwise `conflict.unmerged`. Missing
+directories never fail the op (leave is idempotent toward the end state).
+Returns `{id, removed:true}`.
 
 **`prune`** applies the locked retention policy (below) across the root,
 or every visible root when `root` is absent. `dryRun: true` is mandatory
 surface — it returns the exact same plan shape with zero mutations, and
-the plan must list every candidate with its evidence (merged ref, dead
-owner, expired age) so a human or hook can audit before committing.
-Returns `{plan: PruneCandidate[], applied: boolean}`. Prune never touches
-an `active` worktree and never deletes a branch with unmerged commits;
-those are listed as `skipped` with the reason, not dropped silently.
+the plan must list every candidate as a `PruneCandidate` with its
+evidence rows (merged ref, dead owner, expired age) so a human or hook
+can audit before committing. The plan carries a `planToken` binding it
+to the backend revision it was computed from (a digest over the sorted
+candidate set and the evidence inputs). A mutating prune that is handed
+a `planToken` must re-derive the plan under the root lease before
+mutating anything and fail `conflict.plan` when the re-derived candidate
+set differs — the operator-approved plan is the only plan that may be
+applied; a prune without a token is a deliberate fresh review, never a
+bypass. Returns `{plan: PruneCandidate[], planToken: string, applied: boolean}`.
+Prune never removes a dirty worktree — dirty candidates are listed as
+`action:"skip"` with evidence kind `dirty` regardless of state — never
+touches an `active` worktree and never deletes a branch with unmerged
+commits; those are listed as skipped with the reason, not dropped
+silently.
 
 **`groom`** is the repo reset ritual on the primary checkout: verify the
 checkout is clean (fail `conflict.dirty` otherwise — never auto-stash),
@@ -172,11 +253,20 @@ with every step tagged — a partial groom is loud, never silent success.
 **`cleanup.merged`** is the narrow verb `bro review cleanup` migrates to:
 delete local branches whose upstream PR is merged and remove stale
 temporary directories under the root's scratch area. Merge evidence comes
-from the backend or, where configured, a review-facade read composed by
-the caller — the workspace implementation must not grow its own PR
-polling machinery. When no merge evidence is available for a branch, the
-branch is skipped with reason `evidence.unavailable`, never assumed
-merged. Returns `{branches: {branch, action, reason}[], paths: {path, action, reason}[]}`.
+from the backend's own refs (e.g. a branch fully contained in the default
+branch) or from the caller through the typed `mergeEvidence` input —
+callers compose a review-facade read and pass the resulting
+`MergeEvidence[]` rows in, so the workspace implementation never grows
+its own PR polling machinery. Caller-supplied evidence is matched by
+exact branch name; evidence for branches outside the root is rejected.
+Deletion is pinned to the evidenced head: a branch is deleted only when
+its local tip equals, or is an ancestor of, the evidenced `mergedHead`
+(or, for backend-native evidence, the default branch) — squash-merge
+evidence plus later local commits means the tip does not match, and the
+branch is preserved with reason `conflict.unmerged`, never force-deleted.
+When no merge evidence is available for a branch, the branch is skipped
+with reason `evidence.unavailable`, never assumed merged. Returns
+`{branches: {branch, action, reason}[], paths: {path, action, reason}[]}`.
 
 **`stack.push`** creates the next position in the stack of the given
 worktree: new branch `<stack>/<n+1>-<slug>` based on the current branch
@@ -192,22 +282,29 @@ ops carry topology only; mapping beads to positions is workflow's
 composition, recorded — when known — in `StackEdge.work` as provenance.
 
 **`stamp.record`** writes the attribution stamp for a shared output path
-(build artifacts, generated files any worktree may overwrite). The stamp
+(build artifacts, generated files any worktree may overwrite). `output`
+must be a normalized repository-relative path: the implementation rejects
+absolute paths, `..` segments, empty segments, and any path whose
+symlink resolution escapes the workspace root, before any stamp I/O —
+stamp files must never be written or removed outside the root. The stamp
 is a `bro-76.buildStamp.v1` JSON record written at a deterministic
-sibling location of the output. It is attribution evidence, not a lock:
-nothing may gate writes on it, and readers must treat a missing stamp as
-"unattributed", never as an error. **`stamp.clear`** removes it.
+sibling location of the output, including the `outputHash` of the bytes
+the actor produced. It is attribution evidence, not a lock: nothing may
+gate writes on it, readers must treat a missing stamp as "unattributed"
+(never as an error), and a stamp whose hash does not match the current
+output bytes is stale attribution — evidence of an overwrite race, not
+of authorship. **`stamp.clear`** removes it under the same path rules.
 `stamp.read` is a query op (below).
 
 ### Query operations
 
 ```ts
 type WorkspaceQueryInput =
-| { op:"list"; root?:ID; state?:Worktree["state"][] } |
-| { op:"get"; worktree:ID } |
-| { op:"stack.topology"; root:ID; stack?:string } |
-| { op:"stamp.read"; root:ID; output:string } |
-| { op:"plan.prune"; root:ID };
+  | { op:"list"; root?:ID; state?:Worktree["state"][] }
+  | { op:"get"; worktree:ID }
+  | { op:"stack.topology"; root:ID; stack?:string }
+  | { op:"stamp.read"; root:ID; output:string }
+  | { op:"plan.prune"; root:ID };
 ```
 
 `list` yields `Worktree` items sorted by UTF-8 byte order of `path`.
@@ -234,6 +331,18 @@ cross-machine claims. The ordering rule is:
    worker follows coordinate's evidence rule — workspace supplies the
    evidence string (worktree id, operation, last heartbeat), never the
    decision.
+
+   The lease orchestration is **facade-runtime composition, never
+   implementation behavior**: BRO-62 forbids implementations from
+   depending on other facades, so the workspace slot implementation never
+   calls `coordinate` itself. The facade runtime (the machine surface
+   that resolves slots from `bro.lock`) wraps every mutating workspace
+   invocation in the acquire/heartbeat/release lifecycle when a
+   coordinate implementation is locked, and passes the fencing token in
+   the invocation context; the implementation's only duty is to thread
+   the token through to completion reporting. Setup validates the pairing
+   — a lockfile projecting workspace slots with coordinate active but no
+   lease-capable runtime is a setup error, not a runtime discovery.
 2. When no coordinate implementation is active (minimal install), the
    backend falls back to a machine-local OS lock file inside the root's
    backend metadata area (for git, the common git dir). This is a
@@ -281,7 +390,11 @@ Workspace mutations write the filesystem and rewrite branches. Rules:
 
 - `untrusted` implementations may fill workspace slots only for
   human-in-the-loop use; they are never marked `mcp.agentSafe` and never
-  projected into agent-reachable surfaces (BRO-73). `distilled`
+  projected into agent-reachable surfaces (BRO-73). The enforcement point
+  is setup: `bro setup` refuses to write a lockfile projection that
+  exposes an untrusted workspace implementation to agent-reachable
+  surfaces, and the runtime rejects a hand-edited projection that does
+  (quarantined per BRO-66). `distilled`
   implementations are quarantined until human review per BRO-66.
 - The facade must never: touch any tracker (task/ bead/ issue writes are
   workflow or task facade composition); create or merge pull requests

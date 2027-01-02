@@ -54,6 +54,19 @@ retire after one major cycle per ratified decision 4.
 | `comms.message` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
 | `comms.bus` | `command` 1.0.0; modes `["single"]`; timeout 5,000 ms |
 | `comms.sinks` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
+| `comms.sinks.probe` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
+
+Every comms slot is command- or query-shaped, so per BRO-66 an `untrusted`
+implementation is the minimum fillable tier; a `distilled` implementation
+may never fill any comms slot until human review lifts its quarantine.
+Because mailbox and message content lands inside agent context, operator
+config may raise the minimum tier for `comms.mailbox`, `comms.message`, and
+`comms.bus` above `untrusted` — tightening is always legitimate, loosening
+below the BRO-66 floor never is. The BRO-66 tier gate is the enforcement
+point: setup applies it while resolving these slots, before any
+implementation code executes, and a slot whose resolved implementation
+fails the gate fails setup with `trust.tier_denied` rather than degrading
+to a weaker implementation.
 
 The bus broker itself (`bro comms bus serve`) is a host listener over the
 `comms.bus` slot, not a separate registration system: it projects the locked
@@ -79,19 +92,48 @@ type MailItem = {
   releasedBy?: Actor;            // who released the quarantine, when released
   releasedAt?: string;
 };
+type MailboxTarget = SessionRef | { broadcast: true };
 type MailboxCommandInput =
-  | { op: "write"; session: SessionRef; body: string; priority?: MailPriority; actor: Actor; idempotencyKey: string }
+  | { op: "write"; session: MailboxTarget; body: string; priority?: MailPriority; actor: Actor; idempotencyKey: string }
   | { op: "drain"; session: SessionRef; actor: Actor }
   | { op: "release"; id: ID; actor: Actor }
   | { op: "drop"; id: ID; actor: Actor; reason?: string };
 type MailboxQueryInput =
-  | { op: "list"; session: SessionRef };
+  | { op: "list"; session: SessionRef; actor: Actor };
 ```
 
 The mailbox is a per-session injection queue. Draining is performed by the
 owning session's hook machinery (the postTool probe in current deployments);
 the writer and the drainer are different trust domains and the contract keeps
 them so.
+
+Identity and authorization law, enforced by the facade on every operation:
+
+- The `actor` on every mailbox operation is the authenticated principal
+  context established by the invoking host under the BRO-71 invocation
+  envelope, never a self-asserted caller claim. The implementation derives
+  `writer` and `writerTier` from that context — the writer's tier is
+  assigned by the host's authenticated principal-to-tier mapping, which is
+  BRO-66's origin tier for plugin-originated actors and the operator-tier
+  fact for human and system actors. An input whose only identity evidence
+  is a caller-supplied field is rejected `invalid.provenance`; `writerTier`
+  in the stored record is always server-derived, copied at write time, and
+  never re-read from the caller.
+- `drain` and `list` are ownership-bound: only the owning session's own
+  actor or an actor of `kind:"human"` may drain or list a session's
+  mailbox. Any other actor fails `access.denied` and reads nothing — an
+  unauthorized caller must not be able to read or consume another session's
+  mail.
+- `drop` is bound to the item's writer, the owning session's actor, or an
+  actor of `kind:"human"`; any other actor fails `access.denied` and the
+  item is unchanged.
+- A broadcast write — the compatibility-shim form `bro notify` without
+  `--to` — is fan-out at write time: the implementation resolves the active
+  session set through the session facade (never by reading session-ledger
+  files directly) and stores one independent `MailItem` per session, each
+  with its own drain state. The drain-once rule therefore holds per
+  session, and a session that does not exist at write time receives
+  nothing.
 
 Admission law, enforced by the facade at write time against BRO-66 tiers:
 
@@ -102,13 +144,18 @@ Admission law, enforced by the facade at write time against BRO-66 tiers:
   `untrusted` or `distilled` tier writers are stored **quarantined**
   (`quarantined: true`): they are visible in `list` with the quarantine flag,
   are never returned by `drain`, and become drainable only after an explicit
-  `release`. Release is an operator or owning-session act per BRO-66: the
-  actor must be `actor.kind:"human"` or the owning session's own actor; any
-  other actor fails `trust.tier_denied` and the item stays quarantined.
+  `release`. Release is an operator or owning-session act per BRO-66, with
+  one hard exception. For items written by `untrusted` tier writers, the
+  releasing actor must be `actor.kind:"human"` or the owning session's own
+  actor; any other actor fails `trust.tier_denied` and the item stays
+  quarantined. Items written by `distilled` tier writers mirror the
+  distilled-artifact quarantine of BRO-62 invariant 4 exactly: they remain
+  quarantined until human review, so only `actor.kind:"human"` may release
+  them — the owning session's own actor may not, and no session-side
+  automation can launder distilled content into context.
   Release records `releasedBy`/`releasedAt`, is idempotent for an already
   released item, and never applies to a drained or dropped item
-  (`conflict.state`). This mirrors the distilled-artifact quarantine of
-  BRO-62 invariant 4.
+  (`conflict.state`).
 - Every drained item carries `writer` and `writerTier` into the drain output.
   The draining hook must render provenance alongside the body. An item without
   provenance is a contract violation in the implementation, never a
@@ -143,7 +190,14 @@ current ledger-resolved `<host>:<sid>` targeting is one backend's resolution
 mechanism, not the contract. Target resolution consumes the session facade
 (gap spec); comms never reads the session ledger directly. `send` with
 `wait: true` blocks up to `timeoutMs` for an `answered` state and returns the
-final `MessageRecord`; the default is fire-and-record. Delivery onto the
+final `MessageRecord`; the default is fire-and-record. The wait is bounded
+by the slot: the projection's `maxTimeoutMs` caps `timeoutMs`, and setup
+must configure `maxTimeoutMs` no larger than the `comms.message` slot
+deadline (10,000 ms), because BRO-63 aborts the invocation at that
+deadline. A caller-supplied `timeoutMs` above the cap is clamped, never an
+error; when the wait budget expires without an answer, `send` returns the
+record in its current state — the timeout is a normal outcome of the wait,
+not a slot overrun. Delivery onto the
 target's context happens through the mailbox admission path above: a message
 is a mailbox write with a reply channel, so identical trust-tier and
 quarantine rules apply. There is no back door that bypasses mailbox admission
@@ -182,23 +236,48 @@ the bus slot through the facade interface, never bus configuration.
 type SinkDecl = {
   name: string;                  // unique, UTF-8 sorted in projections
   kind: "webhook";               // v1
-  target: string;                // URL; never echoed with credentials
+  target: string;                // credential-free URL or secret reference (see below)
   topics: string[];              // hook event or bus topics projected
   enabled: boolean;
 };
 type SinkQueryInput =
-  | { op: "list" }
-  | { op: "test"; name: string; actor: Actor };
+  | { op: "list" };
+type SinkProbeInput =
+  | { op: "test"; name: string; actor: Actor; idempotencyKey: string };
 ```
 
 Sinks are observe-phase projections: hook events and bus events flow outward
 to webhooks, never inward. Config legislates the sink set (BRO-62 invariant
 3); plugins may declare offered sink kinds as facts but may not enable
-themselves. `list` yields `SinkDecl` items per source implementation with
-secrets redacted (a target URL is rendered with userinfo stripped). `test`
-sends a probe event marked `probe: true` with full provenance and returns the
-transport outcome; it is the only write-like operation and mutates nothing in
-bro. Sink delivery failure is reported in diagnostics and audit, never
+themselves.
+
+Target secrecy is structural, not redaction-after-the-fact. A literal
+`target` URL must carry no secret material in any component — userinfo,
+path, query, or fragment — and setup rejects a literal target that does
+(`invalid.target`). Any target that embeds credentials, or whose endpoint
+is itself secret, is configured as a secret-source reference of the form
+`env:<VAR>` (the existing `urlEnv` mechanism): the lockfile, config echo,
+`list` output, and audit records only ever carry the reference, and the
+implementation resolves the reference against the host secret environment
+at delivery time. `list` therefore renders a literal target verbatim — it
+is credential-free by construction — and a secret-referenced target as the
+reference itself, never the resolved value; no code path returns a resolved
+webhook URL to a caller.
+
+`list` yields `SinkDecl` items per source implementation. `test` is not a
+query operation: it sends an outbound probe event, a side effect no read
+surface may expose, so it lives on the `comms.sinks.probe` command slot
+(BRO-73 projects query slots as read endpoints and MCP tools — a probe must
+never ride that projection). The probe is marked `probe: true`, carries
+full provenance, returns the transport outcome, and mutates nothing in bro.
+
+Both delivery and probes validate the destination against SSRF policy:
+schemes are restricted to `http` and `https`; after DNS resolution the
+implementation rejects loopback, private, and link-local address targets
+unless the operator explicitly legislates that destination in config;
+redirects are followed at most three times and every redirect target is
+revalidated against the same policy before the request is issued.
+Sink delivery failure is reported in diagnostics and audit, never
 retried into a blocking state, and never rolled back into the event plane.
 
 ### Lockfile projection
@@ -212,15 +291,17 @@ interface CommsProjection {
   mailbox: { implementation: string; queryImplementations: string[]; quarantineTiers: TrustTier[] };
   message: { implementation: string; maxTimeoutMs: number };
   bus: { implementation: string; bind: "loopback"; retainedLogBytes: number };
-  sinks: { implementations: string[]; declared: SinkDecl[] };
+  sinks: { implementations: string[]; probeImplementation: string; declared: SinkDecl[] };
 }
 ```
 
 Keys within the projection are fixed; `declared` is unique by `name` and
 sorted in UTF-8 byte order. `quarantineTiers` defaults to
-`["untrusted","distilled"]` and may only be widened, never narrowed, by
-project config — tightening admission is always legitimate, loosening it is
-operator-law only at global trust level. Runtime verifies the implementation
+`["untrusted","distilled"]` and those two tiers are a mandatory floor at
+every config level: project or global config may only add tiers to the set,
+never remove `untrusted` or `distilled` — tightening admission is always
+legitimate, loosening it is never legitimate at any level, because
+unfloored writes would become drainable without release. Runtime verifies the implementation
 hashes against the lockfile before accepting any mailbox write path; a
 mismatch refuses service loudly rather than writing unverified injections.
 
@@ -246,7 +327,9 @@ mismatch refuses service loudly rather than writing unverified injections.
 - [ ] A write from an `untrusted` tier actor lands quarantined: present in
   `list` with `quarantined: true`, absent from `drain`, drainable after an
   explicit `release` by a human or owning-session actor only; release by any
-  other actor fails `trust.tier_denied` and changes nothing.
+  other actor fails `trust.tier_denied` and changes nothing. A write from a
+  `distilled` tier actor is drainable only after release by
+  `actor.kind:"human"` — the owning session's own actor cannot release it.
 - [ ] `blocking` priority from a non-`core`/`verified` writer fails with
   `invalid.priority` and writes nothing.
 - [ ] `bro comms msg --wait` resolves targets through the session facade;
@@ -257,8 +340,22 @@ mismatch refuses service loudly rather than writing unverified injections.
   cursors.
 - [ ] The bus broker refuses a non-loopback bind at startup with a loud
   error; no config key can widen it.
-- [ ] `bro comms sinks list` redacts credentials from targets; `test` probes
-  carry `probe: true` and full provenance.
+- [ ] `bro comms sinks list` never emits a resolved secret target:
+  credential-free literal targets render verbatim, secret-referenced targets
+  render as their `env:<VAR>` reference; a literal target carrying
+  credentials in any component fails setup with `invalid.target`. `test`
+  probes are dispatched through the `comms.sinks.probe` command slot — never
+  through the query projection — carry `probe: true` and full provenance,
+  and a probe to a loopback, private, or link-local resolved address is
+  refused unless the operator explicitly allowlisted it.
+- [ ] A broadcast write fans out to one independent `MailItem` per active
+  session at write time; each session drains its copy exactly once.
+- [ ] `bro comms msg --wait` with `timeoutMs` above the locked
+  `maxTimeoutMs` is clamped, and the wait returns the record in its
+  then-current state rather than overrunning the 10-second slot deadline.
+- [ ] `drain`/`list`/`drop` by an actor that is neither the owning session
+  nor a human fail `access.denied`; `writerTier` on a stored item is
+  server-derived even when the caller supplies a conflicting claim.
 - [ ] The lockfile key `bro-77.comms` validates against schema
   `bro-77.comms.v1`; a hand-edited implementation hash fails runtime
   verification and refuses mailbox writes.
