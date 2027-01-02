@@ -209,6 +209,34 @@ test('state parser accepts legacy tombstones that omit value', t => {
   assert.equal(created.revision, '8');
 });
 
+test('state reads reject symlinked backend rows', t => {
+  const { root, backend } = coordinateStore(t);
+  const pair = JSON.stringify(['merge', 'symlinked-state']);
+  const fileName = `${createHash('sha256').update(pair, 'utf8').digest('hex')}.json`;
+  const directory = join(root, '.beads', 'bro-facade', 'state');
+  const outside = join(root, 'outside-state.json');
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    outside,
+    JSON.stringify({
+      dimension: 'merge',
+      key: 'symlinked-state',
+      revision: '1',
+      value: { position: 1 },
+    })
+  );
+  symlinkSync(outside, join(directory, fileName));
+  const result = failure(
+    backend.coordinateCommand({
+      op: 'state.get',
+      dimension: 'merge',
+      key: 'symlinked-state',
+      actor,
+    })
+  );
+  assert.equal(result.code, 'unavailable');
+});
+
 interface LeaseAcquireRequest {
   backend: Backend;
   key: string;

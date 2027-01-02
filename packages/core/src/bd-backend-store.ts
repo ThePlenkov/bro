@@ -456,17 +456,17 @@ export function writeBackendStorageText(ctx: BdBackendContext, ref: BackendStora
  *  rollback target state; non-file occupants remain loud storage corruption. */
 export function removeBackendStorageText(ctx: BdBackendContext, ref: BackendStorageRef): void {
   const file = backendStorageFile(ctx, ref);
-  let kind: ReturnType<typeof ioPathKind>;
+  let kind: ReturnType<typeof ioLstatKind>;
   try {
-    kind = ioPathKind(file.path);
+    kind = ioLstatKind(file.path);
   } catch (error) {
+    if (missingStoragePath(error)) return;
     backendIoFailure('inspect', file, error);
   }
-  if (kind === null) return;
-  if (kind !== 'file') {
+  if (!kind.regularFile) {
     throwBackend({
       code: 'unavailable',
-      message: `backend storage path ${file.path} is not a file`,
+      message: `backend storage path ${file.path} is not a regular file`,
     });
   }
   try {
@@ -580,17 +580,17 @@ export function listBackendStorageFileNames(ctx: BdBackendContext, directory: st
 }
 
 function readBackendText(file: BackendStorageFile): string | undefined {
-  let kind: ReturnType<typeof ioPathKind>;
+  let kind: ReturnType<typeof ioLstatKind>;
   try {
-    kind = ioPathKind(file.path);
+    kind = ioLstatKind(file.path);
   } catch (error) {
+    if (missingStoragePath(error)) return undefined;
     backendIoFailure('inspect', file, error);
   }
-  if (kind === null) return undefined;
-  if (kind !== 'file') {
+  if (!kind.regularFile) {
     throwBackend({
       code: 'unavailable',
-      message: `backend storage path ${file.path} is not a file`,
+      message: `backend storage path ${file.path} is not a regular file`,
     });
   }
   try {

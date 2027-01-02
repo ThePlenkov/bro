@@ -9711,14 +9711,14 @@ function removeBackendStorageText(ctx, ref) {
 	const file = backendStorageFile(ctx, ref);
 	let kind;
 	try {
-		kind = ioPathKind(file.path);
+		kind = ioLstatKind(file.path);
 	} catch (error) {
+		if (missingStoragePath(error)) return;
 		backendIoFailure("inspect", file, error);
 	}
-	if (kind === null) return;
-	if (kind !== "file") throwBackend({
+	if (!kind.regularFile) throwBackend({
 		code: "unavailable",
-		message: `backend storage path ${file.path} is not a file`
+		message: `backend storage path ${file.path} is not a regular file`
 	});
 	try {
 		ioRemoveFile(file.path);
@@ -9816,14 +9816,14 @@ function listBackendStorageFileNames(ctx, directory) {
 function readBackendText(file) {
 	let kind;
 	try {
-		kind = ioPathKind(file.path);
+		kind = ioLstatKind(file.path);
 	} catch (error) {
+		if (missingStoragePath(error)) return void 0;
 		backendIoFailure("inspect", file, error);
 	}
-	if (kind === null) return void 0;
-	if (kind !== "file") throwBackend({
+	if (!kind.regularFile) throwBackend({
 		code: "unavailable",
-		message: `backend storage path ${file.path} is not a file`
+		message: `backend storage path ${file.path} is not a regular file`
 	});
 	try {
 		return ioReadText(file.path);
