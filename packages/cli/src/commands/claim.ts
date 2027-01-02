@@ -25,9 +25,12 @@ import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts'
  */
 import {
   type ClaimFacade,
+  type ClaimOptions,
   type ClaimResult,
   type ClaimRow,
   CommandError,
+  createCoordinateClaimsFacade,
+  createTaskClaimDelegate,
   type EventsFacade,
   EXIT,
   facade,
@@ -113,7 +116,7 @@ export function claimArgs(argv: string[]): ClaimArgs {
   }
   const first = rest[0];
   const sub =
-    first === 'release' || first === 'list' ? first : first === undefined ? 'list' : 'claim';
+    rest.length === 0 ? 'list' : first === 'release' || first === 'list' ? first : 'claim';
   const ttlSec = parseTtlSec(argv);
   if (argv.includes('--exclusive') && argv.includes('--shared')) {
     throw new CommandError('error: --exclusive and --shared are mutually exclusive', EXIT.usage);
@@ -191,14 +194,22 @@ function resolveSession(
   return { host: args.host ?? hookHostOf(env), sid: sid.trim(), ok: true };
 }
 
-function claimsFacadeFor(dir: string, deps: ClaimDeps): ClaimFacade {
+function claimsFacadeFor(deps: ClaimDeps): ClaimFacade {
   if (deps.claims !== undefined) {
     return deps.claims;
   }
-  // core loadConfig, not plugins.ts's loadBroConfig — plugins.ts imports
-  // this module for the command registry; the cycle would TDZ.
-  const prefer = loadConfig(dir).connectors;
-  return facade('claims', { dir }, prefer === undefined ? {} : { prefer });
+  // BRO-71 migration pilot: the command receives ClaimFacade semantics, but
+  // the implementation path is the typed coordinate facade. bd/storage access
+  // stays inside the locked reference implementation plugin. Resource claims
+  // are machine-scoped as before, so this composition deliberately uses the
+  // machine coordinate-claims store rather than the current project's .beads.
+  // task:* remains a task-plane delegation, exactly as before the migration.
+  return createCoordinateClaimsFacade({
+    taskClaims: createTaskClaimDelegate({
+      tasksForDir: claimDir =>
+        facade('tasks', { dir: claimDir }, { prefer: loadConfig(claimDir).connectors }),
+    }),
+  });
 }
 
 function currentBranch(dir: string): string | undefined {
@@ -485,7 +496,7 @@ function claimLedger(dir: string, deps: ClaimDeps): LedgerFacade | undefined {
   }
   try {
     const prefer = loadConfig(dir).connectors;
-    return facade('ledger', { dir }, prefer === undefined ? {} : { prefer });
+    return facade('ledger', { dir }, { prefer });
   } catch {
     return undefined;
   }
@@ -497,7 +508,21 @@ function claimEvents(dir: string, deps: ClaimDeps): EventsFacade | undefined {
   }
   try {
     const prefer = loadConfig(dir).connectors;
-    return facade('events', { dir }, prefer === undefined ? {} : { prefer });
+    return facade('events', { dir }, { prefer });
+  } catch {
+    return undefined;
+  }
+}
+
+async function ledgerProjectForSession(
+  key: SessionKey,
+  dir: string,
+  deps: ClaimDeps
+): Promise<string | undefined> {
+  const ledger = claimLedger(dir, deps);
+  if (ledger === undefined) return undefined;
+  try {
+    return (await ledger.sessions({ host: key.host, sid: key.sid })).at(0)?.project ?? undefined;
   } catch {
     return undefined;
   }
@@ -554,6 +579,19 @@ async function reportRefusedClaim(
   exitFailure(EXIT.error);
 }
 
+async function acquireClaimOrThrow(
+  claims: ClaimFacade,
+  resource: string,
+  key: SessionKey,
+  options: ClaimOptions
+): Promise<ClaimResult> {
+  try {
+    return await claims.claim(resource, key, options);
+  } catch (err) {
+    throw new CommandError(`error: claim failed — ${errText(err)}`, EXIT.error);
+  }
+}
+
 async function runClaimAcquire(ctx: ClaimAcquireContext): Promise<void> {
   const { args, claims, key, resource, dir, deps } = ctx;
   // the glob bound is an acquire gate, not a URI gate: expansion is
@@ -568,17 +606,14 @@ async function runClaimAcquire(ctx: ClaimAcquireContext): Promise<void> {
   // caller's death would wrongly sweep
   const selfTarget = args.session === undefined && args.host === undefined;
   const owner = selfTarget ? agentOwner() : null;
-  let result: ClaimResult;
-  try {
-    result = await claims.claim(resource, key, {
-      ...(args.ttlSec !== undefined ? { ttlMs: args.ttlSec * 1000 } : {}),
-      ...(args.exclusive !== undefined ? { exclusive: args.exclusive } : {}),
-      ...(owner !== null ? { pid: owner.pid, pidStart: owner.start } : {}),
-      dir,
-    });
-  } catch (err) {
-    throw new CommandError(`error: claim failed — ${errText(err)}`, EXIT.error);
-  }
+  const sessionProjectValue = await ledgerProjectForSession(key, dir, deps);
+  const result = await acquireClaimOrThrow(claims, resource, key, {
+    ...(args.ttlSec !== undefined ? { ttlMs: args.ttlSec * 1000 } : {}),
+    ...(args.exclusive !== undefined ? { exclusive: args.exclusive } : {}),
+    ...(owner !== null ? { pid: owner.pid, pidStart: owner.start } : {}),
+    ...(sessionProjectValue !== undefined ? { project: sessionProjectValue } : {}),
+    dir,
+  });
   printClaimResult(args, result, resource, key);
   await reportRefusedClaim(result, resource, key, dir, deps);
 }
@@ -590,7 +625,7 @@ export async function runClaimCommand(argv: string[], deps: ClaimDeps = {}): Pro
   const args = claimArgs(argv);
   const dir = deps.dir ?? process.cwd();
   const env = deps.env ?? process.env;
-  const claims = claimsFacadeFor(dir, deps);
+  const claims = claimsFacadeFor(deps);
   const sess = resolveSession(args, env);
 
   if (args.sub === 'list') {

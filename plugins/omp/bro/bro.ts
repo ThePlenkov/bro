@@ -1,11 +1,11 @@
 // bro-adapter — ownership sentinel for `bro plugins` (isBroAdapter); do not remove
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { homedir, hostname, uptime } from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 // packages/agent-plugins/adapter-core/src/core.ts
 /**
 * bro's host-agnostic adapter core.
@@ -439,7 +439,7 @@ async function callHookDetailed(command, call) {
 * stdout must not swallow the answer.
 */
 /** Non-null plain object — the control-line shape. */
-function isRecord$4(v) {
+function isRecord$5(v) {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 function parseControl(out) {
@@ -448,7 +448,7 @@ function parseControl(out) {
 		if (text === "") continue;
 		try {
 			const parsed = JSON.parse(text);
-			if (isRecord$4(parsed)) return parsed;
+			if (isRecord$5(parsed)) return parsed;
 		} catch {}
 	}
 	return null;
@@ -1445,7 +1445,7 @@ const INPUT_ACTIONS = /* @__PURE__ */ new Map([
 function boardInputAction(data) {
 	return INPUT_ACTIONS.get(data) ?? "none";
 }
-function isRecord$3(value) {
+function isRecord$4(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function controlish(code) {
@@ -1468,11 +1468,11 @@ function present(parts) {
 function text(value) {
 	return typeof value === "string" && value !== "" ? clean(value) : void 0;
 }
-function finiteNumber(value) {
+function finiteNumber$1(value) {
 	return typeof value === "number" && Number.isFinite(value) ? value : void 0;
 }
 function numberText(label, value) {
-	const number = finiteNumber(value);
+	const number = finiteNumber$1(value);
 	return number === void 0 ? void 0 : `${label} ${number}`;
 }
 function stringText(label, value) {
@@ -1480,7 +1480,7 @@ function stringText(label, value) {
 	return valueText === void 0 ? void 0 : `${label} ${valueText}`;
 }
 function recordRows(value) {
-	return Array.isArray(value) ? value.filter((item) => isRecord$3(item)) : [];
+	return Array.isArray(value) ? value.filter((item) => isRecord$4(item)) : [];
 }
 function inProgressBeads(status) {
 	return recordRows(status?.beads?.inProgress);
@@ -1511,9 +1511,9 @@ function buildDetail(build) {
 	return `build ${build.via} by ${build.session ?? "?"}`;
 }
 function summaryParts(facts) {
-	const maxConcurrent = finiteNumber(facts.status.fleet?.maxConcurrent) ?? 0;
-	const readyTotal = finiteNumber(facts.status.beads?.readyTotal) ?? 0;
-	const dirty = finiteNumber(facts.status.dirty) ?? 0;
+	const maxConcurrent = finiteNumber$1(facts.status.fleet?.maxConcurrent) ?? 0;
+	const readyTotal = finiteNumber$1(facts.status.beads?.readyTotal) ?? 0;
+	const dirty = finiteNumber$1(facts.status.dirty) ?? 0;
 	const cap = maxConcurrent > 0 ? `/${maxConcurrent}` : "";
 	const parts = [
 		`branch ${text(facts.status.branch) ?? "?"}`,
@@ -1525,7 +1525,7 @@ function summaryParts(facts) {
 	return parts;
 }
 function summaryDetails(facts) {
-	const watchAttention = finiteNumber(facts.status.watch?.attention);
+	const watchAttention = finiteNumber$1(facts.status.watch?.attention);
 	return present([
 		stringText("dir", facts.status.dir),
 		stringText("branch", facts.status.branch),
@@ -1620,7 +1620,7 @@ function laneBeads(status) {
 	return [...inProgress, ...ready];
 }
 function directRecords(value) {
-	return Array.isArray(value) ? value.filter((item) => isRecord$3(item)) : [];
+	return Array.isArray(value) ? value.filter((item) => isRecord$4(item)) : [];
 }
 function orFallback(detail, fallback) {
 	return detail.length > 0 ? detail : [fallback];
@@ -1898,7 +1898,7 @@ function createBoardOverlay(options) {
 function parseBoardStatus(stdout) {
 	try {
 		const parsed = JSON.parse(stdout);
-		return isRecord$3(parsed) ? parsed : null;
+		return isRecord$4(parsed) ? parsed : null;
 	} catch {
 		return null;
 	}
@@ -2090,13 +2090,13 @@ function markerOwner(firstLine) {
 * paths never call this, so ordinary `await`ed spawns still pin the
 * process exactly like before.
 */
-const live = /* @__PURE__ */ new Set();
+const live$1 = /* @__PURE__ */ new Set();
 /** Register a spawned child for later unref — deregisters itself on
 *  close, so settled spawns cost nothing. */
 function trackChild(proc) {
-	live.add(proc);
+	live$1.add(proc);
 	proc.on("close", () => {
-		live.delete(proc);
+		live$1.delete(proc);
 	});
 }
 function spawnEnvironment(env, mode) {
@@ -2161,6 +2161,15 @@ function killGroup(proc) {
 	try {
 		proc.kill("SIGKILL");
 	} catch {}
+}
+// packages/core/src/compare.ts
+/** Total ordering over UTF-16 code units — the same ordering `.sort()`
+*  uses by default, named explicitly for hashes, canonical records, and
+*  machine-stable output. Unlike locale-aware comparison, the result is
+*  independent of the host locale. */
+function compareCodeUnits(left, right) {
+	if (left === right) return 0;
+	return left < right ? -1 : 1;
 }
 // packages/core/src/git.ts
 /**
@@ -2559,6 +2568,34 @@ function bdJson(args, cwd) {
 		throw new Error(`bd returned malformed JSON — ${err instanceof Error ? err.message : String(err)}`);
 	}
 }
+/** bd against a SPECIFIC store — BEADS_DIR pins the shared dolt so a
+*  connector claims where the spec says, not wherever cwd happens to
+*  resolve. Same PATH-lookup contract as the rest of this file. The
+*  `ran` flag lets callers tell a real exit (conflict) from a spawn
+*  failure/timeout/signal (unavailable). */
+function bdAt(beadsDir, args, timeoutMs = bdTimeoutMs()) {
+	const proc = spawnSync("bd", args, {
+		env: {
+			...process.env,
+			BEADS_DIR: beadsDir
+		},
+		stdio: [
+			"ignore",
+			"pipe",
+			"pipe"
+		],
+		windowsHide: true,
+		encoding: "utf8",
+		timeout: timeoutMs,
+		maxBuffer: 67108864
+	});
+	return {
+		code: proc.status ?? 1,
+		out: proc.stdout ?? "",
+		err: (proc.stderr || proc.error?.message || (proc.signal !== null ? `killed by ${proc.signal}` : "")).trim(),
+		ran: proc.error === void 0 && proc.status !== null
+	};
+}
 /** Async `bd` — the probe-path contract. `spawnSync` inside a hook
 *  probe blocks the whole event loop: with N serial probes each bd call
 *  (~1.3s of dolt startup) stacks into the observed 30s session-start.
@@ -2775,6 +2812,22 @@ function probeBdCompat(dir) {
 	if (res.store === "reachable") probeSchema(res, dir);
 	res.ok = res.problems.length === 0;
 	return res;
+}
+/** `.beads` for a working dir — BEADS_DIR when an agent spawn pinned it,
+*  else the sibling of the common git dir (the main checkout; linked
+*  worktrees share it). null when neither resolves. */
+function beadsDir(dir) {
+	const env = process.env.BEADS_DIR;
+	if (env !== void 0 && env !== "") return env;
+	const r = gitTry([
+		"-C",
+		dir,
+		"rev-parse",
+		"--path-format=absolute",
+		"--git-common-dir"
+	]);
+	if (r.code !== 0 || r.out.trim() === "") return null;
+	return join(dirname(r.out.trim()), ".beads");
 }
 function checkBeads(dir) {
 	const compat = probeBdCompat(dir);
@@ -4222,7 +4275,7 @@ const DEFAULT_MATRIX_MODES = [
 const str$2 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
 /** Plain-object guard — the section/row shape check every config bag
 *  shares (arrays and null are not bags). */
-function isRecord$2(v) {
+function isRecord$3(v) {
 	if (typeof v !== "object") return false;
 	if (v === null) return false;
 	return !Array.isArray(v);
@@ -4366,7 +4419,7 @@ function scalarField(key, field, raw) {
 *  the row itself is unusable. */
 function matrixModel(name, v, modes, complexity) {
 	const key = `fleet.matrix.models.${name}`;
-	if (!isRecord$2(v)) {
+	if (!isRecord$3(v)) {
 		console.error(`bro.config: ${key} must be an object — row dropped`);
 		return null;
 	}
@@ -4386,7 +4439,7 @@ function matrixModel(name, v, modes, complexity) {
 function matrixModelRows(raw, modes, complexity) {
 	const models = {};
 	if (raw === void 0) return models;
-	if (!isRecord$2(raw)) {
+	if (!isRecord$3(raw)) {
 		console.error("bro.config: fleet.matrix.models must be an object — rows dropped");
 		return models;
 	}
@@ -4408,7 +4461,7 @@ function matrixModelRows(raw, modes, complexity) {
 *  section → undefined (the matrix is off, never defaulted on). */
 function fleetMatrix(raw) {
 	if (raw === void 0) return;
-	if (!isRecord$2(raw)) {
+	if (!isRecord$3(raw)) {
 		console.error("bro.config: fleet.matrix must be an object — section dropped");
 		return;
 	}
@@ -4809,6 +4862,509 @@ function stdioEnvShapeErr(v, i) {
 function keySourceErr(picked) {
 	if (typeof picked.apiKeyEnv === "string" && !isEnvName(picked.apiKeyEnv)) return "apiKeyEnv must NAME an env var (SCREAMING_SNAKE) — config never holds a key value";
 	if (typeof picked.apiKeyCommand === "string" && /sk-[A-Za-z0-9]|ts_(?:live|test)_|Bearer\s/i.test(picked.apiKeyCommand)) return "apiKeyCommand must RUN a secret lookup — it may not contain a key value";
+	return null;
+}
+// packages/core/src/filelock.ts
+/** Advisory inter-process file locks — the lock is a DIRECTORY:
+*  `X.lock/` is claimed by mkdir(2) (atomic on every filesystem), and
+*  the hold is a pid-named entry inside (`X.lock/h-<pid>`). It
+*  serializes read-modify-write windows across bro processes: without
+*  one, two actors both read the pre-write state and the loser
+*  clobbers or double-allocates. Re-entrant per path inside a process
+*  so a locked section can reach for the same lock again.
+*
+*  Why a directory: the file shape it replaces could not express
+*  "remove only the instance I verified" — POSIX has no conditional
+*  unlink — so removal went through rename-capture + verify + restore,
+*  and restore's `renameSync(dest, lock)` silently replaces whatever
+*  now sits at `lock`: a successor's live lock could be moved aside,
+*  its path captured by a third party, then overwritten on the way
+*  back (bro-l8c4f.2). Two directory facts close the whole class:
+*
+*    - rmdir refuses a non-empty directory — once an entry is
+*      published, `lock` can never go absent or rebind while occupied;
+*      the instance is pinned for the hold's whole life.
+*    - entry names are unique to their owner — `h-<pid>` exists only
+*      where its own process wrote it, so release/steal unlink by
+*      name can never hit a successor's entry: no capture, no
+*      compare-and-delete, no restore. */
+const heldLocks = /* @__PURE__ */ new Map();
+/** A holder that outlives this is robbed even while alive — caps the
+*  pid-recycled-onto-an-unrelated-process case. Inside the bound a LIVE
+*  holder is never robbed: a slow-but-alive section (a supervised
+*  backend's multi-minute spawn is the longest legit hold) fails its waiters
+*  instead of being raced. A dead holder's lock is stolen
+*  immediately — liveness is the staleness signal, not age. */
+const LOCK_ABANDONED_MS = 9e5;
+const LOCK_WAIT_MS = 2e4;
+/** Sweep floor for crashed staged/debris siblings — a fresh one could
+*  belong to an in-flight actor; an old one can't. */
+const LOCK_STALE_MS = 6e4;
+/** Filesystems where link(2) is not implemented (some fuse/9p/drvfs
+*  mounts). Dir instances never need hardlinks at all; the legacy-file
+*  steal uses one to pin the inode it verifies, and degrades to
+*  verify-then-unlink where link(2) is missing. */
+const NO_HARDLINK_CODES = /* @__PURE__ */ new Set([
+	"EPERM",
+	"ENOSYS",
+	"ENOTSUP",
+	"EOPNOTSUPP"
+]);
+/** An EMPTY lock dir this fresh is a publisher mid-flight (mkdir →
+*  entry write is one synchronous hop — seconds old and empty means a
+*  crashed acquirer). The same grace covers an empty legacy file — a
+*  wx writer mid-publish on a no-link filesystem. */
+const EMPTY_LOCK_GRACE_MS = 5e3;
+/** Entry name → owner pid. The name IS the ownership proof: a hold
+*  entry only ever exists where its own process wrote it, so judging
+*  staleness is a readdir + kill(0), never a file read. Anything else
+*  inside a lock dir can't represent a live hold — junk. */
+const ENTRY_RE = /^h-(\d+)$/;
+/** The retired debt-store dir-hold shape: `X.lock/pid`, a file whose
+*  CONTENT is the owner pid. A pre-change binary can still hold one —
+*  mixed-version contention must read it as a real hold, not junk,
+*  or a live old process's lock would be stolen under it. */
+const entryOwnerPid = (lock, name) => {
+	const m = ENTRY_RE.exec(name);
+	if (m !== null) return Number(m[1]);
+	if (name === "pid") try {
+		const owner = Number(readFileSync(join(lock, name), "utf8").trim());
+		return Number.isInteger(owner) && owner > 0 ? owner : null;
+	} catch {
+		return null;
+	}
+	return null;
+};
+const syncSleep = (ms) => {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+/** Shape classification is ALWAYS lstat — never stat: a `X.lock`
+*  symlink to a directory must fail isDirectory, not resolve to its
+*  target — otherwise steal/reap would treat the target's contents as
+*  lock junk and recursively delete unrelated files. Neither lock
+*  shape is ever a link, so a linked lock path is foreign and is
+*  left strictly alone. */
+const lstatOrNull = (p) => {
+	try {
+		return lstatSync(p);
+	} catch {
+		return null;
+	}
+};
+/** A dir-instance identity — `ino` alone is forgeable by the
+*  allocator: ext4-class filesystems hand a just-freed inode number
+*  straight back to the next mkdir at that path, so a foreign dir
+*  instance can carry the very ino a pin recorded. birthtime is
+*  kernel-stamped at inode creation — utimes(2) can't rewrite it and
+*  reuse can't inherit it — so the pair discriminates instances even
+*  when the number is recycled. A filesystem without btime reports a
+*  constant 0 and the pair degrades to ino-only, the pin's earlier
+*  strength. */
+const dirId = (st) => `${st.ino}:${st.birthtimeMs}`;
+/** The instance identity of the dir AT `p`, or null when `p` doesn't
+*  name a directory — the value every "is this still the instance I
+*  verified" check compares against. */
+const lockDirId = (p) => {
+	const st = lstatOrNull(p);
+	return st !== null && st.isDirectory() ? dirId(st) : null;
+};
+/** fs errors that mean "the instance moved under us" — contention
+*  races to retry. Everything else (EACCES, ENOSPC, EROFS…) is a real
+*  filesystem fault: surface it instead of burning the wait bound and
+*  mislabeling it as a competing hold — `awaitFileLock` would retry a
+*  broken filesystem forever. */
+const RACED_LOCK_CODES = /* @__PURE__ */ new Set(["ENOENT", "ENOTDIR"]);
+const raced = (err) => RACED_LOCK_CODES.has(err.code ?? "");
+const lockEntries = (lock) => {
+	const out = {
+		live: [],
+		dead: [],
+		junk: []
+	};
+	let names;
+	try {
+		names = readdirSync(lock);
+	} catch {
+		return null;
+	}
+	for (const e of names) {
+		const owner = entryOwnerPid(lock, e);
+		if (owner === null) out.junk.push(e);
+		else (owner === process.pid || pidAlive(owner) ? out.live : out.dead).push(e);
+	}
+	return out;
+};
+/** Is the dir instance AT `lock` stealable? A fresh empty dir is a
+*  publisher mid-flight — never touched; aged past the grace it's a
+*  crashed acquirer. Dead-entry and junk-only dirs go at once; a dir
+*  holding live entries only past the abandoned bound. */
+const dirStealable = (lock, st) => {
+	const e = lockEntries(lock);
+	if (e === null) return false;
+	if (e.live.length === 0 && e.dead.length === 0 && e.junk.length === 0) return Date.now() - st.mtimeMs > EMPTY_LOCK_GRACE_MS;
+	if (e.live.length === 0) return true;
+	return Date.now() - st.mtimeMs > LOCK_ABANDONED_MS;
+};
+/** name → inode pins for every entry inside `lock`: removal compares
+*  the live inode, so an entry unlinked-and-republished between scan
+*  and removal (new inode, same name) is refused — the residual
+*  stat→rm gap is the POSIX bound without unlinkat. null when the dir
+*  itself can't be read. */
+const pinDirEntries = (lock) => {
+	try {
+		const pinned = [];
+		for (const name of readdirSync(lock)) try {
+			pinned.push({
+				name,
+				ino: lstatSync(join(lock, name)).ino
+			});
+		} catch {}
+		return pinned;
+	} catch {
+		return null;
+	}
+};
+/** Drop pinned entries while `lock` still names the judged instance —
+*  each goes only while its live inode matches the pin, and the sweep
+*  stops the instant `ours` fails (a successor landed mid-steal). */
+const dropPinnedEntries = (lock, pinned, ours) => {
+	for (const { name, ino } of pinned) {
+		if (!ours()) return;
+		try {
+			if (lstatSync(join(lock, name)).ino === ino) rmSync(join(lock, name), {
+				force: true,
+				recursive: true
+			});
+		} catch {}
+	}
+};
+/** Drop a stealable dir instance — the instance judged stale is PINNED
+*  by its dir id for the whole operation: every removal is gated on
+*  `lock` still naming that instance, so a successor that lands
+*  mid-steal (a different instance at the same path) is never touched,
+*  and each entry is dropped only while its inode still matches the
+*  scan — a lock-hold renewal is a new inode under the same name
+*  and gets a pass instead of being stripped under its live owner.
+*
+*  The EMPTY and non-empty cases end in the same conditional rmdir —
+*  one atomic syscall a mid-flight publisher can lose to but never
+*  slip a two-holder outcome through: ENOTEMPTY means an entry landed
+*  mid-steal (a re-published hold or a stray) and the instance it
+*  names stands — whoever's syscall lands last decides, never two
+*  owners. True only when the judged instance is gone — "something
+*  was unlinked" is not a reap. */
+const stealDir = (lock) => {
+	const st = lstatOrNull(lock);
+	if (st === null || !st.isDirectory() || !dirStealable(lock, st)) return false;
+	const id = dirId(st);
+	const ours = () => lockDirId(lock) === id;
+	const pinned = pinDirEntries(lock);
+	if (pinned === null || !ours()) return false;
+	dropPinnedEntries(lock, pinned, ours);
+	try {
+		if (ours()) {
+			rmdirSync(lock);
+			return true;
+		}
+	} catch {}
+	return false;
+};
+/** `X.lock` as a regular file — the pre-dir primitive's shape and
+*  hand-rolled `pid:token` holds (a pre-change binary can still mint
+*  one; both shapes occupy the same path, so exclusion spans them).
+*  A live token blocks; a dead or past-bound one is stolen. Returns
+*  the stale file's inode — the identity every removal compares
+*  against — or null when `path` isn't a provably stale legacy hold. */
+const legacyStaleIno = (path) => {
+	let token;
+	let st;
+	try {
+		token = readFileSync(path, "utf8");
+		st = lstatSync(path);
+	} catch {
+		return null;
+	}
+	if (!st.isFile()) return null;
+	const age = Date.now() - st.mtimeMs;
+	if (token.trim() === "" && age < EMPTY_LOCK_GRACE_MS) return null;
+	return !pidAlive(Number(token.split(":")[0])) || age > LOCK_ABANDONED_MS ? st.ino : null;
+};
+const legacyFileStealable = (path) => legacyStaleIno(path) !== null;
+/** Steal a stale legacy file where link(2) is unsupported — the same
+*  compare-then-unlink without the pin: re-verify the stale instance
+*  still sits at `lock` (inode + file shape), then unlink — the
+*  residual stat→unlink gap can hit a file successor; a dir
+*  successor still can't (unlinkSync refuses dirs outright). */
+const stealLegacyFileUnpinned = (lock) => {
+	const ino = legacyStaleIno(lock);
+	const cur = ino === null ? null : lstatOrNull(lock);
+	if (cur === null || !cur.isFile() || cur.ino !== ino) return false;
+	try {
+		unlinkSync(lock);
+		return true;
+	} catch {
+		return false;
+	}
+};
+/** Steal a provably dead legacy FILE — compare-then-unlink, never
+*  capture: link(2) pins the verified stale inode under a private
+*  probe name (while pinned it cannot be recycled, so an inode match
+*  at `lock` IS the same instance), the pinned copy is re-verified,
+*  and `lock` is dropped by unlinkSync — which refuses a directory
+*  outright, so a successor dir instance that landed mid-steal can
+*  never be moved or unlinked the way rename-capture could
+*  (bro-l8c4f.2's original wound). Where link(2) is unsupported the
+*  same compare-then-unlink runs without the pin — the documented
+*  degradation: a file successor inside the stat→unlink gap can still
+*  be hit, a dir successor still cannot. */
+const stealLegacyFile = (lock) => {
+	if (legacyStaleIno(lock) === null) return false;
+	const probe = `${lock}.pin-${process.pid}-${randomBytes(4).toString("hex")}`;
+	try {
+		linkSync(lock, probe);
+	} catch (err) {
+		return NO_HARDLINK_CODES.has(err.code ?? "") ? stealLegacyFileUnpinned(lock) : false;
+	}
+	if (!legacyFileStealable(probe)) {
+		rmSync(probe, { force: true });
+		return false;
+	}
+	let probeIno;
+	try {
+		probeIno = lstatSync(probe).ino;
+	} catch {
+		rmSync(probe, { force: true });
+		return false;
+	}
+	let dropped = false;
+	const cur = lstatOrNull(lock);
+	if (cur !== null && cur.isFile() && cur.ino === probeIno) try {
+		unlinkSync(lock);
+		dropped = true;
+	} catch {}
+	rmSync(probe, { force: true });
+	return dropped;
+};
+/** `lock` is occupied — steal whichever instance shape proves stale.
+*  In particular, a live legacy FILE is deliberately left in place:
+*  pre-directory binaries still own that path and must be allowed to
+*  release it before a new binary publishes the directory shape. A
+*  symlink/fifo/socket can't be a lock instance — lstat refuses to
+*  classify it and the path is left untouched. */
+const contend = (lock) => {
+	const st = lstatOrNull(lock);
+	if (st === null) return;
+	if (st.isDirectory()) stealDir(lock);
+	else if (st.isFile()) stealLegacyFile(lock);
+};
+/** Pull our entry name back out of whatever `lock` names, then drop
+*  the dir when it is still OUR instance and empty. The name is
+*  process-unique — it can only exist where we published it, so the
+*  unlink is always ours to take even when the dir itself is foreign. */
+const dropOwnInstance = (lock, entry, id) => {
+	try {
+		rmSync(join(lock, entry), { force: true });
+	} catch {}
+	try {
+		if (lockDirId(lock) === id) {
+			const entries = lockEntries(lock);
+			for (const name of entries?.dead ?? []) rmSync(join(lock, name), { force: true });
+			rmdirSync(lock);
+		}
+	} catch {}
+};
+/** One acquisition attempt — our instance's dir id when the lock is
+*  ours, null when a contender holds it. mkdir(2) is the atomic
+*  claim; the entry publish plus the instance re-check close the
+*  swap window: a publish that landed inside a foreign instance (our
+*  fresh dir was swept and the path rebought mid-write — on an
+*  inode-recycling filesystem the successor can even carry our old
+*  ino, which is why the id pairs it with birthtime) unlinks its
+*  stray and retries — a foreign dir is never left carrying our name.
+*  Contention races (ENOENT/ENOTDIR) return null; real fs faults
+*  (EACCES, ENOSPC, EROFS…) throw — a LockTimeout would mislabel a
+*  broken filesystem as a competing hold. */
+const tryAcquireLockDir = (lock, entry, token) => {
+	try {
+		mkdirSync(lock);
+	} catch (err) {
+		if (err.code === "EEXIST") {
+			contend(lock);
+			return null;
+		}
+		throw err;
+	}
+	let id;
+	try {
+		id = dirId(lstatSync(lock));
+	} catch (err) {
+		if (raced(err)) return null;
+		throw err;
+	}
+	try {
+		writeFileSync(join(lock, entry), token);
+	} catch (err) {
+		if (!raced(err)) {
+			dropOwnInstance(lock, entry, id);
+			throw err;
+		}
+		return null;
+	}
+	try {
+		const published = readFileSync(join(lock, entry), "utf8") === token;
+		if (dirId(lstatSync(lock)) !== id || !published) {
+			rmSync(join(lock, entry), { force: true });
+			return null;
+		}
+	} catch (err) {
+		if (!raced(err)) {
+			dropOwnInstance(lock, entry, id);
+			throw err;
+		}
+		return null;
+	}
+	return id;
+};
+/** Sweep crashed staged/debris siblings — `<lock>.<pid>.<rand>.tmp`
+*  from the file primitive, `.cap-`/`.pin-`/`.tomb-` capture names,
+*  and the debt store's old `.stale-`/`.release-` captures. A hard
+*  kill mid-step leaves one behind; the floor keeps a fresh sibling
+*  (possibly in-flight) safe. */
+const sweepStaged = (lock) => {
+	try {
+		const dir = dirname(lock);
+		const prefix = `${basename(lock)}.`;
+		for (const f of readdirSync(dir)) {
+			if (!f.startsWith(prefix)) continue;
+			if (!(f.endsWith(".tmp") || f.includes(".cap-") || f.includes(".pin-") || f.includes(".tomb-") || f.includes(".stale-") || f.includes(".release-"))) continue;
+			const p = join(dir, f);
+			try {
+				if (Date.now() - lstatSync(p).mtimeMs > LOCK_STALE_MS) rmSync(p, {
+					force: true,
+					recursive: true
+				});
+			} catch {}
+		}
+	} catch {}
+};
+/** Drop our hold. The instance check comes FIRST: `h-<pid>` is
+*  per-process, so a successor instance can legitimately carry the
+*  same entry name — unlink before verify would strip a foreign
+*  hold. Only when `lock` still names OUR dir do we unlink our entry
+*  and rmdir — a stolen-then-reacquired lock is a foreign instance
+*  and is left strictly alone, byte for byte. */
+const releaseLock = (lock, hold) => {
+	const ours = () => {
+		const st = lstatOrNull(lock);
+		return st !== null && st.isDirectory() && dirId(st) === hold.dirId;
+	};
+	if (!ours()) return;
+	let removed = false;
+	try {
+		unlinkSync(join(lock, hold.entry));
+		removed = true;
+	} catch {}
+	if (removed) {
+		try {
+			if (ours()) {
+				for (const name of lockEntries(lock)?.dead ?? []) rmSync(join(lock, name), { force: true });
+				rmdirSync(lock);
+			}
+		} catch {}
+		return;
+	}
+	try {
+		if (ours() && readdirSync(lock).length === 0 && ours()) rmdirSync(lock);
+	} catch {}
+};
+/** Release every lock this process still holds — called by the exit
+*  hook because process.exit() bypasses callers' finally blocks, and a
+*  stranded lock blocks every contender until a dead-owner steal. */
+const releaseAll = () => {
+	for (const [lock, hold] of heldLocks) releaseLock(lock, hold);
+};
+let exitHookArmed = false;
+const armExitHook = () => {
+	if (exitHookArmed) return;
+	exitHookArmed = true;
+	process.on("exit", releaseAll);
+};
+/** A live holder outlasted the wait bound — distinct from acquisition
+*  failures (EACCES, EIO) so callers can name contention without
+*  mislabeling filesystem errors as a competing hold. */
+var LockTimeout = class extends Error {
+	name = "LockTimeout";
+};
+/** Advisory inter-process lock on `lock` — a directory claimed by
+*  mkdir(2) and proven by the `h-<pid>` entry inside. Returns the
+*  release; throws when a live holder outlasts waitMs. Re-entrant per
+*  path — a second acquire while held is a no-op release. Held locks
+*  are also dropped by an 'exit' hook, so a process.exit() inside the
+*  section can't strand the hold. */
+function acquireFileLock(lock, opts = {}) {
+	const { waitMs = LOCK_WAIT_MS, label = "file lock" } = opts;
+	if (!Number.isFinite(waitMs) || waitMs < 0) throw new RangeError(`${label}: waitMs must be a finite non-negative number — got ${waitMs}`);
+	mkdirSync(dirname(lock), { recursive: true });
+	if (heldLocks.has(lock)) return () => {};
+	const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
+	const entry = `h-${process.pid}`;
+	const deadline = Date.now() + waitMs;
+	sweepStaged(lock);
+	let id = null;
+	while ((id = tryAcquireLockDir(lock, entry, token)) === null) {
+		if (Date.now() >= deadline) throw new LockTimeout(`${label} held over ${waitMs / 1e3}s`);
+		syncSleep(25);
+	}
+	const hold = {
+		entry,
+		dirId: id,
+		token
+	};
+	heldLocks.set(lock, hold);
+	armExitHook();
+	return () => {
+		if (heldLocks.get(lock) !== hold) return;
+		heldLocks.delete(lock);
+		releaseLock(lock, hold);
+	};
+}
+/** Run `fn` under the lock. Sync-only on purpose — an async fn would
+*  release-and-reattach semantics nobody needs here. */
+function withFileLock(lock, fn, opts = {}) {
+	const release = acquireFileLock(lock, opts);
+	try {
+		return fn();
+	} finally {
+		release();
+	}
+}
+/** The holder pid inside a lock DIR — first lock hold entry in sorted
+*  order, or null when it's empty or raced away. */
+const dirHolderPid = (lock) => {
+	try {
+		for (const e of readdirSync(lock).sort()) {
+			const owner = entryOwnerPid(lock, e);
+			if (owner !== null) return owner;
+		}
+	} catch {}
+	return null;
+};
+/** The holder pid in a legacy FILE's `pid:token` content, or null. */
+const fileHolderPid = (lock) => {
+	try {
+		const pid = Number(readFileSync(lock, "utf8").split(":")[0]?.trim());
+		return Number.isInteger(pid) && pid > 0 ? pid : null;
+	} catch {
+		return null;
+	}
+};
+/** The holder pid in a lock — a dir's `h-<pid>` entry name or a
+*  legacy file's `pid:token` content. Null when `lock` is absent or
+*  carries no parseable pid. */
+function lockHolderPid(lock) {
+	const st = lstatOrNull(lock);
+	if (st !== null && st.isDirectory()) return dirHolderPid(lock);
+	if (st !== null && st.isFile()) return fileHolderPid(lock);
 	return null;
 }
 // packages/core/src/dolt-bridge.ts
@@ -5569,7 +6125,7 @@ function depArgs(ids, opts) {
 		...opts.direction ? [`--direction=${opts.direction}`] : []
 	];
 }
-function createArgs(i) {
+function createArgs$1(i) {
 	const args = [
 		"create",
 		"--title",
@@ -5597,7 +6153,7 @@ function mergeSlotOwnerName(actor, host = hostname(), pid = process.pid, machine
 	if (start === "" || machine === "") return actor;
 	return `bro-pid|${encodeURIComponent(machine)}|${pid}|${encodeURIComponent(start)}|${actor}`;
 }
-function parseJson(text) {
+function parseJson$1(text) {
 	try {
 		const v = JSON.parse(text);
 		return typeof v === "object" && v !== null ? v : null;
@@ -5608,7 +6164,7 @@ function parseJson(text) {
 /** `merge-slot acquire` output → slot outcome. Exported for tests —
 *  the shapes are the connector's contract with the backend. */
 function parseSlotAcquire(out) {
-	const body = parseJson(out);
+	const body = parseJson$1(out);
 	if (body?.acquired === true) return { kind: "acquired" };
 	if (body && typeof body.holder === "string" && body.holder.length > 0) return {
 		kind: "held",
@@ -5618,7 +6174,7 @@ function parseSlotAcquire(out) {
 }
 /** `merge-slot check` output → current holder or null. Exported for tests. */
 function parseSlotCheck(out) {
-	const body = parseJson(out);
+	const body = parseJson$1(out);
 	const holder = body?.holder;
 	return body?.available === false && typeof holder === "string" ? holder : null;
 }
@@ -5778,7 +6334,7 @@ function makeStore(x) {
 			return showRows(parsed);
 		},
 		create: (i) => {
-			const r = x.json(createArgs(i));
+			const r = x.json(createArgs$1(i));
 			const row = taskRow(Array.isArray(r) ? r[0] : r, "create");
 			if (!row) throw new BdCompatError("bd create returned no row — backend contract broken");
 			return row;
@@ -6292,6 +6848,102 @@ Object.freeze({
 		fix: "use bootstrap-core’s hardcoded mechanical router default"
 	})
 });
+// packages/core/src/setup-error.ts
+var SetupResolutionError = class extends Error {
+	diagnostics;
+	constructor(diagnostic, additional = []) {
+		super(`${diagnostic.code}: ${diagnostic.message}`);
+		this.diagnostics = [diagnostic, ...additional];
+	}
+};
+// packages/core/src/io.ts
+/** io — the guarded filesystem seam for core's NEW filesystem code
+*  (BRO-63 lockfile and tree-manifest slices onward). Every fs call in
+*  that code funnels through this module so the dynamic-path surface is
+*  auditable in one place instead of spread across consumers.
+*
+*  Five path classes reach this seam, and all are safe by construction:
+*
+*  1. Operator-named setup plumbing — the `.bro/bro.lock` path and its
+*     temporary sibling under a caller-resolved root. The operator (or
+*     bro's own root resolution) selects the target; no plugin-controlled
+*     or request-controlled input ever names it.
+*  2. Root-contained tree walks — the manifest walker starts at a
+*     caller-owned plugin root and only descends into entries readdir
+*     itself returned. Symlinks are rejected before traversal, so a
+*     walked path cannot escape the tree.
+*  3. Manifest-relative runtime reads — the runtime verifier rejects
+*     absolute paths and dot segments before joining below the plugin
+*     root, then uses the non-following lstat view on every tree
+*     component so a symlink cannot redirect the read outside the tree.
+*  4. Root-contained config closures — the setup-config scanner starts at
+*     an operator-named config path, resolves only statically declared
+*     module specifiers, and realpath-checks restricted closures before
+*     reading. The scanner's caller owns the root boundary.
+*  5. Git-reported worktree entries below a caller-resolved repository
+*     root — repository-state hashing inspects entry type and reads a
+*     symlink's own target bytes without following the link.
+*  6. Operator-owned artifact cache and staging trees — archive entry
+*     paths are canonicalized and collision-checked before joining below
+*     a cache-local root, and the content-addressed canonical tree is
+*     replaced only after its extracted bytes verify against the pin.
+*
+*  The legacy fs calls elsewhere in core predate this seam and migrate
+*  into it as their slices are touched — do not replicate the old
+*  inline-waiver pattern in new code.
+*/
+/** Ensure the parent directory of an operator-named file exists. */
+function ioEnsureParent(path) {
+	mkdirSync(dirname(path), { recursive: true });
+}
+/** Atomic same-directory rename — both ends are the operator-owned
+*  target and its own temporary sibling. */
+function ioRename(from, to) {
+	renameSync(from, to);
+}
+/** Read an operator-named file as UTF-8 text. */
+function ioReadText(path) {
+	return readFileSync(path, "utf8");
+}
+/** Atomically replace an operator-owned private state file. The temporary
+*  file is created with mode 0600 and the mode is reasserted on the open
+*  descriptor before content is written, so replacement never widens the
+*  permissions of an existing state file. */
+function ioWritePrivateTextAtomic(input) {
+	const { path, content } = input;
+	ioEnsureParent(path);
+	const temporary = `${path}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+	const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
+	const fd = openSync(temporary, flags, 384);
+	try {
+		try {
+			fchmodSync(fd, 384);
+			writeFileSync(fd, content, "utf8");
+		} finally {
+			closeSync(fd);
+		}
+		ioRename(temporary, path);
+	} catch (err) {
+		try {
+			unlinkSync(temporary);
+		} catch {}
+		throw err;
+	}
+}
+/** Classify a scanner-resolved path, following a symlink to the target it
+*  names. Absence is null; permission and I/O errors remain loud. */
+function ioPathKind(path) {
+	try {
+		const stat = statSync(path);
+		if (stat.isFile()) return "file";
+		if (stat.isDirectory()) return "directory";
+		return "other";
+	} catch (err) {
+		const code = err.code;
+		if (code === "ENOENT" || code === "ENOTDIR") return null;
+		throw err;
+	}
+}
 new TextDecoder("utf-8", {
 	fatal: true,
 	ignoreBOM: true
@@ -8579,6 +9231,4941 @@ function gitStacks(dir) {
 *  dead holder frees the resource within a day. `ttlMs: 0` claims never
 *  expire by time (holder liveness still applies). */
 const CLAIM_DEFAULT_TTL_MS = 864e5;
+new TextDecoder("utf-8", { ignoreBOM: true });
+// packages/core/src/hook-event.ts
+const OBJECT_PROTOTYPES$1 = /* @__PURE__ */ new Set([Object.prototype, null]);
+function plainJsonObject(value) {
+	return OBJECT_PROTOTYPES$1.has(Object.getPrototypeOf(value));
+}
+function finiteJsonNumber(value) {
+	return Number.isFinite(value);
+}
+function primitiveJsonValue(value) {
+	return value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "number" && finiteJsonNumber(value);
+}
+function arrayElementDescriptors(value) {
+	if (Object.getPrototypeOf(value) !== Array.prototype) return null;
+	if (Object.getOwnPropertySymbols(value).length > 0) return null;
+	if (Object.getOwnPropertyNames(value).filter((name) => name !== "length").length !== value.length) return null;
+	const descriptors = [];
+	for (let index = 0; index < value.length; index += 1) {
+		const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+		if (descriptor === void 0 || !("value" in descriptor)) return null;
+		descriptors.push(descriptor);
+	}
+	return descriptors;
+}
+function arrayJsonValue(value, active) {
+	const descriptors = arrayElementDescriptors(value);
+	if (descriptors === null || active.has(value)) return false;
+	active.add(value);
+	const valid = descriptors.every((descriptor) => jsonValueWithActive(descriptor.value, active));
+	active.delete(value);
+	return valid;
+}
+function objectJsonValue(value, active) {
+	if (!plainJsonObject(value) || Object.getOwnPropertySymbols(value).length > 0) return false;
+	if (active.has(value)) return false;
+	const descriptors = Object.values(Object.getOwnPropertyDescriptors(value));
+	if (!descriptors.every((descriptor) => "value" in descriptor)) return false;
+	active.add(value);
+	const valid = descriptors.every((descriptor) => jsonValueWithActive(descriptor.value, active));
+	active.delete(value);
+	return valid;
+}
+function jsonValueWithActive(value, active) {
+	if (primitiveJsonValue(value)) return true;
+	if (Array.isArray(value)) return arrayJsonValue(value, active);
+	if (typeof value === "object") return objectJsonValue(value, active);
+	return false;
+}
+/** JSON values are exactly the closed data algebra of the spec: plain
+*  objects, arrays, strings, finite numbers, booleans, and null. Functions,
+*  class instances, dates, binary objects, bigints, symbols, cycles, NaN and
+*  infinities are not payload data. */
+function isJsonValue(value) {
+	return jsonValueWithActive(value, /* @__PURE__ */ new Set());
+}
+function canonicalJsonUnchecked(value) {
+	if (Array.isArray(value)) return `[${value.map((item) => canonicalJsonUnchecked(item)).join(",")}]`;
+	if (typeof value === "object" && value !== null) return `{${Object.entries(value).sort(([left], [right]) => compareCodeUnits(left, right)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJsonUnchecked(item)}`).join(",")}}`;
+	return JSON.stringify(value);
+}
+/** Canonical JSON of an already validated value. Exported for tests and for
+*  provenance code that carries a validated `JsonValue` rather than unknown
+*  input. */
+function canonicalJson$1(value) {
+	return canonicalJsonUnchecked(value);
+}
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
+// packages/core/src/bd-backend-store.ts
+/**
+* bd-backend-store — the small bd invocation and typed-storage seam behind
+* the BRO-71 reference backend. Facade modules work in typed values; this
+* module is the only place that knows those values ride bd's key-value store
+* or that bd itself is invoked through `bdAt`.
+*/
+function createBdBackendContext(input) {
+	return {
+		beadsDir: input.beadsDir,
+		timeoutMs: input.timeoutMs ?? bdTimeoutMs(),
+		now: input.now ?? (() => /* @__PURE__ */ new Date())
+	};
+}
+function backendLockPath(ctx) {
+	return join(ctx.beadsDir, "bro-facade-backend.lock");
+}
+function withMutationLock(ctx, operation) {
+	try {
+		return withFileLock(backendLockPath(ctx), operation, { label: "bd backend mutation lock" });
+	} catch (error) {
+		if (error instanceof LockTimeout) throwBackend({
+			code: "unavailable",
+			message: "bd backend mutation lock remained held beyond the wait bound",
+			retryable: true
+		});
+		throw error;
+	}
+}
+/** Serialize one cooperating backend mutation across processes on this store.
+*  The lock covers the validate/write/audit sequence; re-entrant nested facade
+*  calls (notably workflow task creation) share the outer hold. */
+function lockedBackendMutation(ctx, operation) {
+	return captureBackend(() => need(withMutationLock(ctx, operation)));
+}
+function ok(value) {
+	return {
+		status: "ok",
+		value
+	};
+}
+function failure(input) {
+	return {
+		code: input.code,
+		message: input.message,
+		retryable: input.retryable ?? false
+	};
+}
+function failureResult(input) {
+	return {
+		status: "error",
+		error: failure(input)
+	};
+}
+/** Internal control-flow carrier for an already typed backend failure. The
+*  public implementation boundary converts it back to ImplResult with
+*  captureBackend; unexpected programmer errors still throw normally. */
+var BackendFailure = class extends Error {
+	failure;
+	constructor(cause) {
+		super(cause.message);
+		this.name = "BackendFailure";
+		this.failure = cause;
+	}
+};
+function throwBackend(input) {
+	throw new BackendFailure(failure(input));
+}
+function need(result) {
+	if (result.status === "error") throw new BackendFailure(result.error);
+	return result.value;
+}
+function captureBackend(operation) {
+	try {
+		return ok(operation());
+	} catch (error) {
+		if (error instanceof BackendFailure) return {
+			status: "error",
+			error: error.failure
+		};
+		throw error;
+	}
+}
+function compareUtf8(left, right) {
+	return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
+}
+function newBackendId(prefix) {
+	return `${prefix}-${randomBytes(9).toString("hex")}`;
+}
+/** Property reads go through descriptors rather than dynamic index access:
+*  the shape is explicit, and prototype properties are never treated as bd data. */
+function property(row, key) {
+	if (typeof row !== "object") return void 0;
+	if (row === null) return void 0;
+	if (Array.isArray(row)) return void 0;
+	return Object.getOwnPropertyDescriptor(row, key)?.value;
+}
+function objectValue(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
+}
+function stringValue(value) {
+	return typeof value === "string" ? value : void 0;
+}
+function arrayValue(value) {
+	return Array.isArray(value) ? value : [];
+}
+function renewMutationLock(ctx) {
+	const lock = backendLockPath(ctx);
+	if (lockHolderPid(lock) !== process.pid) return;
+	if (ioPathKind(lock) !== "directory") return;
+	const entry = join(lock, `h-${process.pid}`);
+	try {
+		ioWritePrivateTextAtomic({
+			path: entry,
+			content: ioReadText(entry)
+		});
+	} catch {}
+}
+function runBd(ctx, args) {
+	renewMutationLock(ctx);
+	return bdAt(ctx.beadsDir, args, ctx.timeoutMs);
+}
+function runBdJson(ctx, args) {
+	const result = runBd(ctx, [...args, "--json"]);
+	if (!result.ran) return failureResult({
+		code: "unavailable",
+		message: result.err || "bd did not execute",
+		retryable: true
+	});
+	if (result.code !== 0) return failureResult({
+		code: "unavailable",
+		message: result.err || `bd exited ${result.code}`,
+		retryable: true
+	});
+	try {
+		return ok(JSON.parse(result.out));
+	} catch (error) {
+		return failureResult({
+			code: "unavailable",
+			message: `bd returned malformed JSON: ${error instanceof Error ? error.message : String(error)}`
+		});
+	}
+}
+function bdCliFailure(result) {
+	if (!result.ran) return failure({
+		code: /timed? ?out|killed by SIGTERM/i.test(result.err) ? "timeout" : "unavailable",
+		message: result.err || "bd did not execute",
+		retryable: true
+	});
+	const text = result.err || `bd exited ${result.code}`;
+	const lower = text.toLowerCase();
+	const matched = [
+		{
+			code: "not_found",
+			matches: lower.includes("no issue found")
+		},
+		{
+			code: "not_found",
+			matches: lower.includes("not found")
+		},
+		{
+			code: "invalid.cycle",
+			matches: lower.includes("cycle")
+		},
+		{
+			code: "conflict.claimed",
+			matches: lower.includes("already claimed")
+		},
+		{
+			code: "conflict.claimed",
+			matches: lower.includes("held by")
+		},
+		{
+			code: "conflict",
+			matches: result.code === 13
+		},
+		{
+			code: "conflict",
+			matches: lower.includes("precondition")
+		}
+	].find((rule) => rule.matches);
+	return matched === void 0 ? failure({
+		code: "unavailable",
+		message: text,
+		retryable: true
+	}) : failure({
+		code: matched.code,
+		message: text
+	});
+}
+function bdCommandFailure(result) {
+	return {
+		status: "error",
+		error: bdCliFailure(result)
+	};
+}
+function jsonClone(value) {
+	try {
+		const encoded = JSON.stringify(value);
+		return encoded === void 0 ? void 0 : JSON.parse(encoded);
+	} catch {
+		return;
+	}
+}
+function plainDataObject(value) {
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
+}
+function dataArray(value, active) {
+	if (active.has(value)) return false;
+	active.add(value);
+	for (let index = 0; index < value.length; index += 1) if (!Object.hasOwn(value, index) || !transportJsonData(value.at(index), active, false)) {
+		active.delete(value);
+		return false;
+	}
+	active.delete(value);
+	return true;
+}
+function dataObject(value, active) {
+	if (!plainDataObject(value) || Object.getOwnPropertySymbols(value).length > 0) return false;
+	if (active.has(value)) return false;
+	const descriptors = Object.values(Object.getOwnPropertyDescriptors(value));
+	if (!descriptors.every((descriptor) => "value" in descriptor)) return false;
+	active.add(value);
+	const valid = descriptors.every((descriptor) => transportJsonData(descriptor.value, active, true));
+	active.delete(value);
+	return valid;
+}
+function transportJsonData(value, active, objectProperty) {
+	if (value === null) return true;
+	if (typeof value === "string") return true;
+	if (typeof value === "boolean") return true;
+	if (typeof value === "number") return Number.isFinite(value);
+	if (value === void 0) return objectProperty;
+	if (Array.isArray(value)) return dataArray(value, active);
+	if (typeof value === "object") return dataObject(value, active);
+	return false;
+}
+/** True when the value belongs to the closed JSON data algebra before
+*  transport conversion. Undefined-valued optional object properties are
+*  allowed because JSON transport drops them; undefined array elements, NaN,
+*  functions, class instances, cycles, and non-finite numbers are invalid. */
+function jsonData(value) {
+	return transportJsonData(value, /* @__PURE__ */ new Set(), false);
+}
+/** Canonical input for idempotency comparison. Undefined-valued optional
+*  fields are dropped exactly as JSON transport would drop them. */
+function canonicalInput(value) {
+	if (!jsonData(value)) return void 0;
+	const cloned = jsonClone(value);
+	return isJsonValue(cloned) ? canonicalJson$1(cloned) : void 0;
+}
+function stableJson(value) {
+	const cloned = jsonClone(value);
+	return isJsonValue(cloned) ? canonicalJson$1(cloned) : JSON.stringify(cloned);
+}
+function parseJson(text) {
+	try {
+		return {
+			parsed: true,
+			value: JSON.parse(text)
+		};
+	} catch {
+		return { parsed: false };
+	}
+}
+function malformedKvGet(result) {
+	if (result.code !== 0) {
+		if (/\(not set\)/.test(result.err)) return ok(void 0);
+		return bdCommandFailure(result);
+	}
+	return failureResult({
+		code: "unavailable",
+		message: "bd kv get returned malformed JSON"
+	});
+}
+function kvStoredValue(encoded, key) {
+	if (typeof encoded !== "string") return ok(void 0);
+	const decoded = parseJson(encoded);
+	if (decoded.parsed) return ok(decoded.value);
+	return failureResult({
+		code: "unavailable",
+		message: `bd kv value for ${key} is malformed backend JSON`
+	});
+}
+function kvPayloadKind(parsed, key) {
+	if (!(property(parsed, "key") === key && property(parsed, "schema_version") === 1)) return "raw";
+	if (property(parsed, "found") === false) return "miss";
+	return property(parsed, "found") === true ? "hit" : "raw";
+}
+function kvGetJson(ctx, key) {
+	const result = runBd(ctx, [
+		"kv",
+		"get",
+		key,
+		"--json"
+	]);
+	if (!result.ran) return failureResult({
+		code: "unavailable",
+		message: result.err || "bd did not execute",
+		retryable: true
+	});
+	const stdout = parseJson(result.out);
+	if (!stdout.parsed) return malformedKvGet(result);
+	const parsed = stdout.value;
+	const kind = kvPayloadKind(parsed, key);
+	if (kind === "miss") return ok(void 0);
+	if (result.code !== 0) return bdCommandFailure(result);
+	if (kind === "raw") return ok(parsed);
+	return kvStoredValue(property(parsed, "value"), key);
+}
+function kvSetJson(ctx, key, value) {
+	const result = runBd(ctx, [
+		"kv",
+		"set",
+		key,
+		stableJson(value)
+	]);
+	return result.code === 0 ? ok(true) : bdCommandFailure(result);
+}
+const AUDIT_EVENT_DIRECTORY = "bro-facade/audit";
+function auditDetails(input) {
+	const details = { ...input.extra };
+	if (input.before !== void 0) details.before = input.before;
+	if (input.after !== void 0) details.after = input.after;
+	if (input.reason !== void 0) details.reason = input.reason;
+	return details;
+}
+const SAFE_BACKEND_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+function backendStorageFile(ctx, ref) {
+	if (!SAFE_BACKEND_FILE_NAME.test(ref.fileName)) throwBackend({
+		code: "unavailable",
+		message: `backend storage file name ${ref.fileName} is unsafe`
+	});
+	return { path: join(ctx.beadsDir, ref.directory, ref.fileName) };
+}
+function readBackendStorageText(ctx, ref) {
+	return readBackendText(backendStorageFile(ctx, ref));
+}
+function writeBackendStorageText(ctx, ref) {
+	writeBackendText(ctx, backendStorageFile(ctx, ref), ref.content);
+}
+function auditSequenceFile(ctx) {
+	return backendStorageFile(ctx, {
+		directory: "bro-facade",
+		fileName: "audit-sequence"
+	});
+}
+function auditEventFile(ctx, sequence) {
+	return backendStorageFile(ctx, {
+		directory: AUDIT_EVENT_DIRECTORY,
+		fileName: `${String(sequence).padStart(20, "0")}.json`
+	});
+}
+function backendIoFailure(action, file, error) {
+	const detail = error instanceof Error ? error.message : String(error);
+	throwBackend({
+		code: "unavailable",
+		message: `backend storage could not ${action} ${file.path}: ${detail}`,
+		retryable: true
+	});
+}
+function readBackendText(file) {
+	let kind;
+	try {
+		kind = ioPathKind(file.path);
+	} catch (error) {
+		backendIoFailure("inspect", file, error);
+	}
+	if (kind === null) return void 0;
+	if (kind !== "file") throwBackend({
+		code: "unavailable",
+		message: `backend storage path ${file.path} is not a file`
+	});
+	try {
+		return ioReadText(file.path);
+	} catch (error) {
+		backendIoFailure("read", file, error);
+	}
+}
+const BACKEND_STORAGE_IGNORE = "*\n";
+function backendStorageIgnoreFile(ctx) {
+	return { path: join(ctx.beadsDir, "bro-facade", ".gitignore") };
+}
+function writeBackendTextRaw(file, content) {
+	try {
+		ioWritePrivateTextAtomic({
+			path: file.path,
+			content
+		});
+	} catch (error) {
+		backendIoFailure("write", file, error);
+	}
+}
+function ensureBackendStorageIgnored(ctx) {
+	const guard = backendStorageIgnoreFile(ctx);
+	if (readBackendText(guard) === BACKEND_STORAGE_IGNORE) return;
+	writeBackendTextRaw(guard, BACKEND_STORAGE_IGNORE);
+}
+function writeBackendText(ctx, file, content) {
+	ensureBackendStorageIgnored(ctx);
+	writeBackendTextRaw(file, content);
+}
+function auditHighWaterNow(ctx) {
+	const text = readBackendText(auditSequenceFile(ctx));
+	if (text === void 0) return 0;
+	const sequence = Number(text.trim());
+	if (!Number.isSafeInteger(sequence)) throwBackend({
+		code: "unavailable",
+		message: "backend audit sequence counter is malformed"
+	});
+	if (sequence < 0) throwBackend({
+		code: "unavailable",
+		message: "backend audit sequence counter is malformed"
+	});
+	return sequence;
+}
+function auditHighWater(ctx) {
+	return captureBackend(() => auditHighWaterNow(ctx));
+}
+function parseAuditEvent(text, file) {
+	try {
+		return JSON.parse(text);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		throwBackend({
+			code: "unavailable",
+			message: `backend audit event ${file.path} is malformed JSON: ${detail}`
+		});
+	}
+}
+function readAuditEvent(ctx, sequence) {
+	return captureBackend(() => {
+		const path = auditEventFile(ctx, sequence);
+		const text = readBackendText(path);
+		return text === void 0 ? void 0 : parseAuditEvent(text, path);
+	});
+}
+/** Append one normalized backend-scoped audit row. Rows are individual
+*  operator-private JSON files addressed by a small durable sequence counter,
+*  so neither large transition snapshots nor journal growth ever ride one
+*  bd command argument or one unbounded kv-list output. */
+function appendAuditNow(ctx, input) {
+	const sequence = auditHighWaterNow(ctx) + 1;
+	const nativeEventId = `${AUDIT_EVENT_DIRECTORY}/${String(sequence).padStart(20, "0")}.json`;
+	const event = {
+		id: `bd-audit-${sequence}`,
+		at: ctx.now().toISOString(),
+		sequence,
+		actor: input.actor,
+		action: input.action,
+		object: {
+			kind: input.objectKind,
+			id: input.objectId
+		},
+		details: auditDetails(input),
+		nativeEventId
+	};
+	writeBackendText(ctx, auditEventFile(ctx, sequence), stableJson(event));
+	writeBackendText(ctx, auditSequenceFile(ctx), String(sequence));
+	return event;
+}
+function appendAudit(ctx, input) {
+	return captureBackend(() => appendAuditNow(ctx, input));
+}
+const IDEMPOTENCY_DIRECTORY = "bro-facade/idempotency";
+function idempotencyFile(ctx, namespace, key) {
+	const digest = createHash("sha256").update(`${namespace}\0${key}`, "utf8").digest("hex");
+	return backendStorageFile(ctx, {
+		directory: IDEMPOTENCY_DIRECTORY,
+		fileName: `${digest}.json`
+	});
+}
+function isStoredIdempotency(value) {
+	if (typeof value !== "object" || value === null) return false;
+	if (typeof property(value, "input") !== "string") return false;
+	return Object.hasOwn(value, "value");
+}
+function parseStoredIdempotency(text, file) {
+	try {
+		const parsed = JSON.parse(text);
+		if (!isStoredIdempotency(parsed)) throw new Error("expected an object with input and value");
+		return parsed;
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		throwBackend({
+			code: "unavailable",
+			message: `backend idempotency record ${file.path} is malformed JSON: ${detail}`
+		});
+	}
+}
+function readStoredIdempotency(ctx, namespace, key) {
+	return captureBackend(() => {
+		const file = idempotencyFile(ctx, namespace, key);
+		const text = readBackendText(file);
+		return text === void 0 ? void 0 : parseStoredIdempotency(text, file);
+	});
+}
+function readIdempotency(ctx, namespace, key, input) {
+	const canonical = canonicalInput(input);
+	if (canonical === void 0) return failureResult({
+		code: "invalid",
+		message: "idempotent input is not JSON data"
+	});
+	const stored = readStoredIdempotency(ctx, namespace, key);
+	if (stored.status === "error") return failureResult({
+		code: stored.error.code,
+		message: stored.error.message,
+		retryable: true
+	});
+	if (stored.value === void 0) return ok({ hit: false });
+	if (stored.value.input !== canonical) return failureResult({
+		code: "conflict.idempotency",
+		message: "idempotency key was reused with different input"
+	});
+	return ok({
+		hit: true,
+		value: stored.value.value
+	});
+}
+function writeIdempotency(ctx, request) {
+	const canonical = canonicalInput(request.input);
+	if (canonical === void 0) return failureResult({
+		code: "invalid",
+		message: "idempotent input is not JSON data"
+	});
+	return captureBackend(() => {
+		writeBackendText(ctx, idempotencyFile(ctx, request.namespace, request.key), stableJson({
+			input: canonical,
+			value: request.value
+		}));
+		return true;
+	});
+}
+/** Run an operation under the spec's exact-input idempotency rule. The
+*  stored value is the implementation-boundary success payload, not a facade
+*  envelope — provenance and latency always belong to the facade layer. */
+function idempotent(ctx, request) {
+	const prior = readIdempotency(ctx, request.namespace, request.key, request.input);
+	if (prior.status === "error") return failureResult({
+		code: prior.error.code,
+		message: prior.error.message,
+		retryable: prior.error.retryable
+	});
+	if (prior.value.hit) return ok(prior.value.value);
+	const result = request.operation();
+	if (result.status === "error") return result;
+	const written = writeIdempotency(ctx, {
+		...request,
+		value: result.value
+	});
+	if (written.status === "error") return failureResult({
+		code: written.error.code,
+		message: written.error.message,
+		retryable: true
+	});
+	return result;
+}
+function jsonBytes(value) {
+	return Buffer.byteLength(stableJson(value), "utf8");
+}
+// packages/core/src/bd-backend-audit.ts
+function sinceIncluded(event, since) {
+	return since === void 0 || Date.parse(event.at) >= Date.parse(since);
+}
+function untilExcluded(event, until) {
+	return until === void 0 || Date.parse(event.at) < Date.parse(until);
+}
+function tailMatches(event, input) {
+	return sinceIncluded(event, input.since) && untilExcluded(event, input.until) && (input.actions === void 0 || input.actions.includes(event.action)) && (input.objectKind === void 0 || event.object.kind === input.objectKind) && (input.objectId === void 0 || event.object.id === input.objectId);
+}
+function historyMatches(event, input) {
+	return event.object.kind === input.objectKind && event.object.id === input.objectId;
+}
+function auditMatches(event, input) {
+	return input.op === "tail" ? tailMatches(event, input) : historyMatches(event, input);
+}
+function createBdAuditQuery(ctx) {
+	const implementation = (input) => {
+		const highWater = auditHighWater(ctx);
+		if (highWater.status === "error") return failureResult({
+			code: highWater.error.code,
+			message: highWater.error.message,
+			retryable: true
+		});
+		const events = [];
+		for (let sequence = 1; sequence <= highWater.value && events.length < input.limit; sequence += 1) {
+			const row = readAuditEvent(ctx, sequence);
+			if (row.status === "error") return failureResult({
+				code: row.error.code,
+				message: row.error.message,
+				retryable: true
+			});
+			if (row.value !== void 0 && auditMatches(row.value, input)) events.push(row.value);
+		}
+		return ok({ items: events });
+	};
+	return implementation;
+}
+// packages/core/src/bd-backend-task.ts
+const TASK_TYPES = /* @__PURE__ */ new Set([
+	"task",
+	"bug",
+	"feature",
+	"epic",
+	"chore"
+]);
+const TASK_STATUSES = /* @__PURE__ */ new Set([
+	"open",
+	"in_progress",
+	"deferred",
+	"closed"
+]);
+const CLOSE_RESOLUTIONS = /* @__PURE__ */ new Set([
+	"done",
+	"wontdo",
+	"duplicate",
+	"superseded"
+]);
+const TASK_METADATA_KEY = "bro.facade.task";
+const RELATED_NATIVE_TYPES = /* @__PURE__ */ new Set(["relates-to", "related"]);
+function isActor(value) {
+	const kind = property(value, "kind");
+	return (kind === "agent" || kind === "human" || kind === "system") && typeof property(value, "id") === "string";
+}
+function actorFromId(kind, id) {
+	return {
+		kind,
+		id
+	};
+}
+function parseActor(value, fallbackId) {
+	if (isActor(value) && value.id === fallbackId) return value;
+	return fallbackId === void 0 || fallbackId === "" ? void 0 : actorFromId("agent", fallbackId);
+}
+function parseTaskMeta(id, value) {
+	if (value === void 0) return void 0;
+	const resolutionValue = stringValue(property(value, "resolution"));
+	const meta = {
+		id,
+		noteActors: arrayValue(property(value, "noteActors")).map((row) => {
+			const noteId = stringValue(property(row, "id"));
+			const actor = property(row, "actor");
+			return noteId !== void 0 && isActor(actor) ? {
+				id: noteId,
+				actor
+			} : void 0;
+		}).filter((row) => row !== void 0)
+	};
+	if (resolutionValue !== void 0 && CLOSE_RESOLUTIONS.has(resolutionValue)) meta.resolution = resolutionValue;
+	const assigneeActor = property(value, "assigneeActor");
+	if (isActor(assigneeActor)) meta.assigneeActor = assigneeActor;
+	return meta;
+}
+function taskMetaFromRow(raw) {
+	const metadata = objectValue(property(raw.row, "metadata"));
+	return parseTaskMeta(raw.id, property(metadata, TASK_METADATA_KEY));
+}
+function taskMetasFromRows(rows) {
+	const metas = /* @__PURE__ */ new Map();
+	for (const row of rows) {
+		const meta = taskMetaFromRow(row);
+		if (meta !== void 0) metas.set(meta.id, meta);
+	}
+	return metas;
+}
+/** Persist facade-only task facts inside bd's native metadata object under
+*  one namespaced top-level key. bd merges top-level metadata keys, so this
+*  does not rewrite unrelated metadata and never requires a whole-kv-store
+*  scan to find task state. */
+function writeTaskMeta(ctx, meta) {
+	const encoded = stableJson({ [TASK_METADATA_KEY]: meta });
+	const result = runBd(ctx, [
+		"update",
+		meta.id,
+		"--metadata",
+		encoded
+	]);
+	return result.code === 0 ? ok(true) : bdCommandFailure(result);
+}
+function readTaskMeta(ctx, id) {
+	const rows = collectRawRows(ctx, [id], false);
+	if (rows.status === "error") return rows;
+	return ok(rows.value.length === 0 ? void 0 : taskMetaFromRow(rows.value[0]));
+}
+function validTaskType(value) {
+	return typeof value === "string" && TASK_TYPES.has(value);
+}
+function validTaskStatus(value) {
+	return typeof value === "string" && TASK_STATUSES.has(value);
+}
+function validPriority(value) {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4;
+}
+function dependencyType(value) {
+	return stringValue(value);
+}
+function semanticEdge(issueId, dependency) {
+	const dependencyId = stringValue(property(dependency, "id"));
+	const type = dependencyType(property(dependency, "dependency_type"));
+	if (dependencyId === void 0 || type === void 0) return void 0;
+	if (type === "blocks") return {
+		from: dependencyId,
+		to: issueId,
+		type: "blocks"
+	};
+	if (type === "parent-child") return {
+		from: dependencyId,
+		to: issueId,
+		type: "parent"
+	};
+	if (RELATED_NATIVE_TYPES.has(type)) return {
+		from: issueId,
+		to: dependencyId,
+		type: "related"
+	};
+	if (type === "duplicates") return {
+		from: issueId,
+		to: dependencyId,
+		type: "duplicate"
+	};
+	if (type === "supersedes") return {
+		from: issueId,
+		to: dependencyId,
+		type: "supersedes"
+	};
+}
+function semanticDependentEdge(issueId, dependent) {
+	const dependentId = stringValue(property(dependent, "id"));
+	const type = dependencyType(property(dependent, "dependency_type"));
+	if (dependentId === void 0 || type === void 0) return void 0;
+	if (type === "blocks") return {
+		from: issueId,
+		to: dependentId,
+		type: "blocks"
+	};
+	if (type === "parent-child") return {
+		from: issueId,
+		to: dependentId,
+		type: "parent"
+	};
+	if (RELATED_NATIVE_TYPES.has(type)) return {
+		from: dependentId,
+		to: issueId,
+		type: "related"
+	};
+	if (type === "duplicates") return {
+		from: dependentId,
+		to: issueId,
+		type: "duplicate"
+	};
+	if (type === "supersedes") return {
+		from: dependentId,
+		to: issueId,
+		type: "supersedes"
+	};
+}
+function compareLinks(left, right) {
+	return compareUtf8(left.from, right.from) || compareUtf8(left.to, right.to) || compareUtf8(left.type, right.type);
+}
+function linkKey(link) {
+	return `${link.from}\0${link.to}\0${link.type}`;
+}
+const SHOW_BATCH_SIZE = 100;
+function collectRawBatch(ctx, ids, includeComments) {
+	const args = ["show", ...ids];
+	if (includeComments) args.push("--include-comments");
+	const shown = runBdJson(ctx, args);
+	if (shown.status === "error") return failureResult({
+		code: shown.error.code,
+		message: shown.error.message,
+		retryable: true
+	});
+	const rows = [];
+	for (const value of arrayValue(shown.value)) {
+		const row = objectValue(value);
+		const id = stringValue(property(row, "id"));
+		if (row !== void 0 && id !== void 0) rows.push({
+			row,
+			id
+		});
+	}
+	return ok(rows);
+}
+/** Fetch task rows in bounded bd invocations. Dependency-only scans can omit
+*  comments; facade task scans include them because notes are contract data. */
+function collectRawRows(ctx, ids, includeComments = true) {
+	const rows = [];
+	for (let offset = 0; offset < ids.length; offset += SHOW_BATCH_SIZE) {
+		const batch = collectRawBatch(ctx, ids.slice(offset, offset + SHOW_BATCH_SIZE), includeComments);
+		if (batch.status === "error") return batch;
+		rows.push(...batch.value);
+	}
+	return ok(rows);
+}
+function taskSummaries(ctx) {
+	const listed = runBdJson(ctx, [
+		"list",
+		"--all",
+		"--limit",
+		"0"
+	]);
+	if (listed.status === "error") return failureResult({
+		code: listed.error.code,
+		message: listed.error.message,
+		retryable: true
+	});
+	const rows = [];
+	for (const value of arrayValue(listed.value)) {
+		const id = stringValue(property(value, "id"));
+		const type = property(value, "issue_type");
+		if (id !== void 0 && validTaskType(type)) rows.push({ id });
+	}
+	rows.sort((left, right) => compareUtf8(left.id, right.id));
+	return ok(rows);
+}
+function edgeRows(rows) {
+	const edges = /* @__PURE__ */ new Map();
+	for (const raw of rows) for (const dependency of arrayValue(property(raw.row, "dependencies"))) {
+		const edge = semanticEdge(raw.id, dependency);
+		if (edge !== void 0) edges.set(linkKey(edge), edge);
+	}
+	return [...edges.values()].sort(compareLinks);
+}
+function noteActor(meta, noteId, author) {
+	return meta?.noteActors?.find((row) => row.id === noteId)?.actor ?? actorFromId("agent", author ?? "unknown");
+}
+function noteFields(comment) {
+	const id = stringValue(property(comment, "id"));
+	if (id === void 0) return void 0;
+	const body = stringValue(property(comment, "text"));
+	if (body === void 0) return void 0;
+	const at = stringValue(property(comment, "created_at"));
+	if (at === void 0) return void 0;
+	return {
+		id,
+		body,
+		at
+	};
+}
+function materializeNotes(row, meta) {
+	const notes = [];
+	for (const comment of arrayValue(property(row, "comments"))) {
+		const fields = noteFields(comment);
+		if (fields === void 0) continue;
+		notes.push({
+			id: fields.id,
+			actor: noteActor(meta, fields.id, stringValue(property(comment, "author"))),
+			at: fields.at,
+			body: fields.body
+		});
+	}
+	return notes;
+}
+function taskCoreFields(row) {
+	const title = stringValue(property(row, "title"));
+	if (title === void 0) return void 0;
+	const type = property(row, "issue_type");
+	if (!validTaskType(type)) return void 0;
+	const priority = property(row, "priority");
+	if (!validPriority(priority)) return void 0;
+	const status = property(row, "status");
+	if (!validTaskStatus(status)) return void 0;
+	const createdAt = stringValue(property(row, "created_at"));
+	if (createdAt === void 0) return void 0;
+	const updatedAt = stringValue(property(row, "updated_at"));
+	if (updatedAt === void 0) return void 0;
+	return {
+		title,
+		type,
+		priority,
+		status,
+		createdAt,
+		updatedAt
+	};
+}
+function taskLabels(row) {
+	return arrayValue(property(row, "labels")).filter((label) => typeof label === "string").sort(compareUtf8);
+}
+function addOptionalTaskFields(task, row, meta) {
+	const body = stringValue(property(row, "description"));
+	if (body !== void 0 && body !== "") task.body = body;
+	const deferUntil = stringValue(property(row, "defer_until"));
+	if (deferUntil !== void 0) task.deferUntil = deferUntil;
+	if (task.status === "closed" && meta?.resolution !== void 0) task.resolution = meta.resolution;
+}
+function materializeTask(raw, links, meta) {
+	const row = raw.row;
+	const core = taskCoreFields(row);
+	if (core === void 0) return void 0;
+	const assigneeId = stringValue(property(row, "assignee"));
+	const assignee = parseActor(meta?.assigneeActor, assigneeId);
+	const revision = stringValue(property(row, "revision")) ?? stableJson([raw.id, core.updatedAt]);
+	const task = {
+		id: raw.id,
+		revision,
+		title: core.title,
+		type: core.type,
+		priority: core.priority,
+		labels: taskLabels(row),
+		status: core.status,
+		createdAt: core.createdAt,
+		updatedAt: core.updatedAt,
+		links,
+		notes: materializeNotes(row, meta)
+	};
+	if (assignee !== void 0 && assigneeId !== void 0) task.assignee = assignee;
+	addOptionalTaskFields(task, row, meta);
+	return task;
+}
+function linksByTaskId(edges) {
+	const byId = /* @__PURE__ */ new Map();
+	for (const edge of edges) for (const endpoint of [edge.from, edge.to]) {
+		const existing = byId.get(endpoint) ?? [];
+		existing.push(edge);
+		byId.set(endpoint, existing);
+	}
+	return byId;
+}
+function materializeTasks(rows, edges, metas) {
+	const byId = linksByTaskId(edges);
+	const tasks = [];
+	for (const raw of rows) {
+		const task = materializeTask(raw, (byId.get(raw.id) ?? []).sort(compareLinks), metas.get(raw.id));
+		if (task !== void 0) tasks.push(task);
+	}
+	return tasks;
+}
+/** Read the full facade task set. Dependency edge direction is reconstructed
+*  from bd's dependent → dependency storage into BRO-71's explicit semantic
+*  direction; rows are then ordered by UTF-8 id bytes for deterministic output. */
+function scanBdTasks(ctx) {
+	const summaries = taskSummaries(ctx);
+	if (summaries.status === "error") return failureResult({
+		code: summaries.error.code,
+		message: summaries.error.message,
+		retryable: true
+	});
+	const rows = collectRawRows(ctx, summaries.value.map((row) => row.id));
+	if (rows.status === "error") return failureResult({
+		code: rows.error.code,
+		message: rows.error.message,
+		retryable: true
+	});
+	const metas = taskMetasFromRows(rows.value);
+	const edges = edgeRows(rows.value);
+	const tasks = materializeTasks(rows.value, edges, metas);
+	tasks.sort((left, right) => compareUtf8(left.id, right.id));
+	return ok({
+		tasks,
+		metas
+	});
+}
+/** Target one facade task without fetching every task's comments. Edges are
+*  reconstructed from bd dep-list queries in both directions, which also
+*  sees non-blocking relationship types omitted from list dependency counts. */
+function addIncidentEdges(edges, rows, edgeFor) {
+	for (const row of rows) {
+		const edge = edgeFor(row);
+		if (edge !== void 0) edges.set(linkKey(edge), edge);
+	}
+}
+function incidentEdges(id, dependencies, dependents) {
+	const edges = /* @__PURE__ */ new Map();
+	addIncidentEdges(edges, arrayValue(dependencies), (row) => semanticEdge(id, row));
+	addIncidentEdges(edges, arrayValue(dependents), (row) => semanticDependentEdge(id, row));
+	return [...edges.values()].sort(compareLinks);
+}
+function scanBdTaskNow(ctx, id) {
+	if (!need(taskSummaries(ctx)).some((row) => row.id === id)) return {
+		tasks: [],
+		metas: /* @__PURE__ */ new Map()
+	};
+	const targetRows = need(collectRawRows(ctx, [id], true));
+	const dependencies = need(runBdJson(ctx, [
+		"dep",
+		"list",
+		id
+	]));
+	const dependents = need(runBdJson(ctx, [
+		"dep",
+		"list",
+		id,
+		"--direction=up"
+	]));
+	const metas = taskMetasFromRows(targetRows);
+	return {
+		tasks: materializeTasks(targetRows, incidentEdges(id, dependencies, dependents), metas),
+		metas
+	};
+}
+function scanBdTask(ctx, id) {
+	return captureBackend(() => scanBdTaskNow(ctx, id));
+}
+function filterList(tasks, input) {
+	return tasks.filter((task) => input.status === void 0 || input.status.includes(task.status)).filter((task) => input.labels === void 0 || input.labels.every((label) => task.labels.includes(label))).filter((task) => input.assignee === void 0 || task.assignee?.id === input.assignee).slice(0, input.limit);
+}
+function blockersByTask(tasks) {
+	const blockers = /* @__PURE__ */ new Map();
+	for (const task of tasks) for (const edge of task.links) {
+		if (edge.type !== "blocks") continue;
+		const rows = blockers.get(edge.to) ?? [];
+		rows.push(edge.from);
+		blockers.set(edge.to, rows);
+	}
+	return blockers;
+}
+function transitiveBlockers(tasks, id) {
+	const blockers = blockersByTask(tasks);
+	const found = /* @__PURE__ */ new Set();
+	const visit = (current) => {
+		for (const blocker of blockers.get(current) ?? []) {
+			if (found.has(blocker)) continue;
+			found.add(blocker);
+			visit(blocker);
+		}
+	};
+	visit(id);
+	return [...found].sort(compareUtf8);
+}
+function unclosedBlockers(tasks, id) {
+	return transitiveBlockers(tasks, id).filter((blocker) => {
+		return tasks.find((row) => row.id === blocker)?.status !== "closed";
+	});
+}
+function nonDeferred(task, now) {
+	if (task.status === "deferred") return false;
+	return task.deferUntil === void 0 || Date.parse(task.deferUntil) <= now.getTime();
+}
+function readyTasks(tasks, input, now) {
+	return tasks.filter((task) => task.status !== "closed").filter((task) => nonDeferred(task, now)).filter((task) => input.actor === void 0 ? task.assignee === void 0 : task.assignee?.id === input.actor).filter((task) => unclosedBlockers(tasks, task.id).length === 0).slice(0, input.limit);
+}
+function uniqueTaskLinks(tasks) {
+	const rows = /* @__PURE__ */ new Map();
+	for (const task of tasks) for (const edge of task.links) rows.set(linkKey(edge), edge);
+	return [...rows.values()];
+}
+function pushDefined(rows, value) {
+	if (value !== void 0) rows.push(value);
+}
+function endpointNeighbor(edge, frontier, endpoint) {
+	const source = endpoint === "from" ? edge.from : edge.to;
+	const target = endpoint === "from" ? edge.to : edge.from;
+	return frontier.has(source) ? target : void 0;
+}
+function outgoingAllowed(direction) {
+	return direction !== "incoming";
+}
+function incomingAllowed(direction) {
+	return direction !== "outgoing";
+}
+function directedNeighbors(edge, frontier, direction) {
+	const neighbors = [];
+	if (outgoingAllowed(direction)) pushDefined(neighbors, endpointNeighbor(edge, frontier, "from"));
+	if (incomingAllowed(direction)) pushDefined(neighbors, endpointNeighbor(edge, frontier, "to"));
+	return neighbors;
+}
+function relatedNeighbors(edge, frontier) {
+	const neighbors = [];
+	pushDefined(neighbors, endpointNeighbor(edge, frontier, "from"));
+	pushDefined(neighbors, endpointNeighbor(edge, frontier, "to"));
+	return neighbors;
+}
+function neighborsForEdge(edge, frontier, direction) {
+	if (edge.type === "related") return relatedNeighbors(edge, frontier);
+	return directedNeighbors(edge, frontier, direction);
+}
+function neighborhoodStep(links, frontier, direction) {
+	const step = {
+		next: /* @__PURE__ */ new Set(),
+		edges: /* @__PURE__ */ new Map()
+	};
+	for (const edge of links) {
+		const neighbors = neighborsForEdge(edge, frontier, direction);
+		if (neighbors.length === 0) continue;
+		step.edges.set(linkKey(edge), edge);
+		for (const neighbor of neighbors) step.next.add(neighbor);
+	}
+	return step;
+}
+function acceptedNeighbor(node, nodes, origin) {
+	if (node === origin) return false;
+	return !nodes.has(node);
+}
+function dependencyNeighborhood(tasks, input) {
+	if (input.depth < 0) return failureResult({
+		code: "invalid",
+		message: "dependency depth must not be negative"
+	});
+	if (input.depth === 0) return ok({
+		nodes: [],
+		edges: []
+	});
+	const links = uniqueTaskLinks(tasks);
+	const nodes = /* @__PURE__ */ new Set();
+	const edges = /* @__PURE__ */ new Map();
+	let frontier = /* @__PURE__ */ new Set([input.id]);
+	for (let depth = 0; depth < input.depth; depth += 1) {
+		const step = neighborhoodStep(links, frontier, input.direction);
+		const next = /* @__PURE__ */ new Set();
+		for (const node of step.next) if (acceptedNeighbor(node, nodes, input.id)) next.add(node);
+		for (const [key, edge] of step.edges) edges.set(key, edge);
+		for (const node of next) nodes.add(node);
+		frontier = next;
+	}
+	return ok({
+		nodes: [...nodes].sort(compareUtf8),
+		edges: [...edges.values()].sort(compareLinks)
+	});
+}
+function createBdTaskQuery(ctx) {
+	const implementation = (input) => {
+		const scan = input.op === "get" ? scanBdTask(ctx, input.id) : scanBdTasks(ctx);
+		if (scan.status === "error") return failureResult({
+			code: scan.error.code,
+			message: scan.error.message,
+			retryable: true
+		});
+		if (input.op === "get") {
+			const task = scan.value.tasks.find((row) => row.id === input.id);
+			if (task === void 0) return failureResult({
+				code: "not_found",
+				message: "task was not found"
+			});
+			return ok({ items: [task] });
+		}
+		if (input.op === "list") return ok({ items: filterList(scan.value.tasks, input) });
+		if (input.op === "ready") return ok({ items: readyTasks(scan.value.tasks, input, ctx.now()) });
+		const neighborhood = dependencyNeighborhood(scan.value.tasks, input);
+		if (neighborhood.status === "error") return failureResult({
+			code: neighborhood.error.code,
+			message: neighborhood.error.message
+		});
+		return ok({ items: [neighborhood.value] });
+	};
+	return implementation;
+}
+function childrenByParent(tasks) {
+	const children = /* @__PURE__ */ new Map();
+	for (const task of tasks) for (const edge of task.links) {
+		if (edge.type !== "parent") continue;
+		const rows = children.get(edge.from) ?? [];
+		if (!rows.includes(edge.to)) rows.push(edge.to);
+		rows.sort(compareUtf8);
+		children.set(edge.from, rows);
+	}
+	return children;
+}
+function descendantsIncluding(tasks, root) {
+	const children = childrenByParent(tasks);
+	const found = /* @__PURE__ */ new Set([root]);
+	const visit = (id) => {
+		for (const child of children.get(id) ?? []) {
+			if (found.has(child)) continue;
+			found.add(child);
+			visit(child);
+		}
+	};
+	visit(root);
+	return found;
+}
+function rollupFor(tasks, ids) {
+	const rows = tasks.filter((task) => ids.has(task.id));
+	return {
+		total: rows.length,
+		closed: rows.filter((task) => task.status === "closed").length,
+		inProgress: rows.filter((task) => task.status === "in_progress").length,
+		blocked: rows.filter((task) => task.status !== "closed" && unclosedBlockers(tasks, task.id).length > 0).length
+	};
+}
+function projectNode(tasks, id, depth, seen) {
+	const subtree = descendantsIncluding(tasks, id);
+	const children = [];
+	if ((depth === void 0 || depth > 0) && !seen.has(id)) {
+		const nextSeen = new Set(seen);
+		nextSeen.add(id);
+		const childDepth = depth === void 0 ? void 0 : depth - 1;
+		for (const child of childrenByParent(tasks).get(id) ?? []) children.push(projectNode(tasks, child, childDepth, nextSeen));
+	}
+	return {
+		taskId: id,
+		children,
+		rollup: rollupFor(tasks, subtree)
+	};
+}
+function parentOf(task) {
+	return task.links.find((edge) => edge.type === "parent" && edge.to === task.id)?.from;
+}
+function graphNodes(tasks, input) {
+	if (input.root !== void 0) return descendantsIncluding(tasks, input.root);
+	if (input.ids !== void 0) return new Set(input.ids.filter((id) => tasks.some((task) => task.id === id)));
+	return new Set(tasks.map((task) => task.id));
+}
+function edgeWithin(edge, nodes) {
+	return nodes.has(edge.from) && nodes.has(edge.to);
+}
+function directedAdjacency(edges) {
+	const outgoing = /* @__PURE__ */ new Map();
+	for (const edge of edges.filter((row) => row.type !== "related")) {
+		const rows = outgoing.get(edge.from) ?? [];
+		rows.push(edge.to);
+		rows.sort(compareUtf8);
+		outgoing.set(edge.from, rows);
+	}
+	return outgoing;
+}
+/** Return deterministic witness cycles, not an exponential enumeration of
+*  every simple cycle. One depth-first traversal records the first witness
+*  for each back edge, so dense acyclic graphs stay linear in their edges. */
+function semanticCycles(edges) {
+	const outgoing = directedAdjacency(edges);
+	const state = /* @__PURE__ */ new Map();
+	const path = [];
+	const cycles = /* @__PURE__ */ new Map();
+	const recordCycle = (next) => {
+		const start = path.indexOf(next);
+		const cycle = [...path.slice(start), next];
+		cycles.set(cycle.join("\0"), cycle);
+	};
+	function inspectNeighbor(next) {
+		const nextState = state.get(next);
+		if (nextState === "active") recordCycle(next);
+		if (nextState === void 0) visit(next);
+	}
+	function visit(current) {
+		state.set(current, "active");
+		path.push(current);
+		for (const next of outgoing.get(current) ?? []) inspectNeighbor(next);
+		path.pop();
+		state.set(current, "done");
+	}
+	for (const node of [...outgoing.keys()].sort(compareUtf8)) if (!state.has(node)) visit(node);
+	return [...cycles.values()].sort((left, right) => compareUtf8(left.join("\0"), right.join("\0")));
+}
+function graphFor(tasks, input) {
+	const nodes = graphNodes(tasks, input);
+	const edges = [...new Map(tasks.flatMap((task) => task.links).filter((edge) => edgeWithin(edge, nodes)).map((edge) => [linkKey(edge), edge])).values()].sort(compareLinks);
+	return {
+		nodes: [...nodes].sort(compareUtf8),
+		edges,
+		cycles: semanticCycles(edges)
+	};
+}
+function blockedAnalysis(tasks, root, now) {
+	const visible = root === void 0 ? tasks : tasks.filter((task) => descendantsIncluding(tasks, root).has(task.id));
+	const children = childrenByParent(tasks);
+	return {
+		blocked: visible.filter((task) => task.status !== "closed").map((task) => ({
+			taskId: task.id,
+			blockedBy: unclosedBlockers(tasks, task.id)
+		})).filter((row) => row.blockedBy.length > 0).sort((left, right) => compareUtf8(left.taskId, right.taskId)),
+		actionable: visible.filter((task) => task.status !== "closed").filter((task) => nonDeferred(task, now)).filter((task) => (children.get(task.id) ?? []).length === 0).filter((task) => unclosedBlockers(tasks, task.id).length === 0).map((task) => task.id).sort(compareUtf8)
+	};
+}
+function createBdProjectQuery(ctx) {
+	const implementation = (input) => {
+		const scan = scanBdTasks(ctx);
+		if (scan.status === "error") return failureResult({
+			code: scan.error.code,
+			message: scan.error.message,
+			retryable: true
+		});
+		const tasks = scan.value.tasks;
+		if (input.op === "tree") return ok({ items: (input.root === void 0 ? tasks.filter((task) => parentOf(task) === void 0).map((task) => task.id) : [input.root]).map((root) => projectNode(tasks, root, input.depth, /* @__PURE__ */ new Set())) });
+		if (input.op === "rollup") return ok({ items: [rollupFor(tasks, descendantsIncluding(tasks, input.root))] });
+		if (input.op === "graph") return ok({ items: [graphFor(tasks, input)] });
+		return ok({ items: [blockedAnalysis(tasks, input.root, ctx.now())] });
+	};
+	return implementation;
+}
+// packages/core/src/bd-backend-coordinate.ts
+/**
+* bd-backend-coordinate — BRO-71 coordination commands backed by small
+* backend-private documents beneath the resolved .beads store. Facade semantics
+* (fencing tokens, terminal gates, CAS revisions, expiry) are enforced here
+* rather than being left as backend administration conventions. Gate, lease,
+* and state records are file-backed, so human/timer gate and claim/state
+* coordination also work before the issue database is initialized. Derived
+* task gates still query the locked task store when they are checked.
+*/
+const GATE_PREFIX = "bro.facade.coordinate.gate.";
+const LEASE_PREFIX = "bro.facade.coordinate.lease.";
+const MERGE_PREFIX = "bro.facade.coordinate.merge.";
+const STATE_DIRECTORY = "bro-facade/state";
+const GATE_DIRECTORY = "bro-facade/gates";
+const LEASE_DIRECTORY = "bro-facade/leases";
+const MAX_STATE_BYTES = 65536;
+const RFC3339_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/;
+const RFC3339_FRACTION = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+(?:Z|[+-]\d{2}:\d{2})$/;
+const GATE_KINDS = /* @__PURE__ */ new Set([
+	"human",
+	"timer",
+	"task"
+]);
+function auditCoordinate(ctx, input) {
+	need(appendAudit(ctx, {
+		action: `coordinate.${input.op}`,
+		objectKind: input.objectKind,
+		objectId: input.objectId,
+		actor: input.actor,
+		before: input.before,
+		after: input.after,
+		reason: input.reason
+	}));
+}
+function nowMs(ctx) {
+	return ctx.now().getTime();
+}
+function isoAt(ms) {
+	return new Date(ms).toISOString();
+}
+function requirePositiveTtl(ttlMs) {
+	if (!Number.isFinite(ttlMs)) throwBackend({
+		code: "invalid",
+		message: "lease ttlMs must be positive"
+	});
+	if (ttlMs <= 0) throwBackend({
+		code: "invalid",
+		message: "lease ttlMs must be positive"
+	});
+}
+function terminal(status) {
+	return status !== "pending";
+}
+function exactKeys(target, expected) {
+	const keys = Object.keys(target).sort(compareUtf8);
+	return keys.length === expected.length && keys.every((key, index) => key === expected.at(index));
+}
+function validRfc3339(value) {
+	if (!RFC3339_SECONDS.test(value) && !RFC3339_FRACTION.test(value)) return false;
+	return Number.isFinite(Date.parse(value));
+}
+function validTimerTarget(target) {
+	if (!exactKeys(target, ["notBefore"])) return false;
+	const notBefore = target.notBefore;
+	return typeof notBefore === "string" && validRfc3339(notBefore);
+}
+function validTaskTarget(target) {
+	if (!exactKeys(target, ["taskId"])) return false;
+	return typeof target.taskId === "string" && target.taskId !== "";
+}
+function validGateTarget(kind, target) {
+	return (/* @__PURE__ */ new Map([
+		["human", (row) => exactKeys(row, [])],
+		["timer", validTimerTarget],
+		["task", validTaskTarget]
+	])).get(kind)?.(target) ?? false;
+}
+function stringProperties(row, names) {
+	return names.every((name) => typeof property(row, name) === "string");
+}
+function validActorShape(value) {
+	const owner = objectValue(value);
+	return owner !== void 0 && stringProperties(owner, ["kind", "id"]);
+}
+function parseBackendDocument(text, label, valid) {
+	let value;
+	try {
+		value = JSON.parse(text);
+	} catch (error) {
+		throwBackend({
+			code: "unavailable",
+			message: `${label} row is malformed backend JSON: ${error instanceof Error ? error.message : String(error)}`
+		});
+	}
+	if (!valid(value)) throwBackend({
+		code: "unavailable",
+		message: `${label} row is malformed backend JSON`
+	});
+	return value;
+}
+function gateFileName(id) {
+	return `${createHash("sha256").update(`${GATE_PREFIX}\0${id}`, "utf8").digest("hex")}.json`;
+}
+const GATE_STATUSES = /* @__PURE__ */ new Set([
+	"pending",
+	"satisfied",
+	"failed",
+	"cancelled"
+]);
+function validGateShape(row, id) {
+	const target = property(row, "target");
+	return [
+		() => row.id === id,
+		() => GATE_KINDS.has(row.kind),
+		() => typeof row.createdAt === "string",
+		() => GATE_STATUSES.has(String(row.status)),
+		() => objectValue(target) !== void 0,
+		() => objectValue(target) !== void 0 && validGateTarget(row.kind, objectValue(target))
+	].every((valid) => valid());
+}
+function isStoredGate(value, id) {
+	const row = objectValue(value);
+	return row !== void 0 && validGateShape(row, id);
+}
+function parseGate(text, id) {
+	return parseBackendDocument(text, "gate", (value) => isStoredGate(value, id));
+}
+function readGate(ctx, id) {
+	const text = readBackendStorageText(ctx, {
+		directory: GATE_DIRECTORY,
+		fileName: gateFileName(id)
+	});
+	const gate = text === void 0 ? void 0 : parseGate(text, id);
+	if (gate === void 0) throwBackend({
+		code: "not_found",
+		message: "gate was not found"
+	});
+	return gate;
+}
+function writeGate(ctx, gate) {
+	writeBackendStorageText(ctx, {
+		directory: GATE_DIRECTORY,
+		fileName: gateFileName(gate.id),
+		content: stableJson(gate)
+	});
+}
+function createGateNow(ctx, input) {
+	if (!GATE_KINDS.has(input.kind)) throwBackend({
+		code: "unsupported",
+		message: "gate kind is not provided by this bd backend"
+	});
+	if (!validGateTarget(input.kind, input.target)) throwBackend({
+		code: "invalid",
+		message: "target does not match the fixed shape for this gate kind"
+	});
+	const gate = {
+		id: newBackendId("gate"),
+		kind: input.kind,
+		target: input.target,
+		status: "pending",
+		createdAt: ctx.now().toISOString()
+	};
+	writeGate(ctx, gate);
+	auditCoordinate(ctx, {
+		op: "gate.create",
+		objectKind: "gate",
+		objectId: gate.id,
+		actor: input.actor,
+		before: void 0,
+		after: gate
+	});
+	return gate;
+}
+function createGateNowResult(ctx, input) {
+	return captureBackend(() => createGateNow(ctx, input));
+}
+function createGate(ctx, input) {
+	const { idempotencyKey: _key, ...canonical } = input;
+	return idempotent(ctx, {
+		namespace: "coordinate.gate.create",
+		key: input.idempotencyKey,
+		input: canonical,
+		operation: () => createGateNowResult(ctx, input)
+	});
+}
+function taskGateClosed(ctx, taskId) {
+	const task = need(scanBdTasks(ctx)).tasks.find((row) => row.id === taskId);
+	if (task === void 0) throwBackend({
+		code: "not_found",
+		message: "gate task was not found"
+	});
+	return task.status === "closed";
+}
+function evaluateTimerGate(ctx, gate) {
+	const notBefore = stringValue(property(gate.target, "notBefore"));
+	if (notBefore === void 0) return gate;
+	if (Date.parse(notBefore) > nowMs(ctx)) return gate;
+	return {
+		...gate,
+		status: "satisfied"
+	};
+}
+function evaluateTaskGate(ctx, gate) {
+	const taskId = stringValue(property(gate.target, "taskId"));
+	if (taskId === void 0) throwBackend({
+		code: "invalid",
+		message: "task gate target has no taskId"
+	});
+	return taskGateClosed(ctx, taskId) ? {
+		...gate,
+		status: "satisfied"
+	} : gate;
+}
+function evaluateGate(ctx, gate) {
+	if (terminal(gate.status)) return gate;
+	if (gate.kind === "timer") return evaluateTimerGate(ctx, gate);
+	if (gate.kind === "task") return evaluateTaskGate(ctx, gate);
+	return gate;
+}
+function checkGateNow(ctx, input) {
+	const prior = readGate(ctx, input.id);
+	const evaluated = evaluateGate(ctx, prior);
+	if (evaluated.status === prior.status) return evaluated;
+	writeGate(ctx, evaluated);
+	auditCoordinate(ctx, {
+		op: "gate.check",
+		objectKind: "gate",
+		objectId: input.id,
+		actor: input.actor,
+		before: prior,
+		after: evaluated
+	});
+	return evaluated;
+}
+function assertTransitionAllowed(gate, op) {
+	if (terminal(gate.status)) throwBackend({
+		code: "conflict",
+		message: "gate is already terminal"
+	});
+	if (op === "gate.cancel") return;
+	if (gate.kind !== "human") throwBackend({
+		code: "invalid",
+		message: "this gate transition applies only to human gates"
+	});
+}
+function transitionStatus(op) {
+	return (/* @__PURE__ */ new Map([
+		["gate.satisfy", "satisfied"],
+		["gate.fail", "failed"],
+		["gate.cancel", "cancelled"]
+	])).get(op) ?? "cancelled";
+}
+function transitionGateNow(ctx, input) {
+	const prior = readGate(ctx, input.id);
+	assertTransitionAllowed(prior, input.op);
+	const detail = objectValue(prior.detail) ?? {};
+	const gate = {
+		...prior,
+		status: transitionStatus(input.op),
+		detail: input.reason === void 0 ? detail : {
+			...detail,
+			reason: input.reason
+		}
+	};
+	writeGate(ctx, gate);
+	auditCoordinate(ctx, {
+		op: input.op,
+		objectKind: "gate",
+		objectId: input.id,
+		actor: input.actor,
+		before: prior,
+		after: gate,
+		reason: input.reason
+	});
+	return gate;
+}
+function expired(lease, atMs) {
+	return Date.parse(lease.expiresAt) <= atMs;
+}
+function activeLease(lease, atMs) {
+	if (lease === void 0) return false;
+	if (lease.released === true) return false;
+	return !expired(lease, atMs);
+}
+function tokenAfter(lease) {
+	const current = lease === void 0 ? 0 : Number(lease.token);
+	return String(Number.isSafeInteger(current) ? current + 1 : 1);
+}
+function newLease(input) {
+	return {
+		key: input.key,
+		owner: input.actor,
+		token: input.token,
+		acquiredAt: isoAt(input.atMs),
+		expiresAt: isoAt(input.atMs + input.ttlMs)
+	};
+}
+function sameFencingToken(left, right) {
+	const leftDigest = createHash("sha256").update(left, "utf8").digest();
+	const rightDigest = createHash("sha256").update(right, "utf8").digest();
+	return timingSafeEqual(leftDigest, rightDigest);
+}
+function leaseMatches(lease, actor, token) {
+	if (!sameFencingToken(lease.token, token)) return false;
+	if (lease.owner.kind !== actor.kind) return false;
+	return lease.owner.id === actor.id;
+}
+const NORMAL_LEASE_SPACE = {
+	prefix: LEASE_PREFIX,
+	objectKind: "lease",
+	op: "lease"
+};
+const MERGE_LEASE_SPACE = {
+	prefix: MERGE_PREFIX,
+	objectKind: "merge_slot",
+	op: "merge"
+};
+function leaseFileName(space, key) {
+	return `${createHash("sha256").update(`${space.prefix}\0${key}`, "utf8").digest("hex")}.json`;
+}
+function validLeaseShape(row, key) {
+	return [
+		() => row.key === key,
+		() => stringProperties(row, [
+			"token",
+			"acquiredAt",
+			"expiresAt"
+		]),
+		() => validActorShape(row.owner)
+	].every((valid) => valid());
+}
+function isStoredLease(value, key) {
+	const row = objectValue(value);
+	return row !== void 0 && validLeaseShape(row, key);
+}
+function parseLease(text, key) {
+	return parseBackendDocument(text, "lease", (value) => isStoredLease(value, key));
+}
+function readLeaseRow(ctx, key, space) {
+	const text = readBackendStorageText(ctx, {
+		directory: LEASE_DIRECTORY,
+		fileName: leaseFileName(space, key)
+	});
+	return text === void 0 ? void 0 : parseLease(text, key);
+}
+function requireLeaseRow(ctx, key, space) {
+	const lease = readLeaseRow(ctx, key, space);
+	if (lease === void 0) throwBackend({
+		code: "not_found",
+		message: "lease was not found"
+	});
+	return lease;
+}
+function writeLease(ctx, lease, space) {
+	writeBackendStorageText(ctx, {
+		directory: LEASE_DIRECTORY,
+		fileName: leaseFileName(space, lease.key),
+		content: stableJson(lease)
+	});
+}
+function leaseAudit(input) {
+	return {
+		op: `${input.space.op}.${input.op}`,
+		objectKind: input.space.objectKind,
+		objectId: input.key,
+		actor: input.actor,
+		before: input.before,
+		after: input.after,
+		reason: input.reason
+	};
+}
+function auditLease(ctx, input) {
+	auditCoordinate(ctx, leaseAudit(input));
+}
+function acquireLeaseNow(ctx, input, space) {
+	requirePositiveTtl(input.ttlMs);
+	const prior = readLeaseRow(ctx, input.key, space);
+	if (activeLease(prior, nowMs(ctx))) throwBackend({
+		code: "conflict",
+		message: "lease is active"
+	});
+	const lease = { ...newLease({
+		key: input.key,
+		actor: input.actor,
+		ttlMs: input.ttlMs,
+		token: tokenAfter(prior),
+		atMs: nowMs(ctx)
+	}) };
+	writeLease(ctx, lease, space);
+	auditLease(ctx, {
+		space,
+		op: "acquire",
+		key: input.key,
+		actor: input.actor,
+		before: prior,
+		after: lease
+	});
+	return lease;
+}
+function assertUsableLease(lease, input, atMs) {
+	if (!activeLease(lease, atMs)) throwBackend({
+		code: "conflict",
+		message: "lease owner or token does not match"
+	});
+	if (!leaseMatches(lease, input.actor, input.token)) throwBackend({
+		code: "conflict",
+		message: "lease owner or token does not match"
+	});
+}
+function heartbeatLeaseNow(ctx, input, space) {
+	requirePositiveTtl(input.ttlMs);
+	const prior = requireLeaseRow(ctx, input.key, space);
+	assertUsableLease(prior, input, nowMs(ctx));
+	const lease = {
+		...prior,
+		expiresAt: isoAt(nowMs(ctx) + input.ttlMs)
+	};
+	writeLease(ctx, lease, space);
+	auditLease(ctx, {
+		space,
+		op: "heartbeat",
+		key: input.key,
+		actor: input.actor,
+		before: prior,
+		after: lease
+	});
+	return lease;
+}
+function releaseLeaseNow(ctx, input, space) {
+	const prior = requireLeaseRow(ctx, input.key, space);
+	if (prior.released === true || !leaseMatches(prior, input.actor, input.token)) throwBackend({
+		code: "conflict",
+		message: "lease owner or token does not match"
+	});
+	const lease = {
+		...prior,
+		released: true
+	};
+	writeLease(ctx, lease, space);
+	auditLease(ctx, {
+		space,
+		op: "release",
+		key: input.key,
+		actor: input.actor,
+		before: prior,
+		after: lease
+	});
+}
+function reclaimLeaseNow(ctx, input) {
+	requirePositiveTtl(input.ttlMs);
+	const prior = requireLeaseRow(ctx, input.key, NORMAL_LEASE_SPACE);
+	if (prior.released === true) throwBackend({
+		code: "conflict",
+		message: "lease has not expired"
+	});
+	if (!expired(prior, nowMs(ctx))) throwBackend({
+		code: "conflict",
+		message: "lease has not expired"
+	});
+	const lease = {
+		...newLease({
+			key: input.key,
+			actor: input.actor,
+			ttlMs: input.ttlMs,
+			token: tokenAfter(prior),
+			atMs: nowMs(ctx)
+		}),
+		reclaimEvidence: input.evidence
+	};
+	writeLease(ctx, lease, NORMAL_LEASE_SPACE);
+	auditLease(ctx, {
+		space: NORMAL_LEASE_SPACE,
+		op: "reclaim",
+		key: input.key,
+		actor: input.actor,
+		before: prior,
+		after: lease,
+		reason: input.evidence
+	});
+	return lease;
+}
+function statePairId(ref) {
+	return stableJson([ref.dimension, ref.key]);
+}
+function stateFileName(ref) {
+	return `${createHash("sha256").update(statePairId(ref), "utf8").digest("hex")}.json`;
+}
+function validRevision(value) {
+	if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) return false;
+	const numeric = Number(value);
+	return numeric < Number.MAX_SAFE_INTEGER && Number.isSafeInteger(numeric) && String(numeric) === value;
+}
+function validStateShape(row, ref) {
+	return [
+		() => row.dimension === ref.dimension,
+		() => row.key === ref.key,
+		() => validRevision(row.revision),
+		() => Object.hasOwn(row, "value") && jsonData(row.value)
+	].every((valid) => valid());
+}
+function isStoredState(value, ref) {
+	const row = objectValue(value);
+	return row !== void 0 && validStateShape(row, ref);
+}
+function parseState(text, ref) {
+	return parseBackendDocument(text, "state", (value) => isStoredState(value, ref));
+}
+function readState(ctx, ref) {
+	const text = readBackendStorageText(ctx, {
+		directory: STATE_DIRECTORY,
+		fileName: stateFileName(ref)
+	});
+	return text === void 0 ? void 0 : parseState(text, ref);
+}
+function requireState(ctx, ref) {
+	const state = readState(ctx, ref);
+	if (state === void 0) throwBackend({
+		code: "not_found",
+		message: "state row was not found"
+	});
+	return state;
+}
+function stateRevisionAfter(state) {
+	const current = state === void 0 ? 0 : Number(state.revision);
+	return String(Number.isSafeInteger(current) ? current + 1 : 1);
+}
+function validateStateValue(value) {
+	if (!jsonData(value)) throwBackend({
+		code: "invalid",
+		message: "state value must be JSON data"
+	});
+	if (jsonBytes(value) > MAX_STATE_BYTES) throwBackend({
+		code: "invalid",
+		message: `state value exceeds ${MAX_STATE_BYTES} canonical bytes`
+	});
+}
+function validateStateBase(prior, input) {
+	if (input.baseRevision === void 0) return;
+	if (prior === void 0) throwBackend({
+		code: "not_found",
+		message: "state row was not found"
+	});
+	if (prior.revision !== input.baseRevision) throwBackend({
+		code: "conflict.revision",
+		message: "state revision does not match baseRevision"
+	});
+}
+function putStateNow(ctx, input) {
+	validateStateValue(input.value);
+	const prior = readState(ctx, {
+		dimension: input.dimension,
+		key: input.key
+	});
+	validateStateBase(prior, input);
+	const state = {
+		dimension: input.dimension,
+		key: input.key,
+		value: input.value,
+		revision: stateRevisionAfter(prior)
+	};
+	writeBackendStorageText(ctx, {
+		directory: STATE_DIRECTORY,
+		fileName: stateFileName({
+			dimension: input.dimension,
+			key: input.key
+		}),
+		content: stableJson(state)
+	});
+	auditCoordinate(ctx, {
+		op: "state.put",
+		objectKind: "state",
+		objectId: statePairId({
+			dimension: input.dimension,
+			key: input.key
+		}),
+		actor: input.actor,
+		before: prior,
+		after: state
+	});
+	return { revision: state.revision };
+}
+function mergeLeaseValue(lease, lane) {
+	return {
+		...lease,
+		lane
+	};
+}
+function mergeInput(input) {
+	return {
+		key: input.lane,
+		ttlMs: input.ttlMs,
+		actor: input.actor
+	};
+}
+function mergeHeartbeatInput(input) {
+	return {
+		key: input.lane,
+		token: input.token,
+		ttlMs: input.ttlMs,
+		actor: input.actor
+	};
+}
+function wrap(operation) {
+	return captureBackend(operation);
+}
+const COORDINATE_HANDLERS = /* @__PURE__ */ new Map([
+	["capabilities", () => ok({
+		gateKinds: [...GATE_KINDS],
+		maxStateBytes: MAX_STATE_BYTES
+	})],
+	["gate.create", (ctx, input) => createGate(ctx, input)],
+	["gate.check", (ctx, input) => wrap(() => checkGateNow(ctx, input))],
+	["gate.satisfy", (ctx, input) => wrap(() => transitionGateNow(ctx, input))],
+	["gate.fail", (ctx, input) => wrap(() => transitionGateNow(ctx, input))],
+	["gate.cancel", (ctx, input) => wrap(() => transitionGateNow(ctx, input))],
+	["lease.acquire", (ctx, input) => wrap(() => acquireLeaseNow(ctx, input, NORMAL_LEASE_SPACE))],
+	["lease.heartbeat", (ctx, input) => wrap(() => heartbeatLeaseNow(ctx, input, NORMAL_LEASE_SPACE))],
+	["lease.release", (ctx, input) => wrap(() => {
+		const row = input;
+		releaseLeaseNow(ctx, row, NORMAL_LEASE_SPACE);
+		return {
+			key: row.key,
+			released: true
+		};
+	})],
+	["lease.reclaim", (ctx, input) => wrap(() => reclaimLeaseNow(ctx, input))],
+	["merge.acquire", (ctx, input) => wrap(() => {
+		const row = input;
+		return mergeLeaseValue(acquireLeaseNow(ctx, mergeInput(row), MERGE_LEASE_SPACE), row.lane);
+	})],
+	["merge.heartbeat", (ctx, input) => wrap(() => {
+		const row = input;
+		return mergeLeaseValue(heartbeatLeaseNow(ctx, mergeHeartbeatInput(row), MERGE_LEASE_SPACE), row.lane);
+	})],
+	["merge.release", (ctx, input) => wrap(() => {
+		const row = input;
+		releaseLeaseNow(ctx, {
+			key: row.lane,
+			token: row.token,
+			actor: row.actor
+		}, MERGE_LEASE_SPACE);
+		return {
+			lane: row.lane,
+			released: true
+		};
+	})],
+	["state.get", (ctx, input) => wrap(() => {
+		const row = input;
+		const state = requireState(ctx, {
+			dimension: row.dimension,
+			key: row.key
+		});
+		return {
+			value: state.value,
+			revision: state.revision
+		};
+	})],
+	["state.put", (ctx, input) => wrap(() => putStateNow(ctx, input))]
+]);
+function createBdCoordinateCommand(ctx) {
+	const implementation = (input) => {
+		const handler = COORDINATE_HANDLERS.get(input.op);
+		if (handler === void 0) throwBackend({
+			code: "unsupported",
+			message: "coordinate operation is unsupported"
+		});
+		return lockedBackendMutation(ctx, () => handler(ctx, input));
+	};
+	return implementation;
+}
+// packages/core/src/bd-backend-memory.ts
+/**
+* bd-backend-memory — BRO-71 memory write/query implementation. Small
+* sequence/key indexes live in namespaced bd kv rows, while record payloads
+* are operator-private sequence-addressed files so recall and large content
+* never depend on one oversized or unbounded bd value. bd's own flat string
+* memory surface cannot carry the facade's revision, scope, tag, or tombstone
+* semantics.
+*/
+const MEMORY_RECORD_DIRECTORY = "bro-facade/memory";
+const MEMORY_SEQUENCE_KEY = "bro.facade.memory.sequence";
+const MEMORY_KEY_INDEX_PREFIX = "bro.facade.memory.key.";
+const INDEXED_MEMORY_SCOPES = [
+	"project",
+	"local",
+	"session"
+];
+const MEMORY_KINDS = /* @__PURE__ */ new Set([
+	"note",
+	"kv",
+	"episode",
+	"lesson"
+]);
+function isMemoryRecord(value) {
+	return typeof property(value, "id") === "string" && typeof property(value, "revision") === "string" && MEMORY_KINDS.has(String(property(value, "kind"))) && typeof property(value, "content") === "string" && Array.isArray(property(value, "tags")) && typeof property(value, "scope") === "string" && typeof property(value, "createdAt") === "string" && typeof property(value, "updatedAt") === "string";
+}
+function memoryHighWater(ctx) {
+	const stored = need(kvGetJson(ctx, MEMORY_SEQUENCE_KEY));
+	if (stored === void 0) return 0;
+	if (typeof stored !== "number") throwBackend({
+		code: "unavailable",
+		message: "memory sequence counter is malformed"
+	});
+	if (!Number.isSafeInteger(stored)) throwBackend({
+		code: "unavailable",
+		message: "memory sequence counter is malformed"
+	});
+	if (stored < 0) throwBackend({
+		code: "unavailable",
+		message: "memory sequence counter is malformed"
+	});
+	return stored;
+}
+function nextMemoryId(ctx) {
+	const sequence = memoryHighWater(ctx) + 1;
+	need(kvSetJson(ctx, MEMORY_SEQUENCE_KEY, sequence));
+	return `memory-${sequence}`;
+}
+function memoryRecordSequence(id) {
+	const match = /^memory-([1-9][0-9]*)$/.exec(id);
+	if (match === null) return void 0;
+	const sequence = Number(match[1]);
+	return Number.isSafeInteger(sequence) ? sequence : void 0;
+}
+function memoryRecordFileName(sequence) {
+	return `${String(sequence).padStart(20, "0")}.json`;
+}
+function malformedMemoryRecord(detail = "expected a memory record") {
+	throwBackend({
+		code: "unavailable",
+		message: `memory record is malformed backend JSON: ${detail}`
+	});
+}
+function parseMemoryRecord(text, id) {
+	let value;
+	try {
+		value = JSON.parse(text);
+	} catch (error) {
+		malformedMemoryRecord(error instanceof Error ? error.message : String(error));
+	}
+	if (!isMemoryRecord(value) || value.id !== id) malformedMemoryRecord();
+	return value;
+}
+function readRecord(ctx, id) {
+	const sequence = memoryRecordSequence(id);
+	if (sequence === void 0) return void 0;
+	const text = readBackendStorageText(ctx, {
+		directory: MEMORY_RECORD_DIRECTORY,
+		fileName: memoryRecordFileName(sequence)
+	});
+	return text === void 0 ? void 0 : parseMemoryRecord(text, id);
+}
+function memoryRows(ctx) {
+	const rows = [];
+	const highWater = memoryHighWater(ctx);
+	for (let sequence = 1; sequence <= highWater; sequence += 1) {
+		const record = readRecord(ctx, `memory-${sequence}`);
+		if (record !== void 0) rows.push(record);
+	}
+	return rows;
+}
+function writeRecord(ctx, record) {
+	const sequence = memoryRecordSequence(record.id);
+	if (sequence === void 0) throwBackend({
+		code: "unavailable",
+		message: "memory record has a malformed backend id"
+	});
+	writeBackendStorageText(ctx, {
+		directory: MEMORY_RECORD_DIRECTORY,
+		fileName: memoryRecordFileName(sequence),
+		content: stableJson(record)
+	});
+}
+function auditMemory(ctx, input) {
+	need(appendAudit(ctx, {
+		action: `memory.${input.op}`,
+		objectKind: "memory",
+		objectId: input.record.id,
+		actor: input.actor,
+		before: input.before,
+		after: input.record,
+		reason: input.reason
+	}));
+}
+function revisionAfter(revision) {
+	const current = revision === void 0 ? 0 : Number(revision);
+	return String(Number.isSafeInteger(current) ? current + 1 : 1);
+}
+function memoryKeyIndexKey(scope, key) {
+	const digest = createHash("sha256").update(stableJson([scope, key]), "utf8").digest("hex");
+	return `${MEMORY_KEY_INDEX_PREFIX}${digest}`;
+}
+function keyedRecord(ctx, scope, key) {
+	const indexed = need(kvGetJson(ctx, memoryKeyIndexKey(scope, key)));
+	if (indexed === void 0) return void 0;
+	if (typeof indexed !== "string") throwBackend({
+		code: "unavailable",
+		message: "memory key index is malformed"
+	});
+	const record = readRecord(ctx, indexed);
+	if (record === void 0) throwBackend({
+		code: "unavailable",
+		message: "memory key index is dangling"
+	});
+	if (record.scope !== scope) throwBackend({
+		code: "unavailable",
+		message: "memory key index is dangling"
+	});
+	if (record.key !== key) throwBackend({
+		code: "unavailable",
+		message: "memory key index is dangling"
+	});
+	return record;
+}
+function writeKeyIndex(ctx, record) {
+	if (record.key === void 0) return;
+	need(kvSetJson(ctx, memoryKeyIndexKey(record.scope, record.key), record.id));
+}
+function validateBaseRevision(existing, input) {
+	if (input.baseRevision === void 0) return;
+	if (existing === void 0) throwBackend({
+		code: "not_found",
+		message: "memory key was not found in the requested scope"
+	});
+	if (existing.revision !== input.baseRevision) throwBackend({
+		code: "conflict.revision",
+		message: "memory record revision does not match baseRevision"
+	});
+}
+function requireSupportedScope(scope) {
+	if (scope !== "global") return;
+	throwBackend({
+		code: "unsupported",
+		message: "bd embedded stealth stores have no portable cross-project global kv database; global memory is unsupported rather than silently project-local"
+	});
+}
+function rememberNow(ctx, input) {
+	requireSupportedScope(input.scope);
+	const now = ctx.now().toISOString();
+	const existing = input.key === void 0 ? void 0 : keyedRecord(ctx, input.scope, input.key);
+	validateBaseRevision(existing, input);
+	const record = {
+		id: existing?.id ?? nextMemoryId(ctx),
+		revision: revisionAfter(existing?.revision),
+		kind: input.kind,
+		content: input.content,
+		tags: [...input.tags ?? []].sort(compareUtf8),
+		scope: input.scope,
+		createdAt: existing?.createdAt ?? now,
+		updatedAt: now
+	};
+	if (input.key !== void 0) record.key = input.key;
+	writeRecord(ctx, record);
+	writeKeyIndex(ctx, record);
+	auditMemory(ctx, {
+		op: "remember",
+		record,
+		actor: input.actor,
+		before: existing
+	});
+	return record;
+}
+function rememberNowResult(ctx, input) {
+	return captureBackend(() => rememberNow(ctx, input));
+}
+function remember(ctx, input) {
+	const { idempotencyKey: _key, ...canonical } = input;
+	return idempotent(ctx, {
+		namespace: "memory.remember",
+		key: input.idempotencyKey,
+		input: canonical,
+		operation: () => rememberNowResult(ctx, input)
+	});
+}
+function forgetNow(ctx, input) {
+	const before = readRecord(ctx, input.id);
+	if (before === void 0) throwBackend({
+		code: "not_found",
+		message: "memory record was not found"
+	});
+	if (before.forgottenAt !== void 0) return before;
+	const now = ctx.now().toISOString();
+	const record = {
+		...before,
+		revision: revisionAfter(before.revision),
+		updatedAt: now,
+		forgottenAt: now
+	};
+	writeRecord(ctx, record);
+	auditMemory(ctx, {
+		op: "forget",
+		record,
+		actor: input.actor,
+		before,
+		reason: input.reason
+	});
+	return record;
+}
+function forget(ctx, input) {
+	return captureBackend(() => forgetNow(ctx, input));
+}
+function createBdMemoryWrite(ctx) {
+	const handlers = /* @__PURE__ */ new Map([["remember", (input) => remember(ctx, input)], ["forget", (input) => forget(ctx, input)]]);
+	const implementation = (input) => {
+		const handler = handlers.get(input.op);
+		if (handler === void 0) return captureBackend(() => throwBackend({
+			code: "invalid",
+			message: "unknown memory write operation"
+		}));
+		return lockedBackendMutation(ctx, () => handler(input));
+	};
+	return implementation;
+}
+function visible(record, includeForgotten) {
+	return includeForgotten === true || record.forgottenAt === void 0;
+}
+function recallOrdered(rows) {
+	return [...rows].sort((left, right) => {
+		if (left.updatedAt === right.updatedAt) return compareUtf8(left.id, right.id);
+		return compareUtf8(right.updatedAt, left.updatedAt);
+	});
+}
+function substringHit(record, needle) {
+	const folded = needle.toLowerCase();
+	return [
+		record.key ?? "",
+		record.content,
+		...record.tags
+	].some((value) => value.toLowerCase().includes(folded));
+}
+function recall(rows, input) {
+	if (input.match === "semantic") throwBackend({
+		code: "unsupported",
+		message: "bd kv memory provides deterministic substring recall only"
+	});
+	return recallOrdered(rows.filter((row) => visible(row, input.includeForgotten)).filter((row) => input.scope === void 0 || row.scope === input.scope).filter((row) => input.kinds === void 0 || input.kinds.includes(row.kind)).filter((row) => input.tags === void 0 || input.tags.every((tag) => row.tags.includes(tag))).filter((row) => substringHit(row, input.text))).slice(0, input.limit);
+}
+function getRecord(ctx, input) {
+	const record = readRecord(ctx, input.id);
+	return record !== void 0 && visible(record, input.includeForgotten) ? [record] : [];
+}
+function getKeyedRecords(ctx, input) {
+	const scopes = input.scope === void 0 ? INDEXED_MEMORY_SCOPES : [input.scope];
+	const rows = [];
+	for (const scope of scopes) {
+		const record = keyedRecord(ctx, scope, input.key);
+		if (record !== void 0 && visible(record, input.includeForgotten)) rows.push(record);
+	}
+	return rows;
+}
+function queryHandler(input) {
+	return (/* @__PURE__ */ new Map([
+		["get", (ctx, query) => getRecord(ctx, query)],
+		["get-key", (ctx, query) => getKeyedRecords(ctx, query)],
+		["recall", (ctx, query) => recall(memoryRows(ctx), query)]
+	])).get(input.op);
+}
+function createBdMemoryQuery(ctx) {
+	const implementation = (input) => captureBackend(() => {
+		const handler = queryHandler(input);
+		if (handler === void 0) throwBackend({
+			code: "invalid",
+			message: "unknown memory query operation"
+		});
+		if ("scope" in input) requireSupportedScope(input.scope);
+		return { items: handler(ctx, input) };
+	});
+	return implementation;
+}
+// packages/core/src/bd-backend-task-command.ts
+function requireScan(ctx) {
+	return need(scanBdTasks(ctx));
+}
+function requireTaskScan(ctx, id) {
+	const scan = requireScan(ctx);
+	const task = scan.tasks.find((row) => row.id === id);
+	if (task === void 0) throwBackend({
+		code: "not_found",
+		message: "task was not found"
+	});
+	return {
+		scan,
+		task
+	};
+}
+function auditTask(ctx, input) {
+	need(appendAudit(ctx, {
+		action: `task.${input.op}`,
+		objectKind: "task",
+		objectId: input.id,
+		actor: input.actor,
+		before: input.before,
+		after: input.after,
+		reason: input.reason
+	}));
+}
+function finishMutation(ctx, input) {
+	const after = requireTaskScan(ctx, input.id).task;
+	auditTask(ctx, {
+		...input,
+		after
+	});
+	return after;
+}
+function performNativeMutation(ctx, input) {
+	runBdOrThrow(ctx, input.args);
+	input.metadata?.();
+	return finishMutation(ctx, input);
+}
+function mutateTaskMeta(ctx, id, mutation) {
+	const meta = need(readTaskMeta(ctx, id)) ?? {
+		id,
+		noteActors: []
+	};
+	mutation(meta);
+	need(writeTaskMeta(ctx, meta));
+}
+function idempotently(ctx, namespace, input, operation) {
+	const { idempotencyKey: _key, ...canonical } = input;
+	return idempotent(ctx, {
+		namespace,
+		key: input.idempotencyKey,
+		input: canonical,
+		operation: () => captureBackend(operation)
+	});
+}
+function runBdOrThrow(ctx, args) {
+	const result = runBd(ctx, args);
+	if (result.code === 0) return;
+	need(bdCommandFailure(result));
+}
+function createArgs(task) {
+	const args = [
+		"create",
+		"--title",
+		task.title,
+		"--type",
+		task.type ?? "task",
+		"--priority",
+		String(task.priority ?? 2)
+	];
+	if (task.body !== void 0) args.push("--description", task.body);
+	if (task.parent !== void 0) args.push("--parent", task.parent);
+	if (task.deferUntil !== void 0) args.push("--defer", task.deferUntil);
+	return args;
+}
+function parseCreatedId(output) {
+	return stringValue(property(output, "id"));
+}
+function parseCreatedJson(output) {
+	try {
+		return JSON.parse(output);
+	} catch {
+		throwBackend({
+			code: "unavailable",
+			message: "bd create returned malformed JSON"
+		});
+	}
+}
+function setLabels(ctx, id, labels) {
+	if (labels.length === 0) return;
+	const args = ["update", id];
+	for (const label of labels) args.push("--add-label", label);
+	runBdOrThrow(ctx, args);
+}
+function requireExistingParent(ctx, parent) {
+	if (!requireScan(ctx).tasks.some((task) => task.id === parent)) throwBackend({
+		code: "not_found",
+		message: "parent task was not found"
+	});
+}
+function executeCreate(ctx, input) {
+	const created = runBd(ctx, [
+		...createArgs(input.task),
+		"--actor",
+		input.actor.id,
+		"--json"
+	]);
+	if (created.code !== 0) need(bdCommandFailure(created));
+	const id = parseCreatedId(parseCreatedJson(created.out));
+	if (id === void 0) throwBackend({
+		code: "unavailable",
+		message: "bd create returned no task id"
+	});
+	return id;
+}
+function createTaskDirect(ctx, input) {
+	if (input.task.title === "") throwBackend({
+		code: "invalid",
+		message: "task title must not be empty"
+	});
+	if (input.task.parent !== void 0) requireExistingParent(ctx, input.task.parent);
+	const id = executeCreate(ctx, input);
+	setLabels(ctx, id, input.task.labels ?? []);
+	return finishMutation(ctx, {
+		op: "create",
+		id,
+		actor: input.actor,
+		before: void 0
+	});
+}
+function labelPatchArgs(labels) {
+	if (labels.length === 0) return ["--set-labels", ""];
+	return labels.flatMap((label) => ["--set-labels", label]);
+}
+function patchScalar(value) {
+	if (value === void 0) return "";
+	return typeof value === "string" ? value : JSON.stringify(value);
+}
+const PATCH_ENCODERS = [
+	{
+		key: "title",
+		encode: (value) => ["--title", patchScalar(value)]
+	},
+	{
+		key: "body",
+		encode: (value) => [
+			"--description",
+			value === null ? "" : patchScalar(value),
+			"--allow-empty-description"
+		]
+	},
+	{
+		key: "type",
+		encode: (value) => ["--type", patchScalar(value)]
+	},
+	{
+		key: "priority",
+		encode: (value) => ["--priority", patchScalar(value)]
+	},
+	{
+		key: "parent",
+		encode: (value) => ["--parent", value === null ? "" : patchScalar(value)]
+	},
+	{
+		key: "deferUntil",
+		encode: (value) => ["--defer", value === null ? "" : patchScalar(value)]
+	},
+	{
+		key: "labels",
+		encode: (value) => labelPatchArgs(value)
+	}
+];
+function patchArgs(patch) {
+	const args = [];
+	for (const encoder of PATCH_ENCODERS) {
+		const value = patch[encoder.key];
+		if (value !== void 0) args.push(...encoder.encode(value));
+	}
+	return args;
+}
+function validateParentPatch(scan, input) {
+	const parent = input.patch.parent;
+	if (parent === void 0 || parent === null) return;
+	if (!scan.tasks.some((task) => task.id === parent)) throwBackend({
+		code: "not_found",
+		message: "parent task was not found"
+	});
+	validateLinkShape(scan, {
+		from: parent,
+		to: input.id,
+		type: "parent"
+	}, true);
+}
+function validateRevision(before, input) {
+	if (before.revision === input.baseRevision) return;
+	throwBackend({
+		code: "conflict.revision",
+		message: "task revision does not match baseRevision"
+	});
+}
+function updateTaskNow(ctx, input) {
+	const found = requireTaskScan(ctx, input.id);
+	validateRevision(found.task, input);
+	validateParentPatch(found.scan, input);
+	const args = patchArgs(input.patch);
+	if (args.length === 0) return found.task;
+	runBdOrThrow(ctx, [
+		"update",
+		input.id,
+		...args,
+		"--actor",
+		input.actor.id
+	]);
+	return finishMutation(ctx, {
+		op: "update",
+		id: input.id,
+		actor: input.actor,
+		before: found.task
+	});
+}
+function sameActor(left, right) {
+	return left?.kind === right.kind && left.id === right.id;
+}
+function writeAssigneeMeta(ctx, id, actor) {
+	mutateTaskMeta(ctx, id, (meta) => {
+		if (actor === void 0) delete meta.assigneeActor;
+		else meta.assigneeActor = actor;
+	});
+}
+function alreadyClaimedBy(task, actor) {
+	return task.status === "in_progress" && sameActor(task.assignee, actor);
+}
+function validateClaim(before, input) {
+	if (before.status !== "open") throwBackend({
+		code: "conflict.claimed",
+		message: "task is not open"
+	});
+	if (before.assignee !== void 0) throwBackend({
+		code: "conflict.claimed",
+		message: "task is already assigned"
+	});
+}
+function claimTaskNow(ctx, input) {
+	const before = requireTaskScan(ctx, input.id).task;
+	if (alreadyClaimedBy(before, input.actor)) return before;
+	validateClaim(before, input);
+	return performNativeMutation(ctx, {
+		op: "claim",
+		id: input.id,
+		actor: input.actor,
+		before,
+		args: [
+			"update",
+			input.id,
+			"--claim",
+			"--actor",
+			input.actor.id
+		],
+		metadata: () => {
+			writeAssigneeMeta(ctx, input.id, input.actor);
+		}
+	});
+}
+function releaseTaskNow(ctx, input) {
+	const before = requireTaskScan(ctx, input.id).task;
+	if (!sameActor(before.assignee, input.actor)) throwBackend({
+		code: "conflict",
+		message: "task is not assigned to this actor"
+	});
+	return performNativeMutation(ctx, {
+		op: "release",
+		id: input.id,
+		actor: input.actor,
+		before,
+		args: [
+			"unclaim",
+			input.id,
+			"--if-assignee",
+			input.actor.id,
+			"--actor",
+			input.actor.id
+		],
+		metadata: () => {
+			writeAssigneeMeta(ctx, input.id, void 0);
+		}
+	});
+}
+function writeResolutionMeta(ctx, id, resolution) {
+	mutateTaskMeta(ctx, id, (meta) => {
+		if (resolution === void 0) delete meta.resolution;
+		else meta.resolution = resolution;
+	});
+}
+function reopenTaskNow(ctx, input) {
+	const before = requireTaskScan(ctx, input.id).task;
+	if (before.status !== "closed") return before;
+	return performNativeMutation(ctx, {
+		op: "reopen",
+		id: input.id,
+		actor: input.actor,
+		before,
+		args: [
+			"reopen",
+			input.id,
+			"--actor",
+			input.actor.id
+		],
+		metadata: () => {
+			writeResolutionMeta(ctx, input.id, void 0);
+		}
+	});
+}
+function closeTaskDirect(ctx, input) {
+	const before = requireTaskScan(ctx, input.id).task;
+	if (before.status === "closed" && before.resolution === input.resolution) return before;
+	if (before.status === "closed") throwBackend({
+		code: "conflict",
+		message: "task is already closed with a different resolution"
+	});
+	return performNativeMutation(ctx, {
+		op: "close",
+		id: input.id,
+		actor: input.actor,
+		before,
+		reason: input.resolution,
+		args: [
+			"close",
+			input.id,
+			"--force",
+			"--reason",
+			input.resolution,
+			"--actor",
+			input.actor.id
+		],
+		metadata: () => {
+			writeResolutionMeta(ctx, input.id, input.resolution);
+		}
+	});
+}
+function rememberNoteActor(ctx, taskId, noteId, actor) {
+	mutateTaskMeta(ctx, taskId, (meta) => {
+		const rows = (meta.noteActors ?? []).filter((row) => row.id !== noteId);
+		rows.push({
+			id: noteId,
+			actor
+		});
+		meta.noteActors = rows;
+	});
+}
+function latestCommentId(ctx, taskId) {
+	return stringValue(property(arrayValue(property(need(collectRawRows(ctx, [taskId]))[0]?.row, "comments")).at(-1), "id"));
+}
+function rememberLatestNoteActor(ctx, input) {
+	const noteId = latestCommentId(ctx, input.id);
+	if (noteId !== void 0) rememberNoteActor(ctx, input.id, noteId, input.actor);
+}
+function commentTaskDirect(ctx, input) {
+	const before = requireTaskScan(ctx, input.id).task;
+	return performNativeMutation(ctx, {
+		op: "comment",
+		id: input.id,
+		actor: input.actor,
+		before,
+		args: [
+			"comment",
+			input.id,
+			input.body,
+			"--actor",
+			input.actor.id
+		],
+		metadata: () => {
+			rememberLatestNoteActor(ctx, input);
+		}
+	});
+}
+function storageEdge(link) {
+	if (link.type === "duplicate") return {
+		issue: link.from,
+		dependsOn: link.to
+	};
+	if (link.type === "supersedes" || link.type === "related") return {
+		issue: link.from,
+		dependsOn: link.to
+	};
+	return {
+		issue: link.to,
+		dependsOn: link.from
+	};
+}
+function storageType(type) {
+	if (type === "parent") return "parent-child";
+	if (type === "related") return "related";
+	if (type === "duplicate") return "duplicates";
+	return type;
+}
+function hasEdge(scan, link) {
+	return scan.tasks.some((task) => task.links.some((existing) => linkKey(existing) === linkKey(link)));
+}
+function samePair(edge, link) {
+	if (edge.from === link.from && edge.to === link.to) return true;
+	return edge.from === link.to && edge.to === link.from;
+}
+function pairEdges(scan, link) {
+	const rows = /* @__PURE__ */ new Map();
+	for (const task of scan.tasks) for (const edge of task.links) if (samePair(edge, link)) rows.set(linkKey(edge), edge);
+	return [...rows.values()];
+}
+function endpointExists(scan, id) {
+	return scan.tasks.some((task) => task.id === id);
+}
+function endpointsExist(scan, link) {
+	return endpointExists(scan, link.from) && endpointExists(scan, link.to);
+}
+function dedupeScanLinks(scan) {
+	const rows = /* @__PURE__ */ new Map();
+	for (const task of scan.tasks) for (const edge of task.links) rows.set(linkKey(edge), edge);
+	return [...rows.values()];
+}
+function withoutCurrentParent(scan, child) {
+	return dedupeScanLinks(scan).filter((edge) => !(edge.type === "parent" && edge.to === child));
+}
+function reachesOnType(edges, start, target, type) {
+	const outgoing = /* @__PURE__ */ new Map();
+	for (const edge of edges) {
+		if (edge.type !== type) continue;
+		const rows = outgoing.get(edge.from) ?? [];
+		rows.push(edge.to);
+		outgoing.set(edge.from, rows);
+	}
+	const seen = /* @__PURE__ */ new Set();
+	const visit = (current) => {
+		if (current === target) return true;
+		if (seen.has(current)) return false;
+		seen.add(current);
+		return (outgoing.get(current) ?? []).some((next) => visit(next));
+	};
+	return visit(start);
+}
+function cyclicGraphType(type) {
+	return type === "blocks" || type === "parent" || type === "supersedes";
+}
+function hasIncomingParent(edges, child) {
+	return edges.some((edge) => edge.type === "parent" && edge.to === child);
+}
+function validateSingleParent(edges, link, replacing) {
+	if (link.type !== "parent") return;
+	if (replacing) return;
+	if (!hasIncomingParent(edges, link.to)) return;
+	throwBackend({
+		code: "invalid.parent",
+		message: "task already has a parent"
+	});
+}
+function validateLinkShape(scan, link, replaceExistingParent) {
+	if (!cyclicGraphType(link.type)) return;
+	const edges = replaceExistingParent ? withoutCurrentParent(scan, link.to) : dedupeScanLinks(scan);
+	if (link.from === link.to) throwBackend({
+		code: "invalid.cycle",
+		message: "task link would create a cycle"
+	});
+	if (reachesOnType(edges, link.to, link.from, link.type)) throwBackend({
+		code: "invalid.cycle",
+		message: "task link would create a cycle"
+	});
+	validateSingleParent(edges, link, replaceExistingParent);
+}
+function requireLinkEndpoints(scan, link) {
+	if (!endpointsExist(scan, link)) throwBackend({
+		code: "not_found",
+		message: "task link endpoint was not found"
+	});
+	const before = scan.tasks.find((task) => task.id === link.from);
+	if (before === void 0) throwBackend({
+		code: "not_found",
+		message: "task link endpoint was not found"
+	});
+	return before;
+}
+function validateLinkPair(scan, input) {
+	if (input.op !== "link") return;
+	if (pairEdges(scan, input.link).filter((edge) => edge.type !== input.link.type).length > 0) throwBackend({
+		code: "conflict",
+		message: "bd stores at most one edge type for a task pair"
+	});
+	validateLinkShape(scan, input.link, false);
+}
+function linkArgs(input) {
+	const edge = storageEdge(input.link);
+	if (input.op === "unlink") return [
+		"dep",
+		"remove",
+		edge.issue,
+		edge.dependsOn
+	];
+	return [
+		"dep",
+		"add",
+		edge.issue,
+		edge.dependsOn,
+		"--type",
+		storageType(input.link.type)
+	];
+}
+function unchangedLink(input, already, before) {
+	if (input.op === "link" && already) return before;
+	if (input.op === "unlink" && !already) return before;
+}
+function runLinkChange(ctx, input, before) {
+	const changed = runBd(ctx, [
+		...linkArgs(input),
+		"--actor",
+		input.actor.id
+	]);
+	if (changed.code === 0) return void 0;
+	if (input.op === "unlink" && changed.err.toLowerCase().includes("not found")) return before;
+	need(bdCommandFailure(changed));
+}
+function linkTaskNow(ctx, input) {
+	const scan = requireScan(ctx);
+	const before = requireLinkEndpoints(scan, input.link);
+	const unchanged = unchangedLink(input, hasEdge(scan, input.link), before);
+	if (unchanged !== void 0) return unchanged;
+	validateLinkPair(scan, input);
+	const missingUnlink = runLinkChange(ctx, input, before);
+	if (missingUnlink !== void 0) return missingUnlink;
+	return finishMutation(ctx, {
+		op: input.op,
+		id: input.link.from,
+		actor: input.actor,
+		before
+	});
+}
+function deleteTaskNow(ctx, input) {
+	const before = requireScan(ctx).tasks.find((task) => task.id === input.id);
+	if (before === void 0) return { id: input.id };
+	runBdOrThrow(ctx, [
+		"delete",
+		input.id,
+		"--force",
+		"--actor",
+		input.actor.id
+	]);
+	auditTask(ctx, {
+		op: "delete",
+		id: input.id,
+		actor: input.actor,
+		before,
+		after: { id: input.id }
+	});
+	return { id: input.id };
+}
+function wrapTask(operation) {
+	return captureBackend(operation);
+}
+function mutationEntries(ctx) {
+	return [
+		["create", (input) => idempotently(ctx, "task.create", input, () => createTaskDirect(ctx, input))],
+		["update", (input) => wrapTask(() => updateTaskNow(ctx, input))],
+		["claim", (input) => wrapTask(() => claimTaskNow(ctx, input))],
+		["release", (input) => wrapTask(() => releaseTaskNow(ctx, input))]
+	];
+}
+function lifecycleEntries(ctx) {
+	return [
+		["reopen", (input) => wrapTask(() => reopenTaskNow(ctx, input))],
+		["delete", (input) => wrapTask(() => deleteTaskNow(ctx, input))],
+		["close", (input) => idempotently(ctx, "task.close", input, () => closeTaskDirect(ctx, input))],
+		["comment", (input) => idempotently(ctx, "task.comment", input, () => commentTaskDirect(ctx, input))]
+	];
+}
+function linkEntries(ctx) {
+	return [["link", (input) => wrapTask(() => linkTaskNow(ctx, input))], ["unlink", (input) => wrapTask(() => linkTaskNow(ctx, input))]];
+}
+function commandMap(ctx) {
+	return new Map([
+		...mutationEntries(ctx),
+		...lifecycleEntries(ctx),
+		...linkEntries(ctx)
+	]);
+}
+function createBdTaskCommand(ctx) {
+	const handlers = commandMap(ctx);
+	const implementation = (input) => {
+		const handler = handlers.get(input.op);
+		return handler === void 0 ? failureResult({
+			code: "invalid",
+			message: "unknown task command operation"
+		}) : lockedBackendMutation(ctx, () => handler(input));
+	};
+	return implementation;
+}
+// packages/core/src/bd-backend-workflow.ts
+/**
+* bd-backend-workflow — BRO-71 workflow instances backed by bd kv metadata
+* plus real bd tasks for created work. bd formulas are intentionally not
+* parsed: `bro.workflow/v1` is the normalized contract, and bd is the backing
+* work store behind it.
+*/
+const INSTANCE_DIRECTORY = "bro-facade/workflow";
+function stripInstance(row) {
+	return {
+		id: row.id,
+		templateName: row.templateName,
+		templateHash: row.templateHash,
+		variables: row.variables,
+		status: row.status,
+		nodes: structuredClone(row.nodes)
+	};
+}
+function instanceFileName(id) {
+	return `${createHash("sha256").update(id, "utf8").digest("hex")}.json`;
+}
+function malformedWorkflow(detail = "expected a workflow instance") {
+	throwBackend({
+		code: "unavailable",
+		message: `workflow instance is malformed backend JSON: ${detail}`
+	});
+}
+function validStoredWorkflow(row, id) {
+	if (typeof row !== "object") return false;
+	if (row === null) return false;
+	return property(row, "id") === id;
+}
+function parseStoredInstance(text, id) {
+	let row;
+	try {
+		row = JSON.parse(text);
+	} catch (error) {
+		malformedWorkflow(error instanceof Error ? error.message : String(error));
+	}
+	if (!validStoredWorkflow(row, id)) malformedWorkflow();
+	return row;
+}
+function writeInstance(ctx, row) {
+	writeBackendStorageText(ctx, {
+		directory: INSTANCE_DIRECTORY,
+		fileName: instanceFileName(row.id),
+		content: stableJson(row)
+	});
+}
+function readStoredInstance(ctx, id) {
+	const text = readBackendStorageText(ctx, {
+		directory: INSTANCE_DIRECTORY,
+		fileName: instanceFileName(id)
+	});
+	return text === void 0 ? void 0 : parseStoredInstance(text, id);
+}
+function requireInstance(ctx, id) {
+	const row = readStoredInstance(ctx, id);
+	if (row === void 0) throwBackend({
+		code: "not_found",
+		message: "workflow instance was not found"
+	});
+	return row;
+}
+function auditWorkflow(ctx, input) {
+	need(appendAudit(ctx, {
+		action: `workflow.${input.op}`,
+		objectKind: "workflow",
+		objectId: input.row.id,
+		actor: input.actor,
+		before: input.before,
+		after: stripInstance(input.row),
+		reason: input.reason
+	}));
+}
+function validVariableValue(type, value) {
+	if (type === "string") return typeof value === "string";
+	if (type === "number") return typeof value === "number" && Number.isFinite(value);
+	if (type === "boolean") return typeof value === "boolean";
+	return false;
+}
+function validateUnknownVariables(definitions, input) {
+	for (const key of Object.keys(input)) if (!definitions.has(key)) throwBackend({
+		code: "invalid",
+		message: "unknown workflow variable"
+	});
+}
+function validateVariable(key, definition, input) {
+	const value = Object.hasOwn(input, key) ? property(input, key) : definition.default;
+	if (value === void 0) {
+		if (definition.required) throwBackend({
+			code: "invalid",
+			message: "missing required workflow variable"
+		});
+		return;
+	}
+	if (!validVariableValue(definition.type, value)) throwBackend({
+		code: "invalid",
+		message: "workflow variable has the wrong type"
+	});
+	return value;
+}
+function validateVariables(template, input) {
+	const definitions = new Map(Object.entries(template.variables));
+	validateUnknownVariables(definitions, input);
+	const values = /* @__PURE__ */ new Map();
+	for (const [key, definition] of definitions.entries()) {
+		const value = validateVariable(key, definition, input);
+		if (value !== void 0) values.set(key, value);
+	}
+	return Object.fromEntries(values);
+}
+function dependencyCycle(nodes) {
+	const outgoing = new Map(nodes.map((node) => [node.key, node.dependsOn]));
+	const visiting = /* @__PURE__ */ new Set();
+	const done = /* @__PURE__ */ new Set();
+	const visit = (key) => {
+		if (done.has(key)) return false;
+		if (visiting.has(key)) return true;
+		visiting.add(key);
+		for (const next of outgoing.get(key) ?? []) if (visit(next)) return true;
+		visiting.delete(key);
+		done.add(key);
+		return false;
+	};
+	return nodes.some((node) => visit(node.key));
+}
+function validateNodeKeys(template) {
+	const keys = /* @__PURE__ */ new Set();
+	for (const node of template.nodes) {
+		if (node.key === "") throwBackend({
+			code: "invalid",
+			message: "workflow node keys must not be empty"
+		});
+		if (keys.has(node.key)) throwBackend({
+			code: "invalid",
+			message: "duplicate workflow node key"
+		});
+		keys.add(node.key);
+	}
+	return keys;
+}
+function validateDependencyKeys(template, keys) {
+	for (const node of template.nodes) for (const dependency of node.dependsOn) if (!keys.has(dependency)) throwBackend({
+		code: "invalid",
+		message: "workflow node depends on an unknown key"
+	});
+}
+function validateShape(template) {
+	if (template.format !== "bro.workflow/v1") throwBackend({
+		code: "invalid",
+		message: "workflow template format must be bro.workflow/v1"
+	});
+	if (template.name === "") throwBackend({
+		code: "invalid",
+		message: "workflow template name must not be empty"
+	});
+	validateDependencyKeys(template, validateNodeKeys(template));
+	if (dependencyCycle(template.nodes)) throwBackend({
+		code: "invalid",
+		message: "workflow dependency graph contains a cycle"
+	});
+}
+function interpolationValue(values, name) {
+	const value = values.get(name);
+	if (value === void 0) throwBackend({
+		code: "invalid",
+		message: "unknown interpolation variable"
+	});
+	return typeof value === "string" ? value : JSON.stringify(value);
+}
+function interpolateText(text, values) {
+	let output = "";
+	let index = 0;
+	while (index < text.length) {
+		if (text.startsWith(String.raw`\{{`, index)) {
+			output += "{{";
+			index += 3;
+			continue;
+		}
+		if (!text.startsWith("{{", index)) {
+			output += text.charAt(index);
+			index += 1;
+			continue;
+		}
+		const end = text.indexOf("}}", index + 2);
+		if (end < 0) throwBackend({
+			code: "invalid",
+			message: "unterminated workflow interpolation marker"
+		});
+		output += interpolationValue(values, text.slice(index + 2, end));
+		index = end + 2;
+	}
+	return output;
+}
+function interpolateNode(node, values) {
+	const title = interpolateText(node.title, values);
+	const body = node.body === void 0 ? void 0 : interpolateText(node.body, values);
+	const labels = (node.labels ?? []).map((label) => interpolateText(label, values));
+	return {
+		...node,
+		title,
+		body,
+		labels
+	};
+}
+function templateHash(template) {
+	const canonical = canonicalInput(template);
+	if (canonical === void 0) throwBackend({
+		code: "invalid",
+		message: "workflow template is not JSON data"
+	});
+	return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+function prepareTemplate(template, input) {
+	validateShape(template);
+	const variables = validateVariables(template, input);
+	const values = new Map(Object.entries(variables));
+	const nodes = template.nodes.map((node) => interpolateNode(node, values));
+	return {
+		template: {
+			...template,
+			name: interpolateText(template.name, values),
+			nodes
+		},
+		variables,
+		hash: templateHash(template)
+	};
+}
+function workRef(id) {
+	return {
+		backend: "bd",
+		id,
+		kind: "task"
+	};
+}
+function createWorkflowTask(runtime, node, instanceId, actor) {
+	const task = {
+		title: node.title,
+		type: node.type,
+		priority: node.priority,
+		labels: node.labels
+	};
+	if (node.body !== void 0) task.body = node.body;
+	return need(runtime.port.create(task, actor, `workflow:${instanceId}:${node.key}`));
+}
+function requireNodePair(row, nodeKey) {
+	const node = row.nodes.find((candidate) => candidate.key === nodeKey);
+	const templateNode = row.template.nodes.find((candidate) => candidate.key === nodeKey);
+	if (node === void 0 || templateNode === void 0) throwBackend({
+		code: "unavailable",
+		message: "workflow node is missing"
+	});
+	return {
+		node,
+		templateNode
+	};
+}
+function linkDependency(runtime, row, node, dependencyKey) {
+	const dependency = row.nodes.find((candidate) => candidate.key === dependencyKey);
+	if (dependency?.work === void 0 || node.node.work === void 0) throwBackend({
+		code: "unavailable",
+		message: "workflow dependency has no created work"
+	});
+	need(runtime.port.link({
+		from: dependency.work.id,
+		to: node.node.work.id,
+		type: "blocks"
+	}, row.createdBy));
+}
+function addDependencyEdges(runtime, row, node) {
+	for (const dependencyKey of node.templateNode.dependsOn) linkDependency(runtime, row, node, dependencyKey);
+}
+function createNodeWork(runtime, row, nodeKey) {
+	const pair = requireNodePair(row, nodeKey);
+	const created = createWorkflowTask(runtime, pair.templateNode, row.id, row.createdBy);
+	pair.node.work = workRef(created.id);
+	pair.node.state = "created";
+	addDependencyEdges(runtime, row, pair);
+	writeInstance(runtime.ctx, row);
+}
+function refreshClosedNodes(port, row) {
+	let changed = false;
+	for (const node of row.nodes) {
+		if (node.state !== "created" || node.work === void 0) continue;
+		if (need(port.get(node.work.id))?.status !== "closed") continue;
+		node.state = "closed";
+		changed = true;
+	}
+	return changed;
+}
+function dependenciesClosed(row, templateNode) {
+	return templateNode.dependsOn.every((key) => row.nodes.find((node) => node.key === key)?.state === "closed");
+}
+function nodeEligible(row, templateNode) {
+	if (row.nodes.find((candidate) => candidate.key === templateNode.key)?.state !== "pending") return false;
+	return dependenciesClosed(row, templateNode);
+}
+function createEligibleNodes(runtime, row) {
+	let changed = false;
+	let progressed = true;
+	while (progressed) {
+		progressed = false;
+		for (const templateNode of row.template.nodes) {
+			if (!nodeEligible(row, templateNode)) continue;
+			createNodeWork(runtime, row, templateNode.key);
+			changed = true;
+			progressed = true;
+		}
+	}
+	return changed;
+}
+function finishStatus(row) {
+	if (row.status === "cancelled") return;
+	row.status = row.nodes.every((node) => node.state === "closed" || node.state === "cancelled") ? "complete" : "running";
+}
+function reconcile(runtime, row) {
+	const before = JSON.stringify(row.nodes);
+	let changed = refreshClosedNodes(runtime.port, row);
+	if (row.status !== "cancelled") {
+		changed = createEligibleNodes(runtime, row) || changed;
+		finishStatus(row);
+	}
+	writeInstance(runtime.ctx, row);
+	return {
+		row,
+		changed: changed || before !== JSON.stringify(row.nodes)
+	};
+}
+function initialWorkflowRow(prepared, id, createdBy) {
+	return {
+		id,
+		createdBy,
+		templateName: prepared.template.name,
+		templateHash: prepared.hash,
+		variables: prepared.variables,
+		status: "running",
+		nodes: prepared.template.nodes.map((node) => ({
+			key: node.key,
+			state: "pending"
+		})),
+		template: prepared.template
+	};
+}
+const WORKFLOW_TASK_TYPES = /* @__PURE__ */ new Set([
+	"task",
+	"bug",
+	"feature",
+	"epic",
+	"chore"
+]);
+function validWorkflowPriority(value) {
+	return Number.isInteger(value) && value >= 0 && value <= 4;
+}
+function validateNodeWorkShape(node) {
+	if (node.title === "") throwBackend({
+		code: "invalid",
+		message: "workflow node title must not be empty"
+	});
+	if (node.type !== void 0 && !WORKFLOW_TASK_TYPES.has(node.type)) throwBackend({
+		code: "invalid",
+		message: "workflow node has invalid type"
+	});
+	if (node.priority !== void 0 && !validWorkflowPriority(node.priority)) throwBackend({
+		code: "invalid",
+		message: "workflow node has invalid priority"
+	});
+}
+function validatePreparedNodes(template) {
+	for (const node of template.nodes) validateNodeWorkShape(node);
+}
+function stableInstanceId(input) {
+	const { idempotencyKey, ...canonical } = input;
+	const encoded = canonicalInput({
+		idempotencyKey,
+		input: canonical
+	});
+	if (encoded === void 0) throwBackend({
+		code: "invalid",
+		message: "workflow instantiate input is not JSON data"
+	});
+	return `workflow-${createHash("sha256").update(encoded, "utf8").digest("hex")}`;
+}
+function createInitialFrontier(runtime, row) {
+	for (const templateNode of row.template.nodes) {
+		const node = row.nodes.find((candidate) => candidate.key === templateNode.key);
+		if (templateNode.dependsOn.length === 0 && node?.state === "pending") createNodeWork(runtime, row, templateNode.key);
+	}
+}
+function instantiationChanged(before, after) {
+	if (before === void 0) return true;
+	return stableJson(before) !== stableJson(after);
+}
+function instantiateNow(runtime, input) {
+	if (input.template === void 0) throwBackend({
+		code: "unsupported",
+		message: "bd workflow templateRef is backend-local and no reference installer is part of BRO-71"
+	});
+	const prepared = prepareTemplate(input.template, input.variables);
+	validatePreparedNodes(prepared.template);
+	const id = stableInstanceId(input);
+	const existing = readStoredInstance(runtime.ctx, id);
+	const before = existing === void 0 ? void 0 : stripInstance(existing);
+	const row = existing ?? initialWorkflowRow(prepared, id, input.actor);
+	if (existing === void 0) writeInstance(runtime.ctx, row);
+	createInitialFrontier(runtime, row);
+	finishStatus(row);
+	writeInstance(runtime.ctx, row);
+	const after = stripInstance(row);
+	if (instantiationChanged(before, after)) auditWorkflow(runtime.ctx, {
+		op: "instantiate",
+		actor: input.actor,
+		before,
+		row
+	});
+	return after;
+}
+function instantiate(runtime, input) {
+	const { idempotencyKey: _key, ...canonical } = input;
+	return idempotent(runtime.ctx, {
+		namespace: "workflow.instantiate",
+		key: input.idempotencyKey,
+		input: canonical,
+		operation: () => captureBackend(() => instantiateNow(runtime, input))
+	});
+}
+function statusNow(runtime, input) {
+	const row = requireInstance(runtime.ctx, input.instance);
+	const before = stripInstance(row);
+	const reconciled = reconcile(runtime, row);
+	if (reconciled.changed) auditWorkflow(runtime.ctx, {
+		op: "status",
+		actor: input.actor,
+		before,
+		row: reconciled.row
+	});
+	return stripInstance(reconciled.row);
+}
+function cancelPendingNodes(row) {
+	if (row.status === "cancelled") return;
+	row.status = "cancelled";
+	for (const node of row.nodes) if (node.state === "pending") node.state = "cancelled";
+}
+function cancelNow(runtime, input) {
+	const row = requireInstance(runtime.ctx, input.instance);
+	const before = stripInstance(row);
+	const reconciled = reconcile(runtime, row);
+	cancelPendingNodes(reconciled.row);
+	writeInstance(runtime.ctx, reconciled.row);
+	auditWorkflow(runtime.ctx, {
+		op: "cancel",
+		actor: input.actor,
+		before,
+		row: reconciled.row,
+		reason: input.reason
+	});
+	return stripInstance(reconciled.row);
+}
+function wrapWorkflow(operation) {
+	return captureBackend(operation);
+}
+function createBdWorkflowCommand(ctx, port) {
+	const handlers = /* @__PURE__ */ new Map([
+		["instantiate", (input) => instantiate({
+			ctx,
+			port
+		}, input)],
+		["status", (input) => wrapWorkflow(() => statusNow({
+			ctx,
+			port
+		}, input))],
+		["cancel", (input) => wrapWorkflow(() => cancelNow({
+			ctx,
+			port
+		}, input))]
+	]);
+	const implementation = (input) => {
+		const handler = handlers.get(input.op);
+		if (handler === void 0) return captureBackend(() => throwBackend({
+			code: "invalid",
+			message: "unknown workflow command operation"
+		}));
+		return lockedBackendMutation(ctx, () => handler(input));
+	};
+	return implementation;
+}
+// packages/core/src/bd-backend.ts
+/**
+* bd-backend — BRO-71's reference backend implementation.
+*
+* The backend fills the bd-implementable work slots behind the facade
+* contracts. It is not a rewire of existing CLI commands: callers receive
+* typed implementation functions selected at setup time, while this module's
+* only backend-selection input is the already-resolved bd store location.
+* `coordinate.events` is deliberately absent from the implementation facts:
+* that slot is for event observers, not for the mutating backend itself.
+*/
+const BD_BACKEND_PLUGIN_REF = "@broject/bd-backend";
+Object.freeze([
+	{
+		slot: "task.command",
+		semver: "^1"
+	},
+	{
+		slot: "task.query",
+		semver: "^1"
+	},
+	{
+		slot: "project.query",
+		semver: "^1"
+	},
+	{
+		slot: "coordinate.command",
+		semver: "^1"
+	},
+	{
+		slot: "workflow.command",
+		semver: "^1"
+	},
+	{
+		slot: "memory.write",
+		semver: "^1"
+	},
+	{
+		slot: "memory.query",
+		semver: "^1"
+	},
+	{
+		slot: "audit.query",
+		semver: "^1"
+	}
+]);
+function resolvedStore(options) {
+	if (options.beadsDir !== void 0) return options.beadsDir;
+	const resolved = beadsDir(options.cwd ?? process.cwd());
+	if (resolved === null) throw new Error("bd backend requires a resolved .beads store; pass beadsDir explicitly");
+	return resolved;
+}
+function taskPort(taskCommand, taskQuery) {
+	return {
+		create: (task, actor, idempotencyKey) => taskCommand({
+			op: "create",
+			task,
+			actor,
+			idempotencyKey
+		}),
+		link: (link, actor) => taskCommand({
+			op: "link",
+			link,
+			actor
+		}),
+		get: (id) => {
+			const result = taskQuery({
+				op: "get",
+				id
+			});
+			if (result.status === "error") {
+				if (result.error.code === "not_found") return {
+					status: "ok",
+					value: void 0
+				};
+				return result;
+			}
+			return {
+				status: "ok",
+				value: result.value.items[0]
+			};
+		}
+	};
+}
+/** Create the typed slot implementations for one resolved bd store. No slot
+*  lookup happens here: setup chooses where each implementation is active,
+*  and the returned functions are just the implementation-boundary handlers. */
+function createBdBackend(options) {
+	const ctx = createBdBackendContext({
+		beadsDir: resolvedStore(options),
+		timeoutMs: options.timeoutMs,
+		now: options.now
+	});
+	const taskCommand = createBdTaskCommand(ctx);
+	const taskQuery = createBdTaskQuery(ctx);
+	return {
+		taskCommand,
+		taskQuery,
+		projectQuery: createBdProjectQuery(ctx),
+		coordinateCommand: createBdCoordinateCommand(ctx),
+		workflowCommand: createBdWorkflowCommand(ctx, taskPort(taskCommand, taskQuery)),
+		memoryWrite: createBdMemoryWrite(ctx),
+		memoryQuery: createBdMemoryQuery(ctx),
+		auditQuery: createBdAuditQuery(ctx)
+	};
+}
+// packages/core/src/bro-lock.ts
+/**
+* bro-lock — the `bro.lock` artifact of BRO-63 §bro.lock contents.
+*
+* The lockfile is UTF-8 JSON at `<repo>/.bro/bro.lock` (or
+* `~/.local/state/bro/bro.lock` outside any repository). It is not
+* hand-edited — any modification is re-resolution — and it is written
+* all-or-nothing: the new lockfile goes to a temporary file in the same
+* directory and is atomically renamed into place, so a setup that fails
+* at any step leaves the previous lockfile untouched.
+*
+* Determinism (spec §Setup-time resolution algorithm): the same plugin
+* set, config, and registry state must produce a byte-identical
+* `bro.lock` with exactly one exemption — `generatedAt` is volatile
+* metadata. Byte-identity is defined over the canonical serialization
+* with `generatedAt` excluded; `canonicalLockJson` is the
+* `bro setup --check` comparison surface.
+*
+* This module owns the schema, the canonical serialization, and the
+* atomic writer only. Resolution steps 1–6 that fill a non-empty lock
+* are later beads; a zero-plugin resolution already produces a valid
+* empty lockfile here.
+*/
+const isPlainObject$1 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const jsonIndent = (depth) => "  ".repeat(depth);
+function isJsonOmitted(value) {
+	return value === void 0 || typeof value === "function" || typeof value === "symbol";
+}
+/** Emit JSON text directly instead of asking `JSON.stringify` to traverse
+*  plain objects. JavaScript object order is not insertion order for
+*  integer-like keys (`"2"` before `"10"`), while the lock contract is
+*  UTF-8 byte order for every key. Arrays keep their order — ordering
+*  there is semantics (dispatch order), not noise. */
+function emitJsonArray(values, depth) {
+	if (values.length === 0) return "[]";
+	return `[\n${[...values].map((value) => `${jsonIndent(depth + 1)}${emitJsonValue(value, depth + 1) ?? "null"}`).join(",\n")}\n${jsonIndent(depth)}]`;
+}
+function emitJsonObjectRows(value, depth) {
+	return Object.entries(value).sort(([a], [b]) => comparePathBytes(a, b)).flatMap(([key, field]) => {
+		const emitted = emitJsonValue(field, depth + 1);
+		return emitted === void 0 ? [] : [`${jsonIndent(depth + 1)}${JSON.stringify(key)}: ${emitted}`];
+	});
+}
+function emitJsonObject(value, depth) {
+	const rows = emitJsonObjectRows(value, depth);
+	if (rows.length === 0) return "{}";
+	return `{\n${rows.join(",\n")}\n${jsonIndent(depth)}}`;
+}
+function emitJsonValue(value, depth) {
+	if (isJsonOmitted(value)) return void 0;
+	if (Array.isArray(value)) return emitJsonArray(value, depth);
+	if (isPlainObject$1(value)) return emitJsonObject(value, depth);
+	return JSON.stringify(value);
+}
+/** Canonical JSON emission shared with every byte-ordered artifact in the
+*  trust family: byte-sorted keys at every depth — including integer-like
+*  keys, which JavaScript object order would otherwise reorder — two-space
+*  indent, no trailing newline. */
+function canonicalJson(value) {
+	return emitJsonValue(value, 0) ?? "null";
+}
+function errorMessage(err) {
+	return err instanceof Error ? err.message : String(err);
+}
+function readErrorStatus(err) {
+	return (typeof err === "object" && err !== null ? Object.getOwnPropertyDescriptor(err, "code")?.value : void 0) === "ENOENT" ? { status: "missing" } : {
+		status: "invalid",
+		reason: `unreadable lockfile: ${errorMessage(err)}`
+	};
+}
+/** Read a lockfile with the missing/invalid distinction intact. Runtime
+*  needs that distinction: absence is the specced zero-plugin state, while
+*  malformed or unreadable JSON is a corrupt local artifact. Validation here
+*  is intentionally limited to the lock envelope; the runtime verifier owns
+*  the full v1 shape. */
+function readBroLockDetailed(request) {
+	let text;
+	try {
+		text = ioReadText(request.path);
+	} catch (err) {
+		return readErrorStatus(err);
+	}
+	try {
+		const parsed = JSON.parse(text);
+		if (isPlainObject$1(parsed) && parsed.lockVersion === 1) return {
+			status: "ok",
+			lock: parsed
+		};
+		return {
+			status: "invalid",
+			reason: "not a lockVersion 1 bro.lock object"
+		};
+	} catch {
+		return {
+			status: "invalid",
+			reason: "invalid JSON"
+		};
+	}
+}
+// packages/core/src/modes.ts
+/** `$XDG_STATE_HOME/bro` (`~/.local/state/bro` fallback) — the machine
+*  state dir every fleet surface shares. null only when neither XDG nor
+*  HOME resolves (the OS-home case the shell cannot mirror — Node
+*  callers pass process.env and get homedir()'s answer instead). */
+function broStateDir(env = process.env) {
+	const xdg = env.XDG_STATE_HOME;
+	if (typeof xdg === "string" && xdg !== "") return join(xdg, "bro");
+	const home = env.HOME || homedir();
+	return home === "" ? null : join(home, ".local", "state", "bro");
+}
+// packages/core/src/immutable-map.ts
+/** immutableMap — a read-only live view over fixed bootstrap-core entries.
+*  The backing map is module-private to the caller; the exported view exposes
+*  lookup/iteration only, so catalog law cannot be rewritten by mutation. */
+function immutableMap(entries) {
+	const backing = new Map(entries);
+	let view;
+	view = Object.freeze({
+		size: backing.size,
+		get: (key) => backing.get(key),
+		has: (key) => backing.has(key),
+		entries: () => backing.entries(),
+		keys: () => backing.keys(),
+		values: () => backing.values(),
+		forEach: (callbackfn, thisArg) => {
+			backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
+		},
+		[Symbol.iterator]: () => backing.entries()
+	});
+	return view;
+}
+// packages/core/src/slot-contract.ts
+/**
+* slot-contract — the three slot contract shapes of BRO-63
+* (specs/facade-arch/BRO-63-slot-contract-resolution.spec.md).
+*
+* Every facade declares its slots as these contracts; no fourth shape may
+* be added without bumping the spec. This module owns the contract fields
+* and their validation only — resolution (setup steps 1–6) and runtime
+* verification are separate slices. Validation here is setup-time input
+* validation, never runtime resolution.
+*
+* Id grammar (spec §Slot contract shapes): the unqualified form is
+* dotted lowercase segments; the qualified form prefixes a registry
+* namespace `@<ns>/<unqualified-id>`. The namespace grammar itself is
+* owned by BRO-65 and shared through `registry-names`.
+*
+* Validation is data-driven rule tables over character-class sets, not
+* regex (the repository safe-validation rule) and not branchy if-chains:
+* each rule is one `{path, message, ok}` row, and the validator is the
+* generic runner over the rows for the contract's shape.
+*/
+const MERGE_STRATEGIES = [
+	"tagged-union",
+	"first-non-empty",
+	"concat-dedupe"
+];
+const ON_ERROR = ["fail-open-with-provenance", "fail-closed"];
+const EVENT_PHASES = [
+	"validate",
+	"transform",
+	"observe"
+];
+const isNonEmptyListOf = (v, allowed) => Array.isArray(v) && v.length > 0 && v.every((item) => typeof item === "string" && allowed.includes(item));
+const isOneOf = (v, allowed) => typeof v === "string" && allowed.includes(v);
+const rule = (path, message, ok) => ({
+	path,
+	message,
+	ok
+});
+const SHAPE_RULES = {
+	command: [],
+	query: [rule("merge", `must be one of ${MERGE_STRATEGIES.join(" | ")}`, (c) => isOneOf(c.merge, MERGE_STRATEGIES)), rule("onError", `must be one of ${ON_ERROR.join(" | ")}`, (c) => isOneOf(c.onError, ON_ERROR))],
+	event: [rule("phases", `must be a non-empty list drawn from ${EVENT_PHASES.join(" | ")}`, (c) => isNonEmptyListOf(c.phases, EVENT_PHASES)), rule("maxReentrancyDepth", "must be 0 or 1", (c) => c.maxReentrancyDepth === 0 || c.maxReentrancyDepth === 1)]
+};
+new Set(Object.keys(SHAPE_RULES));
+// packages/core/src/decision-roles.ts
+const DECISION_ROLE_SEMVER = "1.0.0";
+const DECISION_ROLE_TIMEOUT_MS = 3e4;
+function contractFor(slotId) {
+	return Object.freeze({
+		shape: "query",
+		id: slotId,
+		semver: DECISION_ROLE_SEMVER,
+		supportedModes: Object.freeze(["single"]),
+		merge: "tagged-union",
+		timeoutMs: DECISION_ROLE_TIMEOUT_MS,
+		onError: "fail-open-with-provenance"
+	});
+}
+function defineDecisionRole(row) {
+	return Object.freeze({
+		...row,
+		contract: contractFor(row.slotId)
+	});
+}
+/** The spec-table facts, in spec-table order, with prose cells normalized into closed tokens. */
+const DECISION_ROLES = Object.freeze([
+	defineDecisionRole({
+		role: "arbiter",
+		slotId: "decide.arbiter",
+		job: "attention allocation: what the agent sees in hooks",
+		contextBudget: "hundreds",
+		invocation: "async-precomputed",
+		cardinality: "single",
+		fallback: "static-priority-table"
+	}),
+	defineDecisionRole({
+		role: "advisor",
+		slotId: "decide.advisor",
+		job: "expert audit on request",
+		contextBudget: "tens-of-thousands",
+		invocation: "manual",
+		cardinality: "single",
+		fallback: "unavailable"
+	}),
+	defineDecisionRole({
+		role: "scorer",
+		slotId: "decide.scorer",
+		job: "arena evaluation per rubric",
+		contextBudget: "medium",
+		invocation: "arena-run",
+		cardinality: "single",
+		fallback: "deterministic-scoring"
+	}),
+	defineDecisionRole({
+		role: "router",
+		slotId: "decide.router",
+		job: "model/agent/skill/plugin selection",
+		contextBudget: "small",
+		invocation: "selection-event",
+		cardinality: "single",
+		fallback: "mechanical-router-default"
+	})
+]);
+const DECISION_ROLE_SLOT_CONTRACTS = Object.freeze(DECISION_ROLES.map((row) => row.contract));
+immutableMap(DECISION_ROLES.map((row) => [row.slotId, row]));
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
+// packages/core/src/task-facade.ts
+const TASK_FACADE_SEMVER = "1.0.0";
+const TASK_COMMAND_TIMEOUT_MS = 1e4;
+const TASK_QUERY_TIMEOUT_MS = 5e3;
+Object.freeze({
+	type: "task",
+	priority: 2,
+	status: "open",
+	labels: Object.freeze([])
+});
+const TASK_COMMAND_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "task.command",
+	semver: TASK_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: TASK_COMMAND_TIMEOUT_MS
+});
+const TASK_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "task.query",
+	semver: TASK_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: TASK_QUERY_TIMEOUT_MS,
+	mcp: Object.freeze({ description: "Query discrete work items and dependency state." }),
+	onError: "fail-open-with-provenance"
+});
+/** The complete task-facade slot declaration, in spec-table order. */
+const TASK_SLOT_CONTRACTS = Object.freeze([TASK_COMMAND_SLOT_CONTRACT, TASK_QUERY_SLOT_CONTRACT]);
+const PROJECT_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "project.query",
+	semver: "1.0.0",
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: 5e3,
+	mcp: Object.freeze({ description: "Query project structure, rollups, graphs, and blocked work." }),
+	onError: "fail-open-with-provenance"
+});
+/** The complete project-facade slot declaration, in spec-table order. */
+const PROJECT_SLOT_CONTRACTS = Object.freeze([PROJECT_QUERY_SLOT_CONTRACT]);
+// packages/core/src/coordinate-facade.ts
+const COORDINATE_FACADE_SEMVER = "1.0.0";
+const COORDINATE_COMMAND_TIMEOUT_MS = 1e4;
+const COORDINATE_EVENTS_TIMEOUT_MS = 2e3;
+const COORDINATE_COMMAND_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "coordinate.command",
+	semver: COORDINATE_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: COORDINATE_COMMAND_TIMEOUT_MS
+});
+const COORDINATE_EVENTS_SLOT_CONTRACT = Object.freeze({
+	shape: "event",
+	id: "coordinate.events",
+	semver: COORDINATE_FACADE_SEMVER,
+	supportedModes: Object.freeze(["multi"]),
+	phases: Object.freeze(["observe"]),
+	maxReentrancyDepth: 0,
+	timeoutMs: COORDINATE_EVENTS_TIMEOUT_MS
+});
+/** The complete coordinate-facade slot declaration, in spec-table order. */
+const COORDINATE_SLOT_CONTRACTS = Object.freeze([COORDINATE_COMMAND_SLOT_CONTRACT, COORDINATE_EVENTS_SLOT_CONTRACT]);
+const WORKFLOW_COMMAND_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "workflow.command",
+	semver: "1.0.0",
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: 3e4
+});
+/** The complete workflow-facade slot declaration, in spec-table order. */
+const WORKFLOW_SLOT_CONTRACTS = Object.freeze([WORKFLOW_COMMAND_SLOT_CONTRACT]);
+// packages/core/src/memory-facade.ts
+const MEMORY_FACADE_SEMVER = "1.0.0";
+const MEMORY_WRITE_TIMEOUT_MS = 5e3;
+const MEMORY_QUERY_TIMEOUT_MS = 5e3;
+const MEMORY_WRITE_SLOT_CONTRACT = Object.freeze({
+	shape: "command",
+	id: "memory.write",
+	semver: MEMORY_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single"]),
+	timeoutMs: MEMORY_WRITE_TIMEOUT_MS
+});
+const MEMORY_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "memory.query",
+	semver: MEMORY_FACADE_SEMVER,
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: MEMORY_QUERY_TIMEOUT_MS,
+	mcp: Object.freeze({ description: "Query durable memory records across resolved providers." }),
+	onError: "fail-open-with-provenance"
+});
+/** The complete memory-facade slot declaration, in spec-table order. */
+const MEMORY_SLOT_CONTRACTS = Object.freeze([MEMORY_WRITE_SLOT_CONTRACT, MEMORY_QUERY_SLOT_CONTRACT]);
+const AUDIT_QUERY_SLOT_CONTRACT = Object.freeze({
+	shape: "query",
+	id: "audit.query",
+	semver: "1.0.0",
+	supportedModes: Object.freeze(["single", "multi"]),
+	merge: "tagged-union",
+	timeoutMs: 5e3,
+	mcp: Object.freeze({ description: "Query audit records and implementation provenance." }),
+	onError: "fail-open-with-provenance"
+});
+/** The complete audit-facade slot declaration, in spec-table order. */
+const AUDIT_SLOT_CONTRACTS = Object.freeze([AUDIT_QUERY_SLOT_CONTRACT]);
+const CORE_HOOK_EVENT_SEMVER = "1.0.0";
+const STRING = { kind: "string" };
+const INTEGER = { kind: "integer" };
+const NON_NEGATIVE_NUMBER = { kind: "nonNegativeNumber" };
+const STRING_ARRAY = { kind: "stringArray" };
+const ABSOLUTE_PATH = { kind: "absolutePath" };
+const QUALIFIED_ID = { kind: "qualifiedId" };
+const EXTENSIONS = { kind: "extensions" };
+function objectSchema(required, optional) {
+	return {
+		kind: "object",
+		required,
+		...optional === void 0 ? {} : { optional }
+	};
+}
+const SESSION_IDENTITY = objectSchema({
+	id: STRING,
+	host: QUALIFIED_ID
+});
+const COMMAND_IDENTITY = objectSchema({
+	id: STRING,
+	name: STRING,
+	argv: STRING_ARRAY,
+	cwd: ABSOLUTE_PATH
+});
+const GATE_IDENTITY = objectSchema({
+	id: STRING,
+	kind: STRING,
+	action: STRING
+}, { target: STRING });
+const SESSION_START_SCHEMA = objectSchema({
+	session: SESSION_IDENTITY,
+	invocation: objectSchema({
+		argv: STRING_ARRAY,
+		cwd: ABSOLUTE_PATH
+	}, { repoPath: ABSOLUTE_PATH })
+}, { extensions: EXTENSIONS });
+const SESSION_END_SCHEMA = objectSchema({
+	session: objectSchema({ id: STRING }),
+	reason: {
+		kind: "enum",
+		values: [
+			"completed",
+			"failed",
+			"aborted"
+		]
+	}
+}, {
+	exitCode: INTEGER,
+	extensions: EXTENSIONS
+});
+const COMMAND_PRE_SCHEMA = objectSchema({ command: COMMAND_IDENTITY }, {
+	sessionId: STRING,
+	extensions: EXTENSIONS
+});
+const COMMAND_POST_SCHEMA = objectSchema({
+	command: COMMAND_IDENTITY,
+	result: objectSchema({
+		exitCode: INTEGER,
+		durationMs: NON_NEGATIVE_NUMBER
+	})
+}, {
+	sessionId: STRING,
+	error: objectSchema({
+		code: STRING,
+		message: STRING
+	}),
+	extensions: EXTENSIONS
+});
+const GATE_PRE_SCHEMA = objectSchema({ gate: GATE_IDENTITY }, {
+	sessionId: STRING,
+	extensions: EXTENSIONS
+});
+const GATE_POST_SCHEMA = objectSchema({
+	gate: GATE_IDENTITY,
+	result: objectSchema({
+		decision: {
+			kind: "enum",
+			values: [
+				"pass",
+				"fail",
+				"blocked"
+			]
+		},
+		reasons: STRING_ARRAY
+	}),
+	durationMs: NON_NEGATIVE_NUMBER
+}, {
+	sessionId: STRING,
+	extensions: EXTENSIONS
+});
+function isRecord$2(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function asciiLetter(value) {
+	return value >= "a" && value <= "z" || value >= "A" && value <= "Z";
+}
+function rootedAbsolutePath(value) {
+	return value.startsWith("/") || value.startsWith("\\\\");
+}
+function windowsAbsolutePath(value) {
+	if (value.length < 3) return false;
+	const drive = value[0];
+	const separator = value[2];
+	return asciiLetter(drive) && value[1] === ":" && (separator === "/" || separator === "\\");
+}
+function absolutePath(value) {
+	if (typeof value !== "string" || value === "") return false;
+	return rootedAbsolutePath(value) || windowsAbsolutePath(value);
+}
+function qualifiedId(value) {
+	if (typeof value !== "string" || !value.startsWith("@")) return false;
+	const slash = value.indexOf("/");
+	return slash > 1 && slash < value.length - 1 && value.indexOf("/", slash + 1) < 0;
+}
+function extensionsObject(value) {
+	return isRecord$2(value) && Object.keys(value).every(qualifiedId);
+}
+const LEAF_VALIDATORS = /* @__PURE__ */ new Map([
+	["string", (value) => typeof value === "string"],
+	["integer", (value) => Number.isInteger(value)],
+	["nonNegativeNumber", (value) => typeof value === "number" && Number.isFinite(value) && value >= 0],
+	["stringArray", (value) => Array.isArray(value) && value.every((item) => typeof item === "string")],
+	["absolutePath", absolutePath],
+	["qualifiedId", qualifiedId],
+	["extensions", extensionsObject]
+]);
+const IDENTIFIER_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+function displayKey(key) {
+	return IDENTIFIER_KEY.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+}
+function displayPath(path) {
+	return `payload${path.map(displayKey).join("")}`;
+}
+function pushFrameIssue(frame, message) {
+	frame.issues.push(`${displayPath(frame.path)} ${message}`);
+}
+function sortedEntries(record) {
+	return Object.entries(record).sort(([left], [right]) => comparePathBytes(left, right));
+}
+function childEntries(schema) {
+	const required = sortedEntries(schema.required).map(([key, child]) => ({
+		key,
+		schema: child,
+		required: true
+	}));
+	const optional = sortedEntries(schema.optional ?? {}).map(([key, child]) => ({
+		key,
+		schema: child,
+		required: false
+	}));
+	return [...required, ...optional];
+}
+function unknownKeyIssues(frame) {
+	const allowed = new Set(childEntries(frame.schema).map((child) => child.key));
+	return Object.keys(frame.value).filter((key) => !allowed.has(key)).sort(comparePathBytes).map((key) => `${displayPath([...frame.path, key])} is not in the payload contract`);
+}
+function validateObjectChild(frame, child) {
+	const descriptor = Object.getOwnPropertyDescriptor(frame.value, child.key);
+	if (descriptor !== void 0 && "value" in descriptor) {
+		validateSchemaValue({
+			schema: child.schema,
+			value: descriptor.value,
+			path: [...frame.path, child.key],
+			issues: frame.issues
+		});
+		return;
+	}
+	if (descriptor !== void 0) {
+		frame.issues.push(`${displayPath([...frame.path, child.key])} must be a JSON data property`);
+		return;
+	}
+	if (child.required) frame.issues.push(`${displayPath([...frame.path, child.key])} is required`);
+}
+function validateObjectShape(frame) {
+	frame.issues.push(...unknownKeyIssues(frame));
+	for (const child of childEntries(frame.schema)) validateObjectChild(frame, child);
+}
+const LEAF_MESSAGES = /* @__PURE__ */ new Map([
+	["string", "must be a string"],
+	["integer", "must be an integer"],
+	["nonNegativeNumber", "must be a non-negative number"],
+	["stringArray", "must be a string array"],
+	["absolutePath", "must be an absolute path"],
+	["qualifiedId", "must be a fully qualified id"],
+	["extensions", "must be an object keyed by fully qualified plugin ids"]
+]);
+function leafMessage(kind) {
+	return LEAF_MESSAGES.get(kind) ?? "must satisfy the payload contract";
+}
+function validateObjectBranch(frame, schema) {
+	if (!isRecord$2(frame.value)) {
+		pushFrameIssue(frame, "must be an object");
+		return;
+	}
+	validateObjectShape({
+		schema,
+		value: frame.value,
+		path: frame.path,
+		issues: frame.issues
+	});
+}
+function validateEnumBranch(frame, schema) {
+	if (typeof frame.value !== "string" || !schema.values.includes(frame.value)) pushFrameIssue(frame, `must be one of ${schema.values.join(" | ")}`);
+}
+function validateLeafBranch(frame, schema) {
+	const leafValidator = LEAF_VALIDATORS.get(schema.kind);
+	if (leafValidator === void 0 || !leafValidator(frame.value)) pushFrameIssue(frame, leafMessage(schema.kind));
+}
+function validateSchemaValue(frame) {
+	const schema = frame.schema;
+	if (schema.kind === "object") {
+		validateObjectBranch(frame, schema);
+		return;
+	}
+	if (schema.kind === "enum") {
+		validateEnumBranch(frame, schema);
+		return;
+	}
+	validateLeafBranch(frame, schema);
+}
+function payloadValidator(schema) {
+	return (payload) => {
+		const issues = [];
+		validateSchemaValue({
+			schema,
+			value: payload,
+			path: [],
+			issues
+		});
+		return issues;
+	};
+}
+function catalogContract(row) {
+	const supportedModes = Object.freeze(["multi"]);
+	const phases = Object.freeze([...row.phases]);
+	return Object.freeze({
+		shape: "event",
+		id: row.id,
+		semver: CORE_HOOK_EVENT_SEMVER,
+		supportedModes,
+		phases,
+		maxReentrancyDepth: 0,
+		timeoutMs: 100
+	});
+}
+function defineCatalogRow(row) {
+	return Object.freeze({
+		id: row.id,
+		phases: Object.freeze([...row.phases]),
+		attention: row.attention,
+		contract: catalogContract(row),
+		validatePayload: payloadValidator(row.schema)
+	});
+}
+/** The six v1 core lifecycle events in spec-table order. */
+const CORE_HOOK_EVENTS = Object.freeze([
+	{
+		id: "@broject/event.session.start",
+		phases: [
+			"validate",
+			"transform",
+			"observe"
+		],
+		attention: "blocking",
+		schema: SESSION_START_SCHEMA
+	},
+	{
+		id: "@broject/event.session.end",
+		phases: ["observe"],
+		attention: "advisory",
+		schema: SESSION_END_SCHEMA
+	},
+	{
+		id: "@broject/event.command.pre",
+		phases: [
+			"validate",
+			"transform",
+			"observe"
+		],
+		attention: "blocking",
+		schema: COMMAND_PRE_SCHEMA
+	},
+	{
+		id: "@broject/event.command.post",
+		phases: ["transform", "observe"],
+		attention: "advisory",
+		schema: COMMAND_POST_SCHEMA
+	},
+	{
+		id: "@broject/event.gate.pre",
+		phases: [
+			"validate",
+			"transform",
+			"observe"
+		],
+		attention: "blocking",
+		schema: GATE_PRE_SCHEMA
+	},
+	{
+		id: "@broject/event.gate.post",
+		phases: ["observe"],
+		attention: "advisory",
+		schema: GATE_POST_SCHEMA
+	}
+].map(defineCatalogRow));
+Object.freeze(CORE_HOOK_EVENTS.map((entry) => entry.id));
+/** Contracts for setup-time resolution and dispatcher construction. The
+*  registry is a read-only view at runtime as well as at the type level:
+*  catalog law cannot be rewritten by mutating the exported map. */
+const CORE_HOOK_EVENT_CONTRACTS = immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, entry.contract]));
+immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
+	attention: entry.attention,
+	validatePayload: entry.validatePayload
+})]));
+[...Object.freeze([
+	"info",
+	"warn",
+	"urgent"
+])];
+Object.freeze(["stdio"]);
+canonicalJson(Object.freeze({
+	type: "object",
+	properties: Object.freeze({ op: Object.freeze({ type: "string" }) }),
+	required: Object.freeze(["op"]),
+	additionalProperties: true
+}));
+// packages/core/src/resolution.ts
+/**
+* resolution — BRO-63 setup-time resolution steps 1–7.
+*
+* The pipeline is deliberately pure-ish: artifact bytes and the approval
+* store enter through the guarded io seam (indirectly through
+* tree-manifest/bro-lock), while config trust evaluation, registry fetch,
+* and facade discovery stay outside this module. Callers pass resolved
+* install records and facade contracts as data; the same data produces a
+* byte-identical lock modulo generatedAt.
+*/
+function resolutionError(diagnostic) {
+	return new SetupResolutionError({
+		...diagnostic,
+		severity: "error"
+	});
+}
+function fatal(diagnostic) {
+	throw resolutionError(diagnostic);
+}
+const diagnostic = (code, message, extra = {}) => ({
+	code,
+	message,
+	...extra
+});
+new Map([
+	...CORE_HOOK_EVENT_CONTRACTS.entries(),
+	...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...PROJECT_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...COORDINATE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...WORKFLOW_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...MEMORY_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
+	...AUDIT_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
+]);
+/** Resolve the lock path BRO-63 owns: `<repo>/.bro/bro.lock` in a
+*  worktree, otherwise the machine state lock outside repositories. */
+function currentWorktreeRoot(cwd) {
+	const probed = gitTry([
+		"-C",
+		cwd,
+		"rev-parse",
+		"--show-toplevel"
+	]);
+	if (probed.code !== 0) return null;
+	const root = probed.out.trim();
+	return root === "" ? null : root;
+}
+function defaultBroLockPath(cwd = process.cwd()) {
+	const repo = currentWorktreeRoot(cwd);
+	if (repo !== null) return join(repo, ".bro", "bro.lock");
+	const state = broStateDir();
+	if (state === null) fatal(diagnostic("lockfile.path_unavailable", "neither a repository nor a machine state dir is available"));
+	return join(state, "bro.lock");
+}
+// packages/core/src/coordinate-runtime.ts
+/**
+* coordinate-runtime — the typed runtime narrow waist for BRO-71 coordinate
+* consumers. Commands invoke this facade contract; bd CLI/storage knowledge
+* stays behind the locked implementation plugin.
+*
+* Locking model: when a valid bro.lock names a coordinate.command binding,
+* that binding is authoritative. The v1 plugin runtime can instantiate only
+* the core reference implementation (`@broject/bd-backend`) because dynamic
+* artifact loading is not part of this migration slice. A missing/unfilled
+* lock uses that same reference implementation as the transitional
+* compatibility binding for pre-facade repositories; setup-time activation
+* is the migration follow-up, not a runtime rediscovery mechanism.
+*/
+function coordinateFailure(message, retryable = true) {
+	return {
+		code: "unavailable",
+		message,
+		retryable
+	};
+}
+function envelope(result, provenance) {
+	return result.status === "ok" ? {
+		status: "ok",
+		value: result.value,
+		provenance
+	} : {
+		status: "error",
+		error: result.error,
+		provenance
+	};
+}
+function exceptionEnvelope(error, provenance) {
+	return {
+		status: "error",
+		error: coordinateFailure(error instanceof Error ? error.message : String(error)),
+		provenance
+	};
+}
+function objectRecord(value) {
+	if (value === null) return false;
+	if (Array.isArray(value)) return false;
+	return typeof value === "object";
+}
+function stringArray$1(value) {
+	if (!Array.isArray(value)) return false;
+	return value.every((plugin) => typeof plugin === "string");
+}
+function validLockedSlot(value) {
+	if (!objectRecord(value)) return false;
+	return stringArray$1(Object.getOwnPropertyDescriptor(value, "active")?.value);
+}
+function lockForSlot(cwd, slot) {
+	const result = readBroLockDetailed({ path: defaultBroLockPath(cwd) });
+	if (result.status === "invalid") throw new Error(`invalid bro.lock while resolving ${slot}: ${result.reason}`);
+	return result.status === "missing" ? void 0 : result.lock;
+}
+function lockSlots(lock, slot) {
+	const slotsValue = lock.slots;
+	if (!objectRecord(slotsValue)) throw new Error(`invalid bro.lock while resolving ${slot}: slots must be an object`);
+	return slotsValue;
+}
+function slotBinding(slots, slot) {
+	return slot === "coordinate.command" ? slots["coordinate.command"] : slots["task.command"];
+}
+function activePlugin(slots, slot) {
+	const locked = slotBinding(slots, slot);
+	if (locked === void 0) return void 0;
+	if (!validLockedSlot(locked)) throw new Error(`invalid bro.lock while resolving ${slot}: slot binding is malformed`);
+	return locked.active[0];
+}
+function lockedWorkPlugin(cwd, slot) {
+	const lock = lockForSlot(cwd, slot);
+	return lock === void 0 ? void 0 : activePlugin(lockSlots(lock, slot), slot);
+}
+function validateReferenceBinding(cwd, slot) {
+	const locked = lockedWorkPlugin(cwd, slot);
+	if (locked !== void 0 && locked !== "@broject/bd-backend") throw new Error(`${slot} is locked to ${locked}, but this runtime cannot load external work-facade plugins yet`);
+}
+/** Instantiate the reference work plugin after joining the lockfile binding.
+*  This narrow composition seam exists for sibling work-facade compositions
+*  (for example claims, which also need task.command). CLI command bodies do
+*  not receive this object. */
+function createReferenceWorkImplementations(options = {}) {
+	const cwd = options.cwd ?? process.cwd();
+	validateReferenceBinding(cwd, "coordinate.command");
+	validateReferenceBinding(cwd, "task.command");
+	return createBdBackend({
+		...options.beadsDir !== void 0 ? { beadsDir: options.beadsDir } : { cwd },
+		...options.now !== void 0 ? { now: options.now } : {}
+	});
+}
+/** Wrap one typed implementation in the BRO-71 command envelope. The facade
+*  owns provenance and latency; implementations return only ImplResult. */
+function createCoordinateFacadeFromImplementation(implementation, identity) {
+	const untyped = implementation;
+	const measure = (run) => {
+		const started = Date.now();
+		try {
+			return envelope(run(), {
+				implementation: identity.implementation,
+				backend: identity.backend,
+				latencyMs: Math.max(0, Date.now() - started)
+			});
+		} catch (error) {
+			return exceptionEnvelope(error, {
+				implementation: identity.implementation,
+				backend: identity.backend,
+				latencyMs: Math.max(0, Date.now() - started)
+			});
+		}
+	};
+	return {
+		implementation: identity.implementation,
+		backend: identity.backend,
+		async command(input) {
+			const started = Date.now();
+			const provenance = () => ({
+				implementation: identity.implementation,
+				backend: identity.backend,
+				latencyMs: Math.max(0, Date.now() - started)
+			});
+			try {
+				return envelope(await untyped(input), provenance());
+			} catch (error) {
+				return exceptionEnvelope(error, provenance());
+			}
+		},
+		commandSync(input) {
+			return measure(() => {
+				const result = untyped(input);
+				if (result instanceof Promise) throw new Error("coordinate implementation is asynchronous at a synchronous call site");
+				return result;
+			});
+		}
+	};
+}
+// packages/core/src/coordinate-claims-model.ts
+var CoordinateClaimError = class extends Error {
+	code;
+	constructor(code, message) {
+		super(message);
+		this.name = "CoordinateClaimError";
+		this.code = code;
+	}
+};
+/** A same-session first-claim race: the row lease exists but the index row
+*  has not been published yet. Retry through mutateIndex so the next pass can
+*  heartbeat the published row instead of conflicting with ourselves. */
+var RetryIndexMutation = class extends Error {
+	constructor() {
+		super("claims index mutation must retry");
+		this.name = "RetryIndexMutation";
+	}
+};
+/** Normalize implementation exceptions without losing failures that already
+*  carry a coordinate/claim-plane code. */
+function asCoordinateClaimError(error) {
+	if (error instanceof CoordinateClaimError) return error;
+	return new CoordinateClaimError("unavailable", error instanceof Error ? error.message : String(error));
+}
+/** A release racing expiry/another cleanup pass is already released for all
+*  practical purposes; every other failure must surface. */
+const TOLERATED_LEASE_RELEASE_MISS = /* @__PURE__ */ new Set(["not_found", "conflict"]);
+function isRecord$1(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function optionalValue(value) {
+	return value === void 0 || value === null;
+}
+function validOptionalField(value, kind) {
+	if (!optionalValue(value)) return kind === "optional-string" ? typeof value === "string" : typeof value === "number" && Number.isFinite(value);
+	return true;
+}
+function validField(row, rule) {
+	const value = Object.getOwnPropertyDescriptor(row, rule.name)?.value;
+	if (rule.kind === "optional-string" || rule.kind === "optional-number") return validOptionalField(value, rule.kind);
+	if (rule.kind === "string") return typeof value === "string";
+	return rule.kind === "boolean" ? typeof value === "boolean" : typeof value === "number";
+}
+function validatorFor(rule) {
+	return (row) => validField(row, rule);
+}
+const STORED_ROW_VALIDATORS = [
+	{
+		name: "resource",
+		kind: "string"
+	},
+	{
+		name: "host",
+		kind: "string"
+	},
+	{
+		name: "sid",
+		kind: "string"
+	},
+	{
+		name: "exclusive",
+		kind: "boolean"
+	},
+	{
+		name: "claimedAt",
+		kind: "number"
+	},
+	{
+		name: "leaseKey",
+		kind: "string"
+	},
+	{
+		name: "token",
+		kind: "string"
+	},
+	{
+		name: "project",
+		kind: "optional-string"
+	},
+	{
+		name: "leaseUntil",
+		kind: "optional-number"
+	},
+	{
+		name: "pid",
+		kind: "optional-number"
+	},
+	{
+		name: "pidStart",
+		kind: "optional-string"
+	},
+	{
+		name: "ttlMs",
+		kind: "optional-number"
+	},
+	{
+		name: "detail",
+		kind: "optional-string"
+	}
+].map(validatorFor);
+function validStoredRowShape(value) {
+	return isRecord$1(value) && STORED_ROW_VALIDATORS.every((valid) => valid(value));
+}
+function nullableString(value) {
+	return typeof value === "string" ? value : null;
+}
+function finiteNumber(value) {
+	return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+function parseStoredRow(value) {
+	if (!validStoredRowShape(value)) return void 0;
+	const row = value;
+	return {
+		resource: row.resource,
+		host: row.host,
+		sid: row.sid,
+		project: nullableString(row.project),
+		exclusive: row.exclusive,
+		leaseUntil: finiteNumber(row.leaseUntil),
+		claimedAt: row.claimedAt,
+		pid: finiteNumber(row.pid),
+		pidStart: nullableString(row.pidStart),
+		ttlMs: finiteNumber(row.ttlMs),
+		detail: nullableString(row.detail),
+		leaseKey: row.leaseKey,
+		token: row.token
+	};
+}
+function malformedIndex(message) {
+	throw new CoordinateClaimError("unavailable", message);
+}
+function indexRecord(value) {
+	if (!isRecord$1(value)) return malformedIndex("claims index is malformed coordinate state");
+	return value;
+}
+function indexRows(value) {
+	const rows = indexRecord(value).rows;
+	if (!Array.isArray(rows)) return malformedIndex("claims index is malformed coordinate state");
+	return rows;
+}
+function parseIndexRow(value) {
+	const parsed = parseStoredRow(value);
+	if (parsed === void 0) return malformedIndex("claims index contains a malformed row");
+	return parsed;
+}
+function parseIndex(value) {
+	return indexRows(value).map(parseIndexRow);
+}
+function sameSession(row, session) {
+	return row.host === session.host && row.sid === session.sid;
+}
+function deadPid(row, probe) {
+	if (typeof row.pid !== "number") return false;
+	return !(probe.pidAliveFn ?? probe.fallbackPidAlive)(row.pid, row.pidStart ?? void 0);
+}
+const CLAIM_SESSION_FRESH_MS$1 = 864e5;
+function deadSession(probe) {
+	const session = probe.session;
+	if (session === void 0) return false;
+	if (session.state === "ended" || session.state === "interrupted") return true;
+	return session.state === "live" && probe.bootTimeMs !== void 0 && session.lastSeen < probe.bootTimeMs;
+}
+function freshSession(probe) {
+	return probe.session !== void 0 && probe.session.lastSeen >= probe.now - CLAIM_SESSION_FRESH_MS$1;
+}
+function live(row, probe) {
+	if (deadSession(probe) || deadPid(row, probe)) return false;
+	if (typeof row.pid === "number") return true;
+	if (row.leaseUntil === null || row.leaseUntil > probe.now) return true;
+	return freshSession(probe);
+}
+function blocks(row, session, exclusive) {
+	if (sameSession(row, session)) return false;
+	return exclusive || row.exclusive;
+}
+function stripLease(row) {
+	const { leaseKey: _leaseKey, token: _token, ...claim } = row;
+	return claim;
+}
+// packages/core/src/coordinate-claims-index.ts
+const CLAIMS_DIMENSION = "bro.fleet.claims.v1";
+const CLAIMS_INDEX_KEY = "index";
+const CLAIMS_INDEX_LEASE_KEY = "bro.fleet.claims.v1.index";
+const CLAIMS_INDEX_LEASE_TTL_MS = 5e3;
+const CLAIMS_INDEX_WAIT_MS = 5500;
+const CLAIMS_INDEX_RETRY_MS = 25;
+const CLAIMS_INDEX_MAX_ATTEMPTS = Math.ceil(CLAIMS_INDEX_WAIT_MS / CLAIMS_INDEX_RETRY_MS) + 1;
+const INDEX_WRITE_RETRIES = 8;
+const INDEX_RETRY = Symbol("claims-index-retry");
+function sleep(ms) {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function backoff(attempt) {
+	return sleep(CLAIMS_INDEX_RETRY_MS * (attempt + 1));
+}
+function lockActor() {
+	return {
+		kind: "system",
+		id: "bro-claims-index"
+	};
+}
+async function commandValue(coordinate, input) {
+	const result = await coordinate.command(input);
+	if (result.status === "error") throw new CoordinateClaimError(result.error.code, result.error.message);
+	return result.value;
+}
+async function readIndex(coordinate, actor) {
+	const result = await coordinate.command({
+		op: "state.get",
+		dimension: CLAIMS_DIMENSION,
+		key: CLAIMS_INDEX_KEY,
+		actor
+	});
+	if (result.status === "error") {
+		if (result.error.code === "not_found") return { rows: [] };
+		throw new CoordinateClaimError(result.error.code, result.error.message);
+	}
+	return {
+		rows: parseIndex(result.value.value),
+		revision: result.value.revision
+	};
+}
+async function writeIndex(coordinate, actor, snapshot, rows) {
+	await commandValue(coordinate, {
+		op: "state.put",
+		dimension: CLAIMS_DIMENSION,
+		key: CLAIMS_INDEX_KEY,
+		value: { rows },
+		...snapshot.revision !== void 0 ? { baseRevision: snapshot.revision } : {},
+		actor
+	});
+}
+function indexLeaseConflict(code, message, started) {
+	if (!code.startsWith("conflict")) return new CoordinateClaimError(code, message);
+	if (Date.now() - started > CLAIMS_INDEX_WAIT_MS) return new CoordinateClaimError(code, message);
+}
+async function acquireIndexLease(coordinate, actor) {
+	const started = Date.now();
+	for (let attempt = 0; attempt < CLAIMS_INDEX_MAX_ATTEMPTS; attempt += 1) {
+		let acquired;
+		try {
+			acquired = await coordinate.command({
+				op: "lease.acquire",
+				key: CLAIMS_INDEX_LEASE_KEY,
+				ttlMs: CLAIMS_INDEX_LEASE_TTL_MS,
+				actor
+			});
+		} catch (error) {
+			throw asCoordinateClaimError(error);
+		}
+		if (acquired.status === "ok") return { lease: acquired.value };
+		const conflict = indexLeaseConflict(acquired.error.code, acquired.error.message, started);
+		if (conflict !== void 0) return { conflict };
+		await sleep(CLAIMS_INDEX_RETRY_MS);
+	}
+	return { conflict: new CoordinateClaimError("conflict", "claims index lease wait exhausted") };
+}
+function checkIndexLeaseRelease(result) {
+	if (result.status === "error" && !TOLERATED_LEASE_RELEASE_MISS.has(result.error.code)) throw new CoordinateClaimError(result.error.code, result.error.message);
+}
+async function releaseIndexLease(coordinate, lease, actor) {
+	try {
+		checkIndexLeaseRelease(await coordinate.command({
+			op: "lease.release",
+			key: CLAIMS_INDEX_LEASE_KEY,
+			token: lease.token,
+			actor
+		}));
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
+}
+async function releaseAfterOperationFailure(coordinate, lease, actor) {
+	try {
+		await releaseIndexLease(coordinate, lease, actor);
+	} catch (error) {}
+}
+async function withIndexLock(coordinate, operation) {
+	const actor = lockActor();
+	const acquisition = await acquireIndexLease(coordinate, actor);
+	if (acquisition.conflict !== void 0) throw acquisition.conflict;
+	if (acquisition.lease === void 0) throw new CoordinateClaimError("unavailable", "claims index lease did not resolve");
+	let result;
+	try {
+		result = await operation(actor);
+	} catch (error) {
+		await releaseAfterOperationFailure(coordinate, acquisition.lease, actor);
+		throw error;
+	}
+	await releaseIndexLease(coordinate, acquisition.lease, actor);
+	return result;
+}
+/** Ensure the index row exists. This lease protects only compare-and-create;
+*  once the row exists every mutation is fenced by state.put baseRevision CAS. */
+async function ensureIndex(coordinate) {
+	if ((await readIndex(coordinate, lockActor())).revision !== void 0) return;
+	await withIndexLock(coordinate, async (lockOwner) => {
+		const current = await readIndex(coordinate, lockOwner);
+		if (current.revision === void 0) await writeIndex(coordinate, lockOwner, current, []);
+	});
+}
+function revisionConflict(error) {
+	return error instanceof CoordinateClaimError && error.code === "conflict.revision";
+}
+function mutationRetryable(error, attempt) {
+	return error instanceof RetryIndexMutation && attempt + 1 < INDEX_WRITE_RETRIES;
+}
+async function runMutation(mutate, rows, attempt) {
+	try {
+		return await mutate(rows);
+	} catch (error) {
+		if (!mutationRetryable(error, attempt)) throw error;
+		await backoff(attempt);
+		return INDEX_RETRY;
+	}
+}
+function writeRetryable(error, attempt) {
+	return revisionConflict(error) && attempt + 1 < INDEX_WRITE_RETRIES;
+}
+async function writeMutation(input) {
+	try {
+		await writeIndex(input.coordinate, input.actor, input.snapshot, input.mutation.rows);
+		return true;
+	} catch (error) {
+		if (!writeRetryable(error, input.attempt)) throw error;
+		await backoff(input.attempt);
+		return false;
+	}
+}
+/** Read-modify-write the claims index with revision CAS as the fence. A stale
+*  writer loses conflict.revision even if its creation lease expired; retries
+*  re-read both the rows and the conflict policy before writing. */
+async function mutateIndex(coordinate, mutate) {
+	await ensureIndex(coordinate);
+	for (let attempt = 0; attempt < INDEX_WRITE_RETRIES; attempt += 1) {
+		const actor = lockActor();
+		const snapshot = await readIndex(coordinate, actor);
+		const mutation = await runMutation(mutate, snapshot.rows, attempt);
+		if (mutation === INDEX_RETRY) continue;
+		if (!mutation.write) return mutation.result;
+		if (await writeMutation({
+			coordinate,
+			actor,
+			snapshot,
+			mutation,
+			attempt
+		})) return mutation.result;
+	}
+	throw new CoordinateClaimError("unavailable", "claims index write did not converge");
+}
+// packages/core/src/coordinate-claims-lease.ts
+/**
+* coordinate-claims-lease — row lease acquisition and the claim-plane index
+* mutation. The functions are deliberately small seams: conflict discovery,
+* lease acquisition, row construction, and row replacement evolve independently.
+*/
+function actorFor(host, sid) {
+	return {
+		kind: "agent",
+		id: `${host}-${sid}`,
+		host,
+		session: sid
+	};
+}
+function leaseKeyFor(resource, host, sid) {
+	return `bro.fleet.claim.${createHash("sha256").update(JSON.stringify([
+		resource,
+		host,
+		sid
+	]), "utf8").digest("hex")}`;
+}
+function sessionKey(host, sid) {
+	return JSON.stringify([host, sid]);
+}
+function sweepRows(input) {
+	const liveRows = input.rows.filter((row) => live(row, {
+		now: input.now(),
+		...input.pidAliveFn !== void 0 ? { pidAliveFn: input.pidAliveFn } : {},
+		fallbackPidAlive: pidAlive,
+		...input.sessions?.get(sessionKey(row.host, row.sid)) !== void 0 ? { session: input.sessions.get(sessionKey(row.host, row.sid)) } : {},
+		...input.bootTimeMs !== void 0 ? { bootTimeMs: input.bootTimeMs } : {}
+	}));
+	return {
+		liveRows,
+		changed: liveRows.length !== input.rows.length
+	};
+}
+async function sessionLivenessMap(rows, lookup) {
+	if (lookup === void 0) return void 0;
+	const unique = [...new Map(rows.map((row) => [sessionKey(row.host, row.sid), row]))];
+	const entries = await Promise.all(unique.map(async ([key, row]) => {
+		const session = await lookup({
+			host: row.host,
+			sid: row.sid
+		});
+		return session === null || session === void 0 ? void 0 : [key, session];
+	}));
+	return new Map(entries.filter((entry) => entry !== void 0));
+}
+function heartbeatFailure(result) {
+	return !result.error.code.startsWith("conflict") && result.error.code !== "not_found";
+}
+async function heartbeatRowLease(request, key, actor) {
+	if (request.existing === void 0) return void 0;
+	const heartbeat = await request.coordinate.command({
+		op: "lease.heartbeat",
+		key,
+		token: request.existing.token,
+		ttlMs: request.ttlMs,
+		actor
+	});
+	if (heartbeat.status === "ok") return heartbeat.value;
+	if (heartbeatFailure(heartbeat)) throw new CoordinateClaimError(heartbeat.error.code, heartbeat.error.message);
+}
+async function acquireRowLease(request) {
+	const actor = actorFor(request.host, request.sid);
+	const key = leaseKeyFor(request.resource, request.host, request.sid);
+	const heartbeat = await heartbeatRowLease(request, key, actor);
+	if (heartbeat !== void 0) return heartbeat;
+	const acquired = await request.coordinate.command({
+		op: "lease.acquire",
+		key,
+		ttlMs: request.ttlMs,
+		actor
+	});
+	if (acquired.status === "error") throw new CoordinateClaimError(acquired.error.code, acquired.error.message);
+	return acquired.value;
+}
+async function releaseCreatedRowLease(coordinate, session, state) {
+	if (!state.createdLease || state.lease === void 0) return;
+	try {
+		const released = await coordinate.command({
+			op: "lease.release",
+			key: state.lease.key,
+			token: state.lease.token,
+			actor: actorFor(session.host, session.sid)
+		});
+		if (released.status === "error" && !TOLERATED_LEASE_RELEASE_MISS.has(released.error.code)) throw new CoordinateClaimError(released.error.code, released.error.message);
+		state.createdLease = false;
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
+}
+function blockedMutation(rows, blocker, write) {
+	return {
+		rows,
+		result: {
+			ok: false,
+			conflict: stripLease(blocker)
+		},
+		write
+	};
+}
+function matchingClaimRows(rows, input) {
+	const matching = rows.filter((row) => row.resource === input.uri);
+	return {
+		blocker: matching.find((row) => blocks(row, input.session, input.exclusive)),
+		existing: matching.find((row) => sameSession(row, input.session))
+	};
+}
+function retryableFirstClaim(error, existing) {
+	if (existing !== void 0) return false;
+	if (!(error instanceof CoordinateClaimError)) return false;
+	return error.code.startsWith("conflict");
+}
+function leaseMutationError(error, existing) {
+	if (retryableFirstClaim(error, existing)) return new RetryIndexMutation();
+	return error instanceof Error ? error : new Error(String(error));
+}
+function reusableCreatedLease(state, existing) {
+	return state.lease !== void 0 && existing === void 0 && state.createdLease;
+}
+function staleHeartbeatLease(state, existing) {
+	return state.lease !== void 0 && existing === void 0 && !state.createdLease;
+}
+async function ensureMutationLease(input, existing) {
+	if (reusableCreatedLease(input.leaseState, existing)) return;
+	if (staleHeartbeatLease(input.leaseState, existing)) input.leaseState.lease = void 0;
+	try {
+		input.leaseState.lease = await acquireRowLease({
+			coordinate: input.coordinate,
+			resource: input.uri,
+			host: input.session.host,
+			sid: input.session.sid,
+			ttlMs: input.leaseTtl,
+			...existing !== void 0 ? { existing } : {}
+		});
+	} catch (error) {
+		throw leaseMutationError(error, existing);
+	}
+	input.leaseState.createdLease = existing === void 0;
+}
+function nullable(value) {
+	return value ?? null;
+}
+function leaseUntil(requestedTtl, current) {
+	return requestedTtl > 0 ? current + requestedTtl : null;
+}
+function recordedTtl(requestedTtl) {
+	return requestedTtl > 0 ? requestedTtl : null;
+}
+function projectFallback(resource) {
+	if (!resource.startsWith("role:")) return null;
+	const at = resource.lastIndexOf("@");
+	return at > 5 ? resource.slice(at + 1) : null;
+}
+function buildClaimRow(input, existing, lease, current) {
+	return {
+		resource: input.uri,
+		host: input.session.host,
+		sid: input.session.sid,
+		project: input.claimOptions.project ?? projectFallback(input.uri),
+		exclusive: input.exclusive,
+		leaseUntil: leaseUntil(input.requestedTtl, current),
+		claimedAt: existing?.claimedAt ?? current,
+		pid: nullable(input.claimOptions.pid),
+		pidStart: nullable(input.claimOptions.pidStart),
+		ttlMs: recordedTtl(input.requestedTtl),
+		detail: nullable(input.claimOptions.detail),
+		leaseKey: lease.key,
+		token: lease.token
+	};
+}
+function replaceClaimRow(rows, existing, row) {
+	if (existing === void 0) return [...rows, row];
+	return rows.map((candidate) => candidate === existing ? row : candidate);
+}
+function successfulMutation(rows, input, existing) {
+	const lease = input.leaseState.lease;
+	if (lease === void 0) throw new CoordinateClaimError("unavailable", "claim row lease did not resolve");
+	return {
+		rows: replaceClaimRow(rows, existing, buildClaimRow(input, existing, lease, input.now())),
+		result: { ok: true },
+		write: true
+	};
+}
+function sweptRows(before, after) {
+	return before.filter((row) => !after.includes(row));
+}
+async function releaseSweptRowLeases(coordinate, rows) {
+	try {
+		for (const row of rows) {
+			const released = await coordinate.command({
+				op: "lease.release",
+				key: row.leaseKey,
+				token: row.token,
+				actor: actorFor(row.host, row.sid)
+			});
+			if (released.status === "error" && !TOLERATED_LEASE_RELEASE_MISS.has(released.error.code)) throw new CoordinateClaimError(released.error.code, released.error.message);
+		}
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
+}
+/** One index-mutation attempt for a resource claim. The outer CAS retry can
+*  rerun this after another writer commits; conflict policy is therefore
+*  re-read every attempt while the lease slot carries the row lease forward. */
+async function claimIndexMutation(input, storedRows) {
+	const sessions = await sessionLivenessMap(storedRows, input.sessionFor);
+	const sweep = sweepRows({
+		rows: storedRows,
+		now: input.now,
+		...input.pidAliveFn !== void 0 ? { pidAliveFn: input.pidAliveFn } : {},
+		...sessions !== void 0 ? { sessions } : {},
+		...input.bootTimeMs !== void 0 ? { bootTimeMs: input.bootTimeMs() } : {}
+	});
+	await releaseSweptRowLeases(input.coordinate, sweptRows(storedRows, sweep.liveRows));
+	const rows = sweep.liveRows;
+	const match = matchingClaimRows(rows, input);
+	if (match.blocker !== void 0) return blockedMutation(rows, match.blocker, sweep.changed);
+	await ensureMutationLease(input, match.existing);
+	return successfulMutation(rows, input, match.existing);
+}
 // packages/core/src/hook-spool.ts
 /**
 * Hook spool — the Tier-0 wire format `hooks/run.sh` appends to
@@ -9828,15 +15415,243 @@ function ledgerFacade(opts = {}) {
 		setMode: async (s, mode) => (await store()).setMode(s, mode)
 	};
 }
+// packages/core/src/coordinate-claims.ts
+/**
+* coordinate-claims — the BRO-71 coordinate composition behind session
+* resource claims. A claim row is small coordination state; the row's lease
+* is a real coordinate lease with a fencing token. Exclusivity is claim-plane
+* policy re-evaluated inside every index mutation attempt; compare-and-set
+* state revisions fence the write, while row leases own acquire/renew/release.
+*/
+/** BRO-71 leases require a positive TTL. The legacy claim contract's
+*  ttlMs:0 means no expiry; the pilot maps that to a decade rather than
+*  silently inventing a non-expiring lease primitive the facade lacks. */
+const NO_EXPIRY_LEASE_TTL_MS = 31536e7;
+const TASK_PREFIX$1 = "task:";
+function taskId(resource) {
+	const id = resource.slice(5);
+	if (id === "" || id.includes(":")) throw new Error(`malformed task claim resource: ${JSON.stringify(resource)}`);
+	return id;
+}
+async function taskResult(result) {
+	try {
+		const resolved = await result;
+		if (resolved.status === "error") throw new CoordinateClaimError(resolved.error.code, resolved.error.message);
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
+}
+function requireTaskCommand(taskCommand) {
+	if (taskCommand === void 0) throw new Error("task claims require the locked task.command implementation");
+	return taskCommand;
+}
+async function claimTask(taskCommand, resource, host, sid) {
+	const result = await requireTaskCommand(taskCommand)({
+		op: "claim",
+		id: taskId(resource),
+		actor: actorFor(host, sid)
+	});
+	if (result.status === "ok") return { ok: true };
+	if (result.error.code === "conflict.claimed" || result.error.code === "conflict") return {
+		ok: false,
+		conflict: null
+	};
+	throw new CoordinateClaimError(result.error.code, result.error.message);
+}
+async function releaseTask(taskCommand, resource, host, sid) {
+	await taskResult(requireTaskCommand(taskCommand)({
+		op: "release",
+		id: taskId(resource),
+		actor: actorFor(host, sid)
+	}));
+}
+function claimTaskResource(input, claimOptions) {
+	if (input.options.taskClaims !== void 0) return input.options.taskClaims.claim(input.uri, input.session, claimOptions);
+	return claimTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
+}
+function releaseTaskResource(input, releaseOptions) {
+	if (input.options.taskClaims !== void 0) return input.options.taskClaims.release(input.uri, input.session, releaseOptions);
+	return releaseTask(input.options.taskCommand, input.uri, input.session.host, input.session.sid);
+}
+function mutationInput(input, leaseState) {
+	const requestedTtl = input.claimOptions.ttlMs ?? 864e5;
+	return {
+		coordinate: input.options.coordinate,
+		uri: input.uri,
+		session: input.session,
+		exclusive: input.claimOptions.exclusive ?? input.uri.startsWith("role:"),
+		requestedTtl,
+		leaseTtl: requestedTtl > 0 ? requestedTtl : NO_EXPIRY_LEASE_TTL_MS,
+		claimOptions: input.claimOptions,
+		now: input.now,
+		pidAliveFn: input.options.pidAliveFn,
+		sessionFor: input.options.sessionFor,
+		bootTimeMs: input.options.bootTimeMs,
+		leaseState
+	};
+}
+async function claimResource(input) {
+	const leaseState = { createdLease: false };
+	const releaseCreatedLease = () => releaseCreatedRowLease(input.options.coordinate, input.session, leaseState);
+	try {
+		const outcome = await mutateIndex(input.options.coordinate, (storedRows) => claimIndexMutation(mutationInput(input, leaseState), storedRows));
+		if (!outcome.ok) await releaseCreatedLease();
+		return outcome;
+	} catch (error) {
+		try {
+			await releaseCreatedLease();
+		} catch (releaseError) {
+			throw new AggregateError([error, releaseError], "claim failed and created-lease cleanup failed");
+		}
+		throw error;
+	}
+}
+function validateClaimInput(uri, session) {
+	if ([
+		uri,
+		session.host,
+		session.sid
+	].some((value) => value === "")) throw new Error("claim needs a non-empty resource URI and session key");
+}
+function failedLeaseRelease(result) {
+	if (result.status !== "error") return false;
+	return !TOLERATED_LEASE_RELEASE_MISS.has(result.error.code);
+}
+async function releaseRowLease(row, input) {
+	try {
+		const released = await input.coordinate.command({
+			op: "lease.release",
+			key: row.leaseKey,
+			token: row.token,
+			actor: actorFor(input.session.host, input.session.sid)
+		});
+		if (failedLeaseRelease(released)) {
+			const failure = released;
+			throw new CoordinateClaimError(failure.error.code, failure.error.message);
+		}
+	} catch (error) {
+		throw asCoordinateClaimError(error);
+	}
+}
+async function releaseIndexMutation(input, storedRows) {
+	const row = storedRows.find((candidate) => candidate.resource === input.uri && sameSession(candidate, input.session));
+	if (row === void 0) return {
+		rows: storedRows,
+		result: void 0,
+		write: false
+	};
+	await releaseRowLease(row, input);
+	return {
+		rows: storedRows.filter((candidate) => candidate !== row),
+		result: void 0,
+		write: true
+	};
+}
+function claimListFilters(row, q) {
+	if (q.project !== void 0 && row.project !== q.project) return false;
+	if (q.session !== void 0 && !sameSession(row, q.session)) return false;
+	return q.resource === void 0 || row.resource.startsWith(q.resource);
+}
+async function resourceClaimOptions(options, session, claimOptions) {
+	if (claimOptions.project !== void 0 || options.projectForSession === void 0) return claimOptions;
+	const project = await options.projectForSession(session);
+	return project === null || project === void 0 ? claimOptions : {
+		...claimOptions,
+		project
+	};
+}
+/** ClaimFacade over coordinate leases/state. The public behavior is the
+*  existing claim contract; the storage and exclusion path is BRO-71 typed. */
+function createClaimsFacadeFromCoordinate(options) {
+	const now = options.now ?? Date.now;
+	return {
+		async claim(resource, session, o = {}) {
+			const uri = resource.trim();
+			validateClaimInput(uri, session);
+			if (uri.startsWith(TASK_PREFIX$1)) return claimTaskResource({
+				options,
+				uri,
+				session
+			}, o);
+			return claimResource({
+				options,
+				uri,
+				session,
+				claimOptions: await resourceClaimOptions(options, session, o),
+				now
+			});
+		},
+		async release(resource, session, releaseOptions = {}) {
+			const uri = resource.trim();
+			if (uri === "") return;
+			if (uri.startsWith(TASK_PREFIX$1)) {
+				await releaseTaskResource({
+					options,
+					uri,
+					session
+				}, releaseOptions);
+				return;
+			}
+			const input = {
+				coordinate: options.coordinate,
+				uri,
+				session
+			};
+			await mutateIndex(options.coordinate, (storedRows) => releaseIndexMutation(input, storedRows));
+		},
+		async list(q = {}) {
+			const snapshot = await readIndex(options.coordinate, lockActor());
+			const sessions = await sessionLivenessMap(snapshot.rows, options.sessionFor);
+			return sweepRows({
+				rows: snapshot.rows,
+				now,
+				...options.pidAliveFn !== void 0 ? { pidAliveFn: options.pidAliveFn } : {},
+				...sessions !== void 0 ? { sessions } : {},
+				...options.bootTimeMs !== void 0 ? { bootTimeMs: options.bootTimeMs() } : {}
+			}).liveRows.map(stripLease).filter((row) => claimListFilters(row, q));
+		}
+	};
+}
+/** Convert the claim-plane epoch-ms test clock to the backend's Date clock. */
+function backendClock(now) {
+	return now === void 0 ? void 0 : () => new Date(now());
+}
+/** Production composition root for the pilot. It instantiates the locked
+*  reference work plugin once and exposes only ClaimFacade to the command. */
+function createCoordinateClaimsFacade(options = {}) {
+	const { now: claimNow, pidAliveFn, taskClaims, projectForSession, sessionFor, bootTimeMs, ...backendOptions } = options;
+	const implementations = createReferenceWorkImplementations({
+		...backendOptions.beadsDir === void 0 && backendOptions.cwd === void 0 ? {
+			...backendOptions,
+			beadsDir: join(dirname(ledgerDbPath()), "coordinate-claims")
+		} : backendOptions,
+		now: backendClock(claimNow)
+	});
+	return createClaimsFacadeFromCoordinate({
+		coordinate: createCoordinateFacadeFromImplementation(implementations.coordinateCommand, {
+			implementation: BD_BACKEND_PLUGIN_REF,
+			backend: "bd"
+		}),
+		taskCommand: implementations.taskCommand,
+		taskClaims,
+		projectForSession,
+		sessionFor,
+		bootTimeMs,
+		now: claimNow,
+		pidAliveFn
+	});
+}
 // packages/core/src/claims-store.ts
 /**
-* claimsFacade — the first ClaimFacade provider (epic spec
+* claimsFacade — the ClaimFacade provider seam (epic spec
 * specs/sessions/bro-izpyk.md "Claims and conflicts"; impl spec
-* specs/bro-izpyk.3.md). Every non-`task:*` resource URI is a lease row
-* in the sqlite ledger's `claims` table; `task:*` delegates to the
-* tasks facade so the bd claim stays the source of truth.
+* specs/bro-izpyk.3.md). Production non-`task:*` resource claims now compose
+* BRO-71 coordinate leases/state in the machine-scoped coordinate-claims
+* store. `task:*` still delegates to the tasks facade so the configured task
+* claim stays the source of truth. The sqlite implementation below remains
+* the explicit-dbPath compatibility seam and the task-plane delegate.
 *
-* Lease semantics (spec):
+* Legacy lease semantics (spec):
 *  - TTL + heartbeat — any hook event from the holder renews its leases
 *    (the ingest path does this in ledger-store); `ttlMs` defaults to
 *    CLAIM_DEFAULT_TTL_MS, 0 means no time expiry.
@@ -9967,7 +15782,7 @@ async function taskDirFor(s, session, o) {
 *  opens on first use and caches for the process; every read drains
 *  pending spool rows first (best-effort) so session liveness is fresh.
 *  Machine-scoped: ctx.dir only matters as the `task:*` fallback. */
-function claimsFacade(opts = {}) {
+function legacyClaimsFacade(opts = {}) {
 	const env = opts.env ?? process.env;
 	const dbPath = opts.dbPath ?? ledgerDbPath(env);
 	const now = opts.now ?? (() => Date.now());
@@ -10087,7 +15902,7 @@ function claimsFacade(opts = {}) {
 					resource: uri,
 					host: session.host,
 					sid: session.sid,
-					project: o.project ?? sessRow?.project ?? roleProjectSuffix(uri) ?? null,
+					project: o.project ?? sessRow?.project ?? roleProjectSuffix(uri),
 					exclusive,
 					leaseUntil: ttlMs > 0 ? nowMs + ttlMs : null,
 					ttlMs: ttlMs > 0 ? ttlMs : null,
@@ -10132,6 +15947,59 @@ function claimsFacade(opts = {}) {
 			return (s.claims.withLock === void 0 ? collect() : s.claims.withLock(collect)).map(toClaimRow);
 		}
 	};
+}
+/** A task-plane-only ClaimFacade delegate. task:* resources were never rows
+*  in the sqlite claims table; keeping this exact legacy delegate preserves
+*  their configured-store claim/release semantics while coordinate leases own
+*  the non-task resource plane. */
+function createTaskClaimDelegate(opts = {}) {
+	return legacyClaimsFacade(opts);
+}
+async function ledgerSessionRow(ledger, session) {
+	return (await ledger.sessions({
+		host: session.host,
+		sid: session.sid
+	})).at(0);
+}
+async function ledgerProjectForSession(ledger, session) {
+	return (await ledgerSessionRow(ledger, session))?.project;
+}
+async function ledgerLivenessForSession(ledger, session) {
+	const row = await ledgerSessionRow(ledger, session);
+	return row === void 0 ? void 0 : {
+		state: row.state,
+		lastSeen: row.lastSeen
+	};
+}
+function defaultBootTimeMs() {
+	return Date.now() - Math.floor(uptime() * 1e3);
+}
+/** Default production claims provider. Explicit dbPath remains the legacy
+*  sqlite test/store seam; otherwise non-task resource claims use the BRO-71
+*  coordinate lease/state implementation. The task-plane delegate above is
+*  composed only for `task:*` URIs, so both planes keep their pre-migration
+*  ownership boundaries. */
+function claimsFacade(opts = {}) {
+	if (opts.dbPath !== void 0) return legacyClaimsFacade(opts);
+	const env = opts.env ?? process.env;
+	const dbPath = ledgerDbPath(env);
+	const ledger = ledgerFacade({
+		env,
+		dbPath
+	});
+	return createCoordinateClaimsFacade({
+		beadsDir: join(dirname(dbPath), "coordinate-claims"),
+		taskClaims: createTaskClaimDelegate({
+			...opts,
+			env,
+			dbPath
+		}),
+		projectForSession: (session) => ledgerProjectForSession(ledger, session),
+		sessionFor: (session) => ledgerLivenessForSession(ledger, session),
+		bootTimeMs: opts.bootTimeMs ?? defaultBootTimeMs,
+		...opts.now !== void 0 ? { now: opts.now } : {},
+		...opts.pidAliveFn !== void 0 ? { pidAliveFn: opts.pidAliveFn } : {}
+	});
 }
 // packages/core/src/connectors.ts
 /**
@@ -10539,663 +16407,10 @@ function taskStoreFromPick(pick, dir) {
 		slotHolder: s.slot === void 0 ? void 0 : (name) => Promise.resolve(s.slot(name)?.holder() ?? null)
 	};
 }
-// packages/core/src/bro-lock.ts
-const isPlainObject$1 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-const jsonIndent = (depth) => "  ".repeat(depth);
-function isJsonOmitted(value) {
-	return value === void 0 || typeof value === "function" || typeof value === "symbol";
-}
-/** Emit JSON text directly instead of asking `JSON.stringify` to traverse
-*  plain objects. JavaScript object order is not insertion order for
-*  integer-like keys (`"2"` before `"10"`), while the lock contract is
-*  UTF-8 byte order for every key. Arrays keep their order — ordering
-*  there is semantics (dispatch order), not noise. */
-function emitJsonArray(values, depth) {
-	if (values.length === 0) return "[]";
-	return `[\n${[...values].map((value) => `${jsonIndent(depth + 1)}${emitJsonValue(value, depth + 1) ?? "null"}`).join(",\n")}\n${jsonIndent(depth)}]`;
-}
-function emitJsonObjectRows(value, depth) {
-	return Object.entries(value).sort(([a], [b]) => comparePathBytes(a, b)).flatMap(([key, field]) => {
-		const emitted = emitJsonValue(field, depth + 1);
-		return emitted === void 0 ? [] : [`${jsonIndent(depth + 1)}${JSON.stringify(key)}: ${emitted}`];
-	});
-}
-function emitJsonObject(value, depth) {
-	const rows = emitJsonObjectRows(value, depth);
-	if (rows.length === 0) return "{}";
-	return `{\n${rows.join(",\n")}\n${jsonIndent(depth)}}`;
-}
-function emitJsonValue(value, depth) {
-	if (isJsonOmitted(value)) return void 0;
-	if (Array.isArray(value)) return emitJsonArray(value, depth);
-	if (isPlainObject$1(value)) return emitJsonObject(value, depth);
-	return JSON.stringify(value);
-}
-/** Canonical JSON emission shared with every byte-ordered artifact in the
-*  trust family: byte-sorted keys at every depth — including integer-like
-*  keys, which JavaScript object order would otherwise reorder — two-space
-*  indent, no trailing newline. */
-function canonicalJson(value) {
-	return emitJsonValue(value, 0) ?? "null";
-}
-// packages/core/src/slot-contract.ts
-/**
-* slot-contract — the three slot contract shapes of BRO-63
-* (specs/facade-arch/BRO-63-slot-contract-resolution.spec.md).
-*
-* Every facade declares its slots as these contracts; no fourth shape may
-* be added without bumping the spec. This module owns the contract fields
-* and their validation only — resolution (setup steps 1–6) and runtime
-* verification are separate slices. Validation here is setup-time input
-* validation, never runtime resolution.
-*
-* Id grammar (spec §Slot contract shapes): the unqualified form is
-* dotted lowercase segments; the qualified form prefixes a registry
-* namespace `@<ns>/<unqualified-id>`. The namespace grammar itself is
-* owned by BRO-65 and shared through `registry-names`.
-*
-* Validation is data-driven rule tables over character-class sets, not
-* regex (the repository safe-validation rule) and not branchy if-chains:
-* each rule is one `{path, message, ok}` row, and the validator is the
-* generic runner over the rows for the contract's shape.
-*/
-const MERGE_STRATEGIES = [
-	"tagged-union",
-	"first-non-empty",
-	"concat-dedupe"
-];
-const ON_ERROR = ["fail-open-with-provenance", "fail-closed"];
-const EVENT_PHASES = [
-	"validate",
-	"transform",
-	"observe"
-];
-const isNonEmptyListOf = (v, allowed) => Array.isArray(v) && v.length > 0 && v.every((item) => typeof item === "string" && allowed.includes(item));
-const isOneOf = (v, allowed) => typeof v === "string" && allowed.includes(v);
-const rule = (path, message, ok) => ({
-	path,
-	message,
-	ok
-});
-const SHAPE_RULES = {
-	command: [],
-	query: [rule("merge", `must be one of ${MERGE_STRATEGIES.join(" | ")}`, (c) => isOneOf(c.merge, MERGE_STRATEGIES)), rule("onError", `must be one of ${ON_ERROR.join(" | ")}`, (c) => isOneOf(c.onError, ON_ERROR))],
-	event: [rule("phases", `must be a non-empty list drawn from ${EVENT_PHASES.join(" | ")}`, (c) => isNonEmptyListOf(c.phases, EVENT_PHASES)), rule("maxReentrancyDepth", "must be 0 or 1", (c) => c.maxReentrancyDepth === 0 || c.maxReentrancyDepth === 1)]
-};
-new Set(Object.keys(SHAPE_RULES));
-Object.freeze(["stdio"]);
-canonicalJson(Object.freeze({
-	type: "object",
-	properties: Object.freeze({ op: Object.freeze({ type: "string" }) }),
-	required: Object.freeze(["op"]),
-	additionalProperties: true
-}));
 new TextDecoder("utf-8", {
 	fatal: true,
 	ignoreBOM: true
 });
-// packages/core/src/immutable-map.ts
-/** immutableMap — a read-only live view over fixed bootstrap-core entries.
-*  The backing map is module-private to the caller; the exported view exposes
-*  lookup/iteration only, so catalog law cannot be rewritten by mutation. */
-function immutableMap(entries) {
-	const backing = new Map(entries);
-	let view;
-	view = Object.freeze({
-		size: backing.size,
-		get: (key) => backing.get(key),
-		has: (key) => backing.has(key),
-		entries: () => backing.entries(),
-		keys: () => backing.keys(),
-		values: () => backing.values(),
-		forEach: (callbackfn, thisArg) => {
-			backing.forEach((value, key) => callbackfn.call(thisArg, value, key, view));
-		},
-		[Symbol.iterator]: () => backing.entries()
-	});
-	return view;
-}
-// packages/core/src/decision-roles.ts
-const DECISION_ROLE_SEMVER = "1.0.0";
-const DECISION_ROLE_TIMEOUT_MS = 3e4;
-function contractFor(slotId) {
-	return Object.freeze({
-		shape: "query",
-		id: slotId,
-		semver: DECISION_ROLE_SEMVER,
-		supportedModes: Object.freeze(["single"]),
-		merge: "tagged-union",
-		timeoutMs: DECISION_ROLE_TIMEOUT_MS,
-		onError: "fail-open-with-provenance"
-	});
-}
-function defineDecisionRole(row) {
-	return Object.freeze({
-		...row,
-		contract: contractFor(row.slotId)
-	});
-}
-/** The spec-table facts, in spec-table order, with prose cells normalized into closed tokens. */
-const DECISION_ROLES = Object.freeze([
-	defineDecisionRole({
-		role: "arbiter",
-		slotId: "decide.arbiter",
-		job: "attention allocation: what the agent sees in hooks",
-		contextBudget: "hundreds",
-		invocation: "async-precomputed",
-		cardinality: "single",
-		fallback: "static-priority-table"
-	}),
-	defineDecisionRole({
-		role: "advisor",
-		slotId: "decide.advisor",
-		job: "expert audit on request",
-		contextBudget: "tens-of-thousands",
-		invocation: "manual",
-		cardinality: "single",
-		fallback: "unavailable"
-	}),
-	defineDecisionRole({
-		role: "scorer",
-		slotId: "decide.scorer",
-		job: "arena evaluation per rubric",
-		contextBudget: "medium",
-		invocation: "arena-run",
-		cardinality: "single",
-		fallback: "deterministic-scoring"
-	}),
-	defineDecisionRole({
-		role: "router",
-		slotId: "decide.router",
-		job: "model/agent/skill/plugin selection",
-		contextBudget: "small",
-		invocation: "selection-event",
-		cardinality: "single",
-		fallback: "mechanical-router-default"
-	})
-]);
-const DECISION_ROLE_SLOT_CONTRACTS = Object.freeze(DECISION_ROLES.map((row) => row.contract));
-immutableMap(DECISION_ROLES.map((row) => [row.slotId, row]));
-new TextDecoder("utf-8", {
-	fatal: true,
-	ignoreBOM: true
-});
-// packages/core/src/task-facade.ts
-const TASK_FACADE_SEMVER = "1.0.0";
-const TASK_COMMAND_TIMEOUT_MS = 1e4;
-const TASK_QUERY_TIMEOUT_MS = 5e3;
-Object.freeze({
-	type: "task",
-	priority: 2,
-	status: "open",
-	labels: Object.freeze([])
-});
-const TASK_COMMAND_SLOT_CONTRACT = Object.freeze({
-	shape: "command",
-	id: "task.command",
-	semver: TASK_FACADE_SEMVER,
-	supportedModes: Object.freeze(["single"]),
-	timeoutMs: TASK_COMMAND_TIMEOUT_MS
-});
-const TASK_QUERY_SLOT_CONTRACT = Object.freeze({
-	shape: "query",
-	id: "task.query",
-	semver: TASK_FACADE_SEMVER,
-	supportedModes: Object.freeze(["single", "multi"]),
-	merge: "tagged-union",
-	timeoutMs: TASK_QUERY_TIMEOUT_MS,
-	mcp: Object.freeze({ description: "Query discrete work items and dependency state." }),
-	onError: "fail-open-with-provenance"
-});
-/** The complete task-facade slot declaration, in spec-table order. */
-const TASK_SLOT_CONTRACTS = Object.freeze([TASK_COMMAND_SLOT_CONTRACT, TASK_QUERY_SLOT_CONTRACT]);
-const PROJECT_QUERY_SLOT_CONTRACT = Object.freeze({
-	shape: "query",
-	id: "project.query",
-	semver: "1.0.0",
-	supportedModes: Object.freeze(["single", "multi"]),
-	merge: "tagged-union",
-	timeoutMs: 5e3,
-	mcp: Object.freeze({ description: "Query project structure, rollups, graphs, and blocked work." }),
-	onError: "fail-open-with-provenance"
-});
-/** The complete project-facade slot declaration, in spec-table order. */
-const PROJECT_SLOT_CONTRACTS = Object.freeze([PROJECT_QUERY_SLOT_CONTRACT]);
-// packages/core/src/coordinate-facade.ts
-const COORDINATE_FACADE_SEMVER = "1.0.0";
-const COORDINATE_COMMAND_TIMEOUT_MS = 1e4;
-const COORDINATE_EVENTS_TIMEOUT_MS = 2e3;
-const COORDINATE_COMMAND_SLOT_CONTRACT = Object.freeze({
-	shape: "command",
-	id: "coordinate.command",
-	semver: COORDINATE_FACADE_SEMVER,
-	supportedModes: Object.freeze(["single"]),
-	timeoutMs: COORDINATE_COMMAND_TIMEOUT_MS
-});
-const COORDINATE_EVENTS_SLOT_CONTRACT = Object.freeze({
-	shape: "event",
-	id: "coordinate.events",
-	semver: COORDINATE_FACADE_SEMVER,
-	supportedModes: Object.freeze(["multi"]),
-	phases: Object.freeze(["observe"]),
-	maxReentrancyDepth: 0,
-	timeoutMs: COORDINATE_EVENTS_TIMEOUT_MS
-});
-/** The complete coordinate-facade slot declaration, in spec-table order. */
-const COORDINATE_SLOT_CONTRACTS = Object.freeze([COORDINATE_COMMAND_SLOT_CONTRACT, COORDINATE_EVENTS_SLOT_CONTRACT]);
-const WORKFLOW_COMMAND_SLOT_CONTRACT = Object.freeze({
-	shape: "command",
-	id: "workflow.command",
-	semver: "1.0.0",
-	supportedModes: Object.freeze(["single"]),
-	timeoutMs: 3e4
-});
-/** The complete workflow-facade slot declaration, in spec-table order. */
-const WORKFLOW_SLOT_CONTRACTS = Object.freeze([WORKFLOW_COMMAND_SLOT_CONTRACT]);
-// packages/core/src/memory-facade.ts
-const MEMORY_FACADE_SEMVER = "1.0.0";
-const MEMORY_WRITE_TIMEOUT_MS = 5e3;
-const MEMORY_QUERY_TIMEOUT_MS = 5e3;
-const MEMORY_WRITE_SLOT_CONTRACT = Object.freeze({
-	shape: "command",
-	id: "memory.write",
-	semver: MEMORY_FACADE_SEMVER,
-	supportedModes: Object.freeze(["single"]),
-	timeoutMs: MEMORY_WRITE_TIMEOUT_MS
-});
-const MEMORY_QUERY_SLOT_CONTRACT = Object.freeze({
-	shape: "query",
-	id: "memory.query",
-	semver: MEMORY_FACADE_SEMVER,
-	supportedModes: Object.freeze(["single", "multi"]),
-	merge: "tagged-union",
-	timeoutMs: MEMORY_QUERY_TIMEOUT_MS,
-	mcp: Object.freeze({ description: "Query durable memory records across resolved providers." }),
-	onError: "fail-open-with-provenance"
-});
-/** The complete memory-facade slot declaration, in spec-table order. */
-const MEMORY_SLOT_CONTRACTS = Object.freeze([MEMORY_WRITE_SLOT_CONTRACT, MEMORY_QUERY_SLOT_CONTRACT]);
-const AUDIT_QUERY_SLOT_CONTRACT = Object.freeze({
-	shape: "query",
-	id: "audit.query",
-	semver: "1.0.0",
-	supportedModes: Object.freeze(["single", "multi"]),
-	merge: "tagged-union",
-	timeoutMs: 5e3,
-	mcp: Object.freeze({ description: "Query audit records and implementation provenance." }),
-	onError: "fail-open-with-provenance"
-});
-/** The complete audit-facade slot declaration, in spec-table order. */
-const AUDIT_SLOT_CONTRACTS = Object.freeze([AUDIT_QUERY_SLOT_CONTRACT]);
-new TextDecoder("utf-8", { ignoreBOM: true });
-new TextDecoder("utf-8", {
-	fatal: true,
-	ignoreBOM: true
-});
-Object.freeze([
-	{
-		slot: "task.command",
-		semver: "^1"
-	},
-	{
-		slot: "task.query",
-		semver: "^1"
-	},
-	{
-		slot: "project.query",
-		semver: "^1"
-	},
-	{
-		slot: "coordinate.command",
-		semver: "^1"
-	},
-	{
-		slot: "workflow.command",
-		semver: "^1"
-	},
-	{
-		slot: "memory.write",
-		semver: "^1"
-	},
-	{
-		slot: "memory.query",
-		semver: "^1"
-	},
-	{
-		slot: "audit.query",
-		semver: "^1"
-	}
-]);
-[...Object.freeze([
-	"info",
-	"warn",
-	"urgent"
-])];
-const CORE_HOOK_EVENT_SEMVER = "1.0.0";
-const STRING = { kind: "string" };
-const INTEGER = { kind: "integer" };
-const NON_NEGATIVE_NUMBER = { kind: "nonNegativeNumber" };
-const STRING_ARRAY = { kind: "stringArray" };
-const ABSOLUTE_PATH = { kind: "absolutePath" };
-const QUALIFIED_ID = { kind: "qualifiedId" };
-const EXTENSIONS = { kind: "extensions" };
-function objectSchema(required, optional) {
-	return {
-		kind: "object",
-		required,
-		...optional === void 0 ? {} : { optional }
-	};
-}
-const SESSION_IDENTITY = objectSchema({
-	id: STRING,
-	host: QUALIFIED_ID
-});
-const COMMAND_IDENTITY = objectSchema({
-	id: STRING,
-	name: STRING,
-	argv: STRING_ARRAY,
-	cwd: ABSOLUTE_PATH
-});
-const GATE_IDENTITY = objectSchema({
-	id: STRING,
-	kind: STRING,
-	action: STRING
-}, { target: STRING });
-const SESSION_START_SCHEMA = objectSchema({
-	session: SESSION_IDENTITY,
-	invocation: objectSchema({
-		argv: STRING_ARRAY,
-		cwd: ABSOLUTE_PATH
-	}, { repoPath: ABSOLUTE_PATH })
-}, { extensions: EXTENSIONS });
-const SESSION_END_SCHEMA = objectSchema({
-	session: objectSchema({ id: STRING }),
-	reason: {
-		kind: "enum",
-		values: [
-			"completed",
-			"failed",
-			"aborted"
-		]
-	}
-}, {
-	exitCode: INTEGER,
-	extensions: EXTENSIONS
-});
-const COMMAND_PRE_SCHEMA = objectSchema({ command: COMMAND_IDENTITY }, {
-	sessionId: STRING,
-	extensions: EXTENSIONS
-});
-const COMMAND_POST_SCHEMA = objectSchema({
-	command: COMMAND_IDENTITY,
-	result: objectSchema({
-		exitCode: INTEGER,
-		durationMs: NON_NEGATIVE_NUMBER
-	})
-}, {
-	sessionId: STRING,
-	error: objectSchema({
-		code: STRING,
-		message: STRING
-	}),
-	extensions: EXTENSIONS
-});
-const GATE_PRE_SCHEMA = objectSchema({ gate: GATE_IDENTITY }, {
-	sessionId: STRING,
-	extensions: EXTENSIONS
-});
-const GATE_POST_SCHEMA = objectSchema({
-	gate: GATE_IDENTITY,
-	result: objectSchema({
-		decision: {
-			kind: "enum",
-			values: [
-				"pass",
-				"fail",
-				"blocked"
-			]
-		},
-		reasons: STRING_ARRAY
-	}),
-	durationMs: NON_NEGATIVE_NUMBER
-}, {
-	sessionId: STRING,
-	extensions: EXTENSIONS
-});
-function isRecord$1(value) {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function asciiLetter(value) {
-	return value >= "a" && value <= "z" || value >= "A" && value <= "Z";
-}
-function rootedAbsolutePath(value) {
-	return value.startsWith("/") || value.startsWith("\\\\");
-}
-function windowsAbsolutePath(value) {
-	if (value.length < 3) return false;
-	const drive = value[0];
-	const separator = value[2];
-	return asciiLetter(drive) && value[1] === ":" && (separator === "/" || separator === "\\");
-}
-function absolutePath(value) {
-	if (typeof value !== "string" || value === "") return false;
-	return rootedAbsolutePath(value) || windowsAbsolutePath(value);
-}
-function qualifiedId(value) {
-	if (typeof value !== "string" || !value.startsWith("@")) return false;
-	const slash = value.indexOf("/");
-	return slash > 1 && slash < value.length - 1 && value.indexOf("/", slash + 1) < 0;
-}
-function extensionsObject(value) {
-	return isRecord$1(value) && Object.keys(value).every(qualifiedId);
-}
-const LEAF_VALIDATORS = /* @__PURE__ */ new Map([
-	["string", (value) => typeof value === "string"],
-	["integer", (value) => Number.isInteger(value)],
-	["nonNegativeNumber", (value) => typeof value === "number" && Number.isFinite(value) && value >= 0],
-	["stringArray", (value) => Array.isArray(value) && value.every((item) => typeof item === "string")],
-	["absolutePath", absolutePath],
-	["qualifiedId", qualifiedId],
-	["extensions", extensionsObject]
-]);
-const IDENTIFIER_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-function displayKey(key) {
-	return IDENTIFIER_KEY.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
-}
-function displayPath(path) {
-	return `payload${path.map(displayKey).join("")}`;
-}
-function pushFrameIssue(frame, message) {
-	frame.issues.push(`${displayPath(frame.path)} ${message}`);
-}
-function sortedEntries(record) {
-	return Object.entries(record).sort(([left], [right]) => comparePathBytes(left, right));
-}
-function childEntries(schema) {
-	const required = sortedEntries(schema.required).map(([key, child]) => ({
-		key,
-		schema: child,
-		required: true
-	}));
-	const optional = sortedEntries(schema.optional ?? {}).map(([key, child]) => ({
-		key,
-		schema: child,
-		required: false
-	}));
-	return [...required, ...optional];
-}
-function unknownKeyIssues(frame) {
-	const allowed = new Set(childEntries(frame.schema).map((child) => child.key));
-	return Object.keys(frame.value).filter((key) => !allowed.has(key)).sort(comparePathBytes).map((key) => `${displayPath([...frame.path, key])} is not in the payload contract`);
-}
-function validateObjectChild(frame, child) {
-	const descriptor = Object.getOwnPropertyDescriptor(frame.value, child.key);
-	if (descriptor !== void 0 && "value" in descriptor) {
-		validateSchemaValue({
-			schema: child.schema,
-			value: descriptor.value,
-			path: [...frame.path, child.key],
-			issues: frame.issues
-		});
-		return;
-	}
-	if (descriptor !== void 0) {
-		frame.issues.push(`${displayPath([...frame.path, child.key])} must be a JSON data property`);
-		return;
-	}
-	if (child.required) frame.issues.push(`${displayPath([...frame.path, child.key])} is required`);
-}
-function validateObjectShape(frame) {
-	frame.issues.push(...unknownKeyIssues(frame));
-	for (const child of childEntries(frame.schema)) validateObjectChild(frame, child);
-}
-const LEAF_MESSAGES = /* @__PURE__ */ new Map([
-	["string", "must be a string"],
-	["integer", "must be an integer"],
-	["nonNegativeNumber", "must be a non-negative number"],
-	["stringArray", "must be a string array"],
-	["absolutePath", "must be an absolute path"],
-	["qualifiedId", "must be a fully qualified id"],
-	["extensions", "must be an object keyed by fully qualified plugin ids"]
-]);
-function leafMessage(kind) {
-	return LEAF_MESSAGES.get(kind) ?? "must satisfy the payload contract";
-}
-function validateObjectBranch(frame, schema) {
-	if (!isRecord$1(frame.value)) {
-		pushFrameIssue(frame, "must be an object");
-		return;
-	}
-	validateObjectShape({
-		schema,
-		value: frame.value,
-		path: frame.path,
-		issues: frame.issues
-	});
-}
-function validateEnumBranch(frame, schema) {
-	if (typeof frame.value !== "string" || !schema.values.includes(frame.value)) pushFrameIssue(frame, `must be one of ${schema.values.join(" | ")}`);
-}
-function validateLeafBranch(frame, schema) {
-	const leafValidator = LEAF_VALIDATORS.get(schema.kind);
-	if (leafValidator === void 0 || !leafValidator(frame.value)) pushFrameIssue(frame, leafMessage(schema.kind));
-}
-function validateSchemaValue(frame) {
-	const schema = frame.schema;
-	if (schema.kind === "object") {
-		validateObjectBranch(frame, schema);
-		return;
-	}
-	if (schema.kind === "enum") {
-		validateEnumBranch(frame, schema);
-		return;
-	}
-	validateLeafBranch(frame, schema);
-}
-function payloadValidator(schema) {
-	return (payload) => {
-		const issues = [];
-		validateSchemaValue({
-			schema,
-			value: payload,
-			path: [],
-			issues
-		});
-		return issues;
-	};
-}
-function catalogContract(row) {
-	const supportedModes = Object.freeze(["multi"]);
-	const phases = Object.freeze([...row.phases]);
-	return Object.freeze({
-		shape: "event",
-		id: row.id,
-		semver: CORE_HOOK_EVENT_SEMVER,
-		supportedModes,
-		phases,
-		maxReentrancyDepth: 0,
-		timeoutMs: 100
-	});
-}
-function defineCatalogRow(row) {
-	return Object.freeze({
-		id: row.id,
-		phases: Object.freeze([...row.phases]),
-		attention: row.attention,
-		contract: catalogContract(row),
-		validatePayload: payloadValidator(row.schema)
-	});
-}
-/** The six v1 core lifecycle events in spec-table order. */
-const CORE_HOOK_EVENTS = Object.freeze([
-	{
-		id: "@broject/event.session.start",
-		phases: [
-			"validate",
-			"transform",
-			"observe"
-		],
-		attention: "blocking",
-		schema: SESSION_START_SCHEMA
-	},
-	{
-		id: "@broject/event.session.end",
-		phases: ["observe"],
-		attention: "advisory",
-		schema: SESSION_END_SCHEMA
-	},
-	{
-		id: "@broject/event.command.pre",
-		phases: [
-			"validate",
-			"transform",
-			"observe"
-		],
-		attention: "blocking",
-		schema: COMMAND_PRE_SCHEMA
-	},
-	{
-		id: "@broject/event.command.post",
-		phases: ["transform", "observe"],
-		attention: "advisory",
-		schema: COMMAND_POST_SCHEMA
-	},
-	{
-		id: "@broject/event.gate.pre",
-		phases: [
-			"validate",
-			"transform",
-			"observe"
-		],
-		attention: "blocking",
-		schema: GATE_PRE_SCHEMA
-	},
-	{
-		id: "@broject/event.gate.post",
-		phases: ["observe"],
-		attention: "advisory",
-		schema: GATE_POST_SCHEMA
-	}
-].map(defineCatalogRow));
-Object.freeze(CORE_HOOK_EVENTS.map((entry) => entry.id));
-/** Contracts for setup-time resolution and dispatcher construction. The
-*  registry is a read-only view at runtime as well as at the type level:
-*  catalog law cannot be rewritten by mutating the exported map. */
-const CORE_HOOK_EVENT_CONTRACTS = immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, entry.contract]));
-immutableMap(CORE_HOOK_EVENTS.map((entry) => [entry.id, Object.freeze({
-	attention: entry.attention,
-	validatePayload: entry.validatePayload
-})]));
-new Map([
-	...CORE_HOOK_EVENT_CONTRACTS.entries(),
-	...DECISION_ROLE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...TASK_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...PROJECT_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...COORDINATE_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...WORKFLOW_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...MEMORY_SLOT_CONTRACTS.map((contract) => [contract.id, contract]),
-	...AUDIT_SLOT_CONTRACTS.map((contract) => [contract.id, contract])
-]);
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause

@@ -1,8 +1,11 @@
 /**
- * bd-backend-coordinate — BRO-71 coordination commands backed by namespaced
- * bd kv rows. The rows are small immutable-shaped documents; facade semantics
+ * bd-backend-coordinate — BRO-71 coordination commands backed by small
+ * backend-private documents beneath the resolved .beads store. Facade semantics
  * (fencing tokens, terminal gates, CAS revisions, expiry) are enforced here
- * rather than being left as bd administration conventions.
+ * rather than being left as backend administration conventions. Gate, lease,
+ * and state records are file-backed, so human/timer gate and claim/state
+ * coordination also work before the issue database is initialized. Derived
+ * task gates still query the locked task store when they are checked.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type {
@@ -18,14 +21,11 @@ import type { Actor, ImplResult } from './work-envelope.ts';
 import {
   appendAudit,
   compareUtf8,
-  backendKvKey,
   captureBackend,
   idempotent,
   jsonBytes,
   jsonData,
-  kvGetJson,
   lockedBackendMutation,
-  kvSetJson,
   need,
   newBackendId,
   objectValue,
@@ -44,6 +44,8 @@ const GATE_PREFIX = 'bro.facade.coordinate.gate.';
 const LEASE_PREFIX = 'bro.facade.coordinate.lease.';
 const MERGE_PREFIX = 'bro.facade.coordinate.merge.';
 const STATE_DIRECTORY = 'bro-facade/state';
+const GATE_DIRECTORY = 'bro-facade/gates';
+const LEASE_DIRECTORY = 'bro-facade/leases';
 const MAX_STATE_BYTES = 65_536;
 const RFC3339_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/;
 const RFC3339_FRACTION = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+(?:Z|[+-]\d{2}:\d{2})$/;
@@ -83,15 +85,6 @@ function auditCoordinate(ctx: BdBackendContext, input: CoordinateAuditInput): vo
       reason: input.reason,
     })
   );
-}
-
-function keyRow(prefix: string, key: string): string {
-  const digest = createHash('sha256').update(key, 'utf8').digest('hex');
-  return `${prefix}${digest}`;
-}
-
-function writeJson(ctx: BdBackendContext, key: string, value: unknown): void {
-  need(kvSetJson(ctx, key, value));
 }
 
 function nowMs(ctx: BdBackendContext): number {
@@ -142,18 +135,83 @@ function validGateTarget(kind: GateKind, target: Record<string, unknown>): boole
   return validators.get(kind)?.(target) ?? false;
 }
 
-function gateKey(id: string): string {
-  return keyRow(GATE_PREFIX, id);
+function stringProperties(row: Record<string, unknown>, names: readonly string[]): boolean {
+  return names.every(name => typeof property(row, name) === 'string');
+}
+
+function validActorShape(value: unknown): boolean {
+  const owner = objectValue(value);
+  return owner !== undefined && stringProperties(owner, ['kind', 'id']);
+}
+
+function parseBackendDocument<T>(
+  text: string,
+  label: string,
+  valid: (value: unknown) => value is T
+): T {
+  let value: unknown;
+  try {
+    value = JSON.parse(text) as unknown;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throwBackend({
+      code: 'unavailable',
+      message: `${label} row is malformed backend JSON: ${detail}`,
+    });
+  }
+  if (!valid(value)) {
+    throwBackend({ code: 'unavailable', message: `${label} row is malformed backend JSON` });
+  }
+  return value;
+}
+
+function gateFileName(id: string): string {
+  const digest = createHash('sha256').update(`${GATE_PREFIX}\0${id}`, 'utf8').digest('hex');
+  return `${digest}.json`;
+}
+
+const GATE_STATUSES = new Set(['pending', 'satisfied', 'failed', 'cancelled']);
+
+function validGateShape(row: Record<string, unknown>, id: string): boolean {
+  const target = property(row, 'target');
+  const validators = [
+    () => row.id === id,
+    () => GATE_KINDS.has(row.kind as GateKind),
+    () => typeof row.createdAt === 'string',
+    () => GATE_STATUSES.has(String(row.status)),
+    () => objectValue(target) !== undefined,
+    () =>
+      objectValue(target) !== undefined &&
+      validGateTarget(row.kind as GateKind, objectValue(target) as Record<string, unknown>),
+  ];
+  return validators.every(valid => valid());
+}
+
+function isStoredGate(value: unknown, id: string): value is Gate {
+  const row = objectValue(value);
+  return row !== undefined && validGateShape(row, id);
+}
+
+function parseGate(text: string, id: string): Gate {
+  return parseBackendDocument(text, 'gate', value => isStoredGate(value, id));
 }
 
 function readGate(ctx: BdBackendContext, id: string): Gate {
-  const gate = need(kvGetJson<Gate>(ctx, gateKey(id)));
+  const text = readBackendStorageText(ctx, {
+    directory: GATE_DIRECTORY,
+    fileName: gateFileName(id),
+  });
+  const gate = text === undefined ? undefined : parseGate(text, id);
   if (gate === undefined) throwBackend({ code: 'not_found', message: 'gate was not found' });
   return gate;
 }
 
 function writeGate(ctx: BdBackendContext, gate: Gate): void {
-  writeJson(ctx, gateKey(gate.id), gate);
+  writeBackendStorageText(ctx, {
+    directory: GATE_DIRECTORY,
+    fileName: gateFileName(gate.id),
+    content: stableJson(gate),
+  });
 }
 
 function createGateNow(
@@ -214,8 +272,7 @@ function createGate(
 function taskGateClosed(ctx: BdBackendContext, taskId: string): boolean {
   const scan = need(scanBdTasks(ctx));
   const task = scan.tasks.find(row => row.id === taskId);
-  if (task === undefined)
-    throwBackend({ code: 'not_found', message: 'gate task was not found' });
+  if (task === undefined) throwBackend({ code: 'not_found', message: 'gate task was not found' });
   return task.status === 'closed';
 }
 
@@ -362,8 +419,27 @@ const MERGE_LEASE_SPACE: LeaseSpace = {
   op: 'merge',
 };
 
-function leaseKey(space: LeaseSpace, key: string): string {
-  return keyRow(space.prefix, key);
+function leaseFileName(space: LeaseSpace, key: string): string {
+  const digest = createHash('sha256').update(`${space.prefix}\0${key}`, 'utf8').digest('hex');
+  return `${digest}.json`;
+}
+
+function validLeaseShape(row: Record<string, unknown>, key: string): boolean {
+  const validators = [
+    () => row.key === key,
+    () => stringProperties(row, ['token', 'acquiredAt', 'expiresAt']),
+    () => validActorShape(row.owner),
+  ];
+  return validators.every(valid => valid());
+}
+
+function isStoredLease(value: unknown, key: string): value is StoredLease {
+  const row = objectValue(value);
+  return row !== undefined && validLeaseShape(row, key);
+}
+
+function parseLease(text: string, key: string): StoredLease {
+  return parseBackendDocument(text, 'lease', value => isStoredLease(value, key));
 }
 
 function readLeaseRow(
@@ -371,18 +447,25 @@ function readLeaseRow(
   key: string,
   space: LeaseSpace
 ): StoredLease | undefined {
-  return need(kvGetJson<StoredLease>(ctx, leaseKey(space, key)));
+  const text = readBackendStorageText(ctx, {
+    directory: LEASE_DIRECTORY,
+    fileName: leaseFileName(space, key),
+  });
+  return text === undefined ? undefined : parseLease(text, key);
 }
 
 function requireLeaseRow(ctx: BdBackendContext, key: string, space: LeaseSpace): StoredLease {
   const lease = readLeaseRow(ctx, key, space);
-  if (lease === undefined)
-    throwBackend({ code: 'not_found', message: 'lease was not found' });
+  if (lease === undefined) throwBackend({ code: 'not_found', message: 'lease was not found' });
   return lease;
 }
 
 function writeLease(ctx: BdBackendContext, lease: StoredLease, space: LeaseSpace): void {
-  writeJson(ctx, leaseKey(space, lease.key), lease);
+  writeBackendStorageText(ctx, {
+    directory: LEASE_DIRECTORY,
+    fileName: leaseFileName(space, lease.key),
+    content: stableJson(lease),
+  });
 }
 
 interface LeaseAuditInput {
@@ -395,8 +478,8 @@ interface LeaseAuditInput {
   reason?: string;
 }
 
-function auditLease(ctx: BdBackendContext, input: LeaseAuditInput): void {
-  auditCoordinate(ctx, {
+function leaseAudit(input: LeaseAuditInput): CoordinateAuditInput {
+  return {
     op: `${input.space.op}.${input.op}`,
     objectKind: input.space.objectKind,
     objectId: input.key,
@@ -404,7 +487,11 @@ function auditLease(ctx: BdBackendContext, input: LeaseAuditInput): void {
     before: input.before,
     after: input.after,
     reason: input.reason,
-  });
+  };
+}
+
+function auditLease(ctx: BdBackendContext, input: LeaseAuditInput): void {
+  auditCoordinate(ctx, leaseAudit(input));
 }
 
 interface LeaseAcquireInput {
@@ -505,8 +592,7 @@ function reclaimLeaseNow(
 ): Lease {
   requirePositiveTtl(input.ttlMs);
   const prior = requireLeaseRow(ctx, input.key, NORMAL_LEASE_SPACE);
-  if (prior.released === true)
-    throwBackend({ code: 'conflict', message: 'lease has not expired' });
+  if (prior.released === true) throwBackend({ code: 'conflict', message: 'lease has not expired' });
   if (!expired(prior, nowMs(ctx)))
     throwBackend({ code: 'conflict', message: 'lease has not expired' });
   const lease: StoredLease = {
@@ -532,56 +618,58 @@ function reclaimLeaseNow(
   return lease;
 }
 
-function statePairId(dimension: string, key: string): string {
-  return stableJson([dimension, key]);
+interface StateRef {
+  dimension: string;
+  key: string;
 }
 
-function stateFileName(dimension: string, key: string): string {
-  const digest = createHash('sha256').update(statePairId(dimension, key), 'utf8').digest('hex');
+function statePairId(ref: StateRef): string {
+  return stableJson([ref.dimension, ref.key]);
+}
+
+function stateFileName(ref: StateRef): string {
+  const digest = createHash('sha256').update(statePairId(ref), 'utf8').digest('hex');
   return `${digest}.json`;
 }
 
-function isStoredState(value: unknown, dimension: string, key: string): value is StoredState {
-  if (typeof value !== 'object') return false;
-  if (value === null) return false;
-  if (property(value, 'dimension') !== dimension) return false;
-  if (property(value, 'key') !== key) return false;
-  if (typeof property(value, 'revision') !== 'string') return false;
-  return Object.hasOwn(value, 'value') && jsonData(property(value, 'value'));
+function validRevision(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value)) return false;
+  const numeric = Number(value);
+  return (
+    numeric < Number.MAX_SAFE_INTEGER && Number.isSafeInteger(numeric) && String(numeric) === value
+  );
 }
 
-function parseState(text: string, dimension: string, key: string): StoredState {
-  let value: unknown;
-  try {
-    value = JSON.parse(text) as unknown;
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throwBackend({
-      code: 'unavailable',
-      message: `state row is malformed backend JSON: ${detail}`,
-    });
-  }
-  if (!isStoredState(value, dimension, key)) {
-    throwBackend({
-      code: 'unavailable',
-      message: 'state row is malformed backend JSON',
-    });
-  }
-  return value;
+function validStateShape(row: Record<string, unknown>, ref: StateRef): boolean {
+  const validators = [
+    () => row.dimension === ref.dimension,
+    () => row.key === ref.key,
+    () => validRevision(row.revision),
+    () => Object.hasOwn(row, 'value') && jsonData(row.value),
+  ];
+  return validators.every(valid => valid());
 }
 
-function readState(ctx: BdBackendContext, dimension: string, key: string): StoredState | undefined {
+function isStoredState(value: unknown, ref: StateRef): value is StoredState {
+  const row = objectValue(value);
+  return row !== undefined && validStateShape(row, ref);
+}
+
+function parseState(text: string, ref: StateRef): StoredState {
+  return parseBackendDocument(text, 'state', value => isStoredState(value, ref));
+}
+
+function readState(ctx: BdBackendContext, ref: StateRef): StoredState | undefined {
   const text = readBackendStorageText(ctx, {
     directory: STATE_DIRECTORY,
-    fileName: stateFileName(dimension, key),
+    fileName: stateFileName(ref),
   });
-  return text === undefined ? undefined : parseState(text, dimension, key);
+  return text === undefined ? undefined : parseState(text, ref);
 }
 
-function requireState(ctx: BdBackendContext, dimension: string, key: string): StoredState {
-  const state = readState(ctx, dimension, key);
-  if (state === undefined)
-    throwBackend({ code: 'not_found', message: 'state row was not found' });
+function requireState(ctx: BdBackendContext, ref: StateRef): StoredState {
+  const state = readState(ctx, ref);
+  if (state === undefined) throwBackend({ code: 'not_found', message: 'state row was not found' });
   return state;
 }
 
@@ -624,7 +712,7 @@ function putStateNow(
   input: Extract<CoordinateCommandInput, { op: 'state.put' }>
 ): { revision: string } {
   validateStateValue(input.value);
-  const prior = readState(ctx, input.dimension, input.key);
+  const prior = readState(ctx, { dimension: input.dimension, key: input.key });
   validateStateBase(prior, input);
   const state: StoredState = {
     dimension: input.dimension,
@@ -634,13 +722,13 @@ function putStateNow(
   };
   writeBackendStorageText(ctx, {
     directory: STATE_DIRECTORY,
-    fileName: stateFileName(input.dimension, input.key),
+    fileName: stateFileName({ dimension: input.dimension, key: input.key }),
     content: stableJson(state),
   });
   auditCoordinate(ctx, {
     op: 'state.put',
     objectKind: 'state',
-    objectId: statePairId(input.dimension, input.key),
+    objectId: statePairId({ dimension: input.dimension, key: input.key }),
     actor: input.actor,
     before: prior,
     after: state,
@@ -781,7 +869,7 @@ const COORDINATE_HANDLERS = new Map<CoordinateCommandInput['op'], OperationHandl
     (ctx, input) =>
       wrap(() => {
         const row = input as Extract<CoordinateCommandInput, { op: 'state.get' }>;
-        const state = requireState(ctx, row.dimension, row.key);
+        const state = requireState(ctx, { dimension: row.dimension, key: row.key });
         return { value: state.value, revision: state.revision };
       }),
   ],
