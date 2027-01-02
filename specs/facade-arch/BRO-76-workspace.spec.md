@@ -375,7 +375,7 @@ recorded plan when no terminal outcome exists, or returns the stored
 terminal outcome once one exists; it never derives a different partial
 mutation plan. Reusing the key with different input fails
 `conflict.idempotency` per the common envelope. Both ops carry topology
-only; mapping beads to positions is workflow's composition, recorded —
+only; mapping tasks to positions is workflow's composition, recorded —
 when known — in `StackEdge.work` as provenance.
 
 **`stamp.record`** writes the attribution stamp for a shared output path
@@ -435,7 +435,7 @@ timeout is `timeout`, never an empty list.
 ### Concurrency: workspace honors, coordinate owns
 
 Workspace implementations must never implement distributed or tracker-backed
-locking — no lease tables in bd, no lock records in any tracker, no
+locking — no lease tables in any work store, no lock records in any tracker, no
 cross-machine claims. The ordering rule is:
 
 1. When `coordinate.command` (BRO-71) is filled in `bro.lock`, every
