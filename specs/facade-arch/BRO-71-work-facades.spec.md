@@ -137,6 +137,240 @@ types, priorities, labels, comments, defer, dependency links,
 duplicate/supersede links, and blocked computation. A bd implementation is a
 mapping layer; no bd-only field may be required.
 
+#### Draft v2 amendment (unratified) — task metadata and external references
+
+*This subsection is decision support for the contract-v2 amendment, not
+ratified contract text. It exists because the migration inventory shows
+`status`, `spec`, and `next` rendering `external_ref` links and ready metadata
+that task v1 cannot express; migrating those commands today would silently
+drop user-visible output.*
+
+Primary proposal: two separate typed mechanisms, because the two observed uses
+have different cardinality and trust properties.
+
+```ts
+// Primary proposal — both fields optional on Task, NewTask, TaskPatch.
+type ExternalRef = { system:string; id:string; url?:string; label?:string };
+type MetadataValue = string | number | boolean | null;
+type Task = { /* v1 fields */ externalRefs?:ExternalRef[]; metadata?:Record<string,MetadataValue> };
+```
+
+`ExternalRef.system` is a lowercase namespaced identifier
+(`<provider>[.<purpose>]`, e.g. `github.pr`, `linear.issue`); `id` is the
+opaque foreign key; `url` is a pre-rendered link when the backend can compute
+one, and renderers must prefer it over re-deriving a URL. `externalRefs` is an
+unordered set deduplicated on `(system,id)`; a patch replaces the entire set.
+Maximum 16 refs per task, `system`/`id` each at most 128 bytes UTF-8, `url` at
+most 2,048 bytes; violations fail `invalid.external_ref` before mutation.
+
+`metadata` is a namespaced flat key-value map for small scalar facts (ready
+ordering hints, routing provenance, drill-frame markers). Keys must be
+namespaced `<ns>.<name>` with `ns` matching `[a-z][a-z0-9-]*`; the `bro.` and
+`bd.` namespaces are reserved for spec-owned and backend-owned keys
+respectively, and a caller write to a reserved namespace fails
+`invalid.metadata_key` unless the spec or backend contract documents the key.
+Values are scalars only — no nested objects or arrays, so equality, indexing,
+and audit diffing stay trivially defined. At most 64 keys per task, keys at
+most 128 bytes, string values at most 1,024 bytes; violations fail
+`invalid.too_large` before mutation. Neither field participates in `ready`
+semantics, cycle detection, or conformance of v1 operations; both are
+pass-through data with revision and audit treatment identical to `labels`.
+Absent-on-read means empty, never unknown.
+
+Alternative noted for the owner: a single untyped `extensions` bag of
+arbitrary JSON. It is cheaper to specify and matches what adapters do today,
+but it gives up namespacing discipline, per-key size bounds, scalar-only
+audit diffs, and dedup semantics — the exact properties that keep multi-backend
+fan-out inspectable. The primary proposal is recommended; the bag is the
+fallback if implementers report the bounds unworkable.
+
+Failure codes: `invalid.external_ref`, `invalid.metadata_key`,
+`invalid.too_large`. Migration/compat: bd already stores metadata JSON and an
+external-ref-ish description convention; the bd adapter maps conforming keys
+pass-through and must not fail a task whose legacy rows carry out-of-shape
+metadata — instead it omits the offending keys on read and reports the
+omission in provenance `detail`, since silent data loss is worse than loud
+partial rendering. v1 implementations that never implement these fields remain
+conformant for v1 vectors; v2 vectors probe the fields through documented
+inputs and expect `unsupported` or correct round-trip.
+
+> **Decision point 1 (owner)**: ratify the dual typed mechanism
+> (`externalRefs` set + namespaced scalar `metadata` map, with the stated
+> bounds) as the task v2 extension surface — arms: (a) dual typed mechanism as
+> proposed, (b) single untyped JSON `extensions` bag, (c) no extension
+> surface, forcing `status`/`spec`/`next` migrations to drop or hard-code
+> metadata rendering.
+
+#### Draft v2 amendment (unratified) — typed close result
+
+*Decision support, not ratified text. `convoy done`, drill-frame closeout, and
+`ship`/`abandon` all close tasks with free-form result text that v1
+`CloseResolution` cannot carry; today that text either disappears or is
+smuggled into a trailing comment, which audit cannot distinguish from
+commentary.*
+
+Proposal: extend the `close` op and the `Task` shape with a typed close-result
+object while keeping the v1 resolution enum as the machine-readable summary.
+
+```ts
+type CloseResult = {
+  resolution:CloseResolution;          // unchanged v1 summary, required
+  reason?:string;                      // free-form human text, max 4,096 bytes UTF-8
+  outcome?:"success"|"failure"|"abandoned"|"neutral";  // process outcome, orthogonal to resolution
+  payload?:Record<string,MetadataValue>;               // scalar machine facts, same bounds as task metadata values
+};
+// close op becomes:
+{ op:"close"; id:ID; resolution:CloseResolution; result?:CloseResult; actor:Actor; idempotencyKey:string }
+// Task gains:
+closedResult?:CloseResult;
+```
+
+`resolution` remains mandatory at the top level so v1 consumers never need to
+parse `result`; when both are present they must agree (`invalid.close_result`
+when `result.resolution` differs). `outcome` is deliberately not folded into
+the resolution enum: `done`+`failure` (a ship attempt that merged nothing) and
+`wontdo`+`neutral` (an abandoned drill frame) are distinct real states in the
+inventory, and resolution must stay a small closed set for cross-backend
+portability. `reason` carries the drill-frame result text and ship/abandon
+closeout note verbatim; implementations must store it losslessly or fail
+`unsupported.close_result`, never truncate silently — a bounded truncation
+with a `…[truncated]` marker is permitted only when the backend advertises a
+smaller bound through capabilities. `payload` holds scalar machine facts
+(drill verdict, ship commit sha, abandon cause code) under the metadata
+namespacing rules above. Close with an identical `result` is idempotent for
+the same end state; changing any `result` field requires reopen then close,
+exactly like resolution today. `audit` events for close must include the full
+`CloseResult` in `details.after`.
+
+Failure codes: `invalid.close_result`, `unsupported.close_result`,
+`invalid.too_large`. Migration/compat: convoy's free-form close reasons map to
+`reason`; drill result text maps to `reason` plus `outcome`; ship/abandon
+closeout maps to `reason` plus `payload`. v1 callers passing only `resolution`
+are unaffected; a v1 implementation receiving `result` it cannot store must
+fail `unsupported.close_result` rather than close without it, because closing
+while dropping the record is strictly worse than refusing.
+
+> **Decision point 2 (owner)**: ratify the typed `CloseResult` shape —
+> arms: (a) the four-field object as proposed (resolution + reason + outcome +
+> scalar payload), (b) reason-text only, dropping machine-readable outcome and
+> payload, (c) no close-result surface, keeping closeout text in comments and
+> accepting the audit ambiguity.
+
+#### Draft v2 amendment (unratified) — ready-query filters and claim verification
+
+*Decision support, not ratified text. `next` needs ready metadata, prefix
+scoping, and — critically — remote claim verification: before claiming, it
+verifies against the shared remote that no other worker holds the task, a
+check the v1 `claim` input cannot even express because v1 assumes a single
+authoritative store.*
+
+Proposal: extend `ready` with typed filters and add a typed verification hook
+on `claim`.
+
+```ts
+// ready op becomes:
+{ op:"ready"; actor?:string; prefix?:string; labels?:string[]; type?:TaskType[];
+  order?:"priority"|"created"|"updated"; includeMetadata?:string[];
+  limit:number; cursor?:string }
+// claim op becomes:
+{ op:"claim"; id:ID; actor:Actor; verify?:"none"|"fresh-read" }
+```
+
+`prefix` filters task ids by byte-prefix and exists because rigs partition
+work by id prefix across clones and stores; it is a filter, not a routing
+directive, and carries no cross-store semantics. `order` is a hint for
+ready-queue selection: `priority` (priority ascending, then `createdAt`
+ascending, then `id`) is the default and the only mandatory ordering;
+`created` and `updated` are optional and unsupported implementations return
+the default ordering rather than failing, since wrong order degrades
+scheduling quality but never correctness. `includeMetadata` names metadata
+keys the caller wants echoed in the returned tasks, bounding payload size on
+large boards; absent means no metadata in `ready` results even when stored.
+
+`verify:"fresh-read"` is the verification hook: the implementation must
+re-read the task's claim state from the most authoritative source it has —
+for a replicated backend, the remote or primary, not the local replica —
+inside the same critical section as the claim mutation. When the
+implementation cannot perform that verification (offline replica, no remote
+concept) it must fail `unsupported.verification` rather than claim
+unverified; `verify:"none"` (the default when absent) is the v1 behavior and
+makes the degradation explicit at the call site instead of ambient. A claim
+lost to a verified concurrent holder fails `conflict.claimed` as today, but
+the failure detail must carry the verified holder identity when known, since
+`next` uses it for conflict notes. This hook is deliberately minimal — a
+verification *level*, not a callback or lease integration — because lease-based
+claim hardening is a coordinate composition question, not a task-contract one.
+
+Failure codes: `unsupported.verification`, `invalid.cursor` (paged ready),
+`conflict.claimed` (unchanged, enriched detail). Migration/compat: `next`'s
+prefix scoping and ready ordering map directly; remote claim verification maps
+to `verify:"fresh-read"` with the bd adapter implementing it as a Dolt-remote
+read when replication is configured and `unsupported.verification` otherwise.
+v1 `ready` inputs remain valid; cursor pagination is additive.
+
+> **Decision point 3 (owner)**: ratify the ready-filter and verification-hook
+> surface — arms: (a) typed filters + `verify` level as proposed,
+> (b) filters only, leaving verification to a coordinate-lease composition
+> outside the task contract, (c) verification only, keeping `ready` minimal
+> and pushing prefix/ordering into caller-side filtering.
+
+#### Draft v2 amendment (unratified) — actor identity contract
+
+*Decision support, not ratified text. v1 `Actor` is caller-asserted
+(`{kind,id,host?,session?}`), but the inventory shows adapters reconstructing
+identity from env/git/user chains because no backend can mint or verify it.
+Every mutation carries `actor`, so this is the highest-leverage identity gap
+in the work facades: today nothing stops a caller from claiming or closing as
+an arbitrary id, and audit records the assertion as fact.*
+
+Proposal: keep `Actor` caller-shaped for portability but add a typed
+implementation-captured attestation, mirroring the `ProcessLiveness` precedent
+in coordinate 2.x.
+
+```ts
+type ActorAttestation = {
+  capturedBy:string;      // implementation id that captured the evidence
+  evidence:{
+    envUser?:string;      // OS/environment user at invocation time
+    gitIdentity?:{ name:string; email:string };  // resolved git author identity
+    invocationChain:string[];  // ordered opaque process/host discriminators, backend-encoded
+  };
+};
+// Every mutating op gains an optional input flag:
+attest?:true
+// Command results gain (implementation-added, never caller-supplied):
+actorAttestation?:ActorAttestation
+```
+
+When `attest:true` is present, the implementation must capture the evidence at
+invocation time and bind it to the mutation record before committing; if it
+cannot capture any evidence field it omits that field, but if it cannot
+capture *any* evidence at all it fails `unsupported.attestation` rather than
+committing unattested. Caller-supplied attestation input is rejected with
+`invalid.attestation` — the shape exists in results and audit, never in
+caller input. `invocationChain` encoding is implementation/platform-owned with
+the same rule as liveness: mismatched encodings are absence of evidence, never
+evidence of impersonation or its absence. The facade records the attestation
+into audit `details` verbatim, so `audit.query` consumers can distinguish
+asserted actor from captured environment without trusting either absolutely.
+This is deliberately evidence, not authentication: the local facade boundary
+stays trusted, and a deployment crossing a trust boundary must place an
+authorizing adapter in front of the slot, exactly as coordinate inspection
+already specifies.
+
+Failure codes: `unsupported.attestation`, `invalid.attestation`.
+Migration/compat: adapters that today reconstruct env/git/user chains move
+that logic behind `attest` and stop smuggling reconstructed identity into the
+asserted `Actor.id`; v1 callers and implementations are unaffected since the
+flag is opt-in and additive.
+
+> **Decision point 4 (owner)**: ratify the attestation surface — arms: (a)
+> opt-in captured attestation as proposed, (b) mandatory attestation on every
+> mutation (stronger audit, but breaks every lightweight backend and all v1
+> conformance vectors), (c) no attestation surface, accepting caller-asserted
+> actor as the permanent ceiling of identity honesty inside the facade
+> boundary.
+
 ### `project` facade
 
 `project` is the read-mostly structural surface. It must not create, mutate,
@@ -470,6 +704,90 @@ All three workflow commands return the current `WorkflowInstance`. bd provides
 formulas, cooking/prototypes, pouring/wisp molecules, bonding, distillation,
 squashing, and variables. Those capabilities can implement the contract richly,
 but conformance must not parse or require bd formula files.
+
+#### Draft v2 amendment (unratified) — the molecule question: custom step types, formulas, dependency inputs
+
+*Decision support, not ratified text. The inventory is unambiguous: convoy
+molecules carry custom step types (`TaskType` admits only
+task/bug/feature/epic/chore), formula pouring with typed variable binding,
+dependency *inputs* (a step consuming another step's artifact, not just
+ordering after it), molecule-root listing, and step-level claim/done state —
+none of it representable in workflow v1's flat `WorkflowNode` model. Migrating
+`convoy.ts`/`convoy-run.ts`/`fleet.ts` today would be a shim, not a
+behavior-preserving facade migration. Three honest arms follow; this document
+deliberately does not pick.*
+
+**Arm (a): extend the workflow facade with a typed molecule/step-model
+contract.** Add to `WorkflowNode` an open-typed step model and typed input
+edges:
+
+```ts
+type StepType = TaskType | `molecule:${string}`;   // open extension point, namespaced
+type StepInput = { fromNode:string; artifact:string; required:boolean };
+type WorkflowNode = { /* v1 fields */ stepType?:StepType; inputs?:StepInput[];
+  stepState?:"pending"|"ready"|"claimed"|"done"|"failed"; };
+// new query op:
+{ op:"list-instances"; templateRef?:string; status?:...; limit:number; cursor?:string }
+```
+
+Cost: the largest contract surface of the three arms — step-type openness
+erodes the closed `TaskType` guarantee everywhere `type` appears (task
+create/patch, conformance vectors, cross-backend portability), input edges
+need their own validation rules (`invalid.input` for unknown node/artifact,
+missing required input blocks step readiness), and `list-instances` plus
+step-claim semantics add at least two operations and a conformance vector
+family. Migration impact: smallest for convoy itself — molecule roots map to
+instances, custom step types map to `molecule:`-prefixed `stepType`, formula
+pouring maps to `instantiate` with the existing variable machinery, dependency
+inputs map to `StepInput`. What breaks: backend neutrality weakens — a Linear
+or file-backed implementation now must implement molecule semantics or
+permanently fail `unsupported` on the convoy migration path, meaning convoy
+silently becomes bd-coupled in practice while claiming portability on paper.
+
+**Arm (b): convoy as a domain plugin with its own contract outside
+task/workflow v1.** Define a separate `convoy` slot family (molecule status/
+next/done/claim/pour/list) in its own spec, composing `task` for the leaf work
+records exactly as the ratified cross-facade composition direction allows.
+Cost: a new spec and slot family, plus composition plumbing; the typed
+invocation/provenance envelope of open point 1 becomes load-bearing sooner.
+Migration impact: convoy commands migrate to their natural contract with zero
+loss of step types, formulas, or inputs; task/workflow v1/v2 stay small and
+backend-neutral; the molecule question stops pressuring the shared contract.
+What breaks: nothing in the work facades — but the fleet/loop/convoy cluster
+stays outside the six-facade umbrella indefinitely, and every additional
+domain plugin sets a precedent that the facade family fragments rather than
+converges. The composition must preserve actor/idempotency/provenance across
+the boundary per open point 1, which is not yet mechanically specified, so arm
+(b) is partially blocked on that envelope.
+
+**Arm (c): redesign molecules onto coordinate primitives.** Treat a molecule
+as coordinate state rows plus leases over plain v1 tasks: step state machine
+lives in `state` under a convoy-owned dimension, step claiming uses leases,
+formula pouring is a client-side expansion into v1 workflow instantiation.
+Cost: highest for convoy — a real redesign of the molecule runtime, new
+reconciliation logic for step progression (coordinate intentionally has no
+multi-command transaction, so pour-then-populate is a crash-window prefix the
+redesign must make idempotent), and loss of bd's native formula/molecule
+querying. Migration impact: largest and riskiest; convoy behavior must be
+rebuilt, not adapted, and every fleet/watch/loop consumer of molecule state
+changes with it. What breaks: bd's strongest workflow mapping — pouring,
+bonding, distillation — is deliberately abandoned in exchange for total
+backend neutrality; if the redesign underestimates crash-window or
+reconciliation complexity, convoy correctness regresses in ways the shim arms
+never risk.
+
+Honest comparison: arm (a) is the smallest migration and largest contract
+cost; arm (b) is the median on both axes and the only arm that keeps the
+six-facade umbrella backend-neutral without a molecule redesign; arm (c) is
+the purest architecture and the largest migration risk. No arm is free, and
+choosing (a) or (c) forecloses (b)'s clean separation later without a second
+migration.
+
+> **Decision point 5 (owner)**: choose the molecule home — arms: (a) extend
+> workflow facade with the typed step model sketched above, (b) convoy as a
+> domain plugin with its own slot family composing `task`, (c) redesign
+> molecules onto coordinate primitives. The migration waves for batches 3, 5,
+> and 7 of the inventory cannot be scheduled honestly until this is ratified.
 
 ### `memory` facade
 
