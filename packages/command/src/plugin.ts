@@ -28,6 +28,8 @@ export interface CommandPlugin {
   flatDeprecated?: string;
   /** this entry is a spelling for another plugin */
   aliasOf?: string;
+  /** this entry dispatches by argv shape rather than exact alias equivalence */
+  facade?: true;
 }
 
 /** Identity helper — typed declaration sites. */

@@ -12,6 +12,8 @@ export interface ContractCommandRow {
   /** Names that alias TO this command (reverse aliasOf). */
   aliases: string[];
   aliasOf?: string;
+  /** Argv-shape dispatch declaration — present only for intentional facades. */
+  facade?: true;
   deprecated?: string;
   flatDeprecated?: string;
   hidden: boolean;
@@ -48,6 +50,7 @@ function commandRow(p: BroPlugin, aliases: string[]): ContractCommandRow {
     spellings: spellings(p),
     aliases,
     aliasOf: p.aliasOf,
+    facade: p.facade,
     deprecated: p.deprecated,
     flatDeprecated: p.flatDeprecated,
     hidden: p.hidden === true,

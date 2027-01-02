@@ -1210,6 +1210,7 @@
       ],
       "aliases": [],
       "aliasOf": "retrospect capture",
+      "facade": true,
       "hidden": false,
       "plan": false,
       "external": false
@@ -1585,6 +1586,7 @@
       ],
       "aliases": [],
       "aliasOf": "hooks perf",
+      "facade": true,
       "hidden": false,
       "plan": false,
       "external": false

@@ -1,0 +1,5699 @@
+{
+  "version": 1,
+  "generatedBy": "scripts/gen-surface-inventory.ts",
+  "sources": {
+    "contract": "contract/cli.json",
+    "skillsDir": "skills",
+    "skillsLock": "skills-lock.json",
+    "manifests": [
+      "plugin.json",
+      ".claude-plugin/plugin.json",
+      ".claude-plugin/marketplace.json",
+      ".codex-plugin/plugin.json",
+      ".agents/plugins/marketplace.json",
+      ".cursor-plugin/marketplace.json",
+      "plugins/cursor/bro/.cursor-plugin/plugin.json",
+      "plugins/devin/bro/plugin.json",
+      ".omp-plugin/marketplace.json",
+      "plugins/omp/bro/package.json"
+    ],
+    "commandFiles": [
+      "commands/bro.md",
+      "commands/models.md",
+      "commands/ship.md",
+      ".opencode/command/bro.md"
+    ],
+    "hookFiles": [
+      "hooks.json",
+      "plugins/devin/bro/hooks.json",
+      "plugins/claude/bro/hooks/hooks.json",
+      "plugins/codex/bro/hooks/hooks.json",
+      "plugins/cursor/bro/hooks/hooks.json"
+    ]
+  },
+  "commands": {
+    "count": 78,
+    "entries": [
+      {
+        "name": "react",
+        "ownerPlugin": "react",
+        "ownershipSource": "contract/cli.json",
+        "group": "review",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "React to a PR or review finding: <target> <+1|-1|emoji>",
+        "skill": "act",
+        "configKey": null,
+        "spellings": [
+          "react",
+          "review react"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--remove",
+          "--json",
+          "--tsv"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "debt",
+        "ownerPlugin": "debt",
+        "ownershipSource": "contract/cli.json",
+        "group": "review",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import",
+        "skill": "debt",
+        "configKey": "debt",
+        "spellings": [
+          "debt",
+          "review debt"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "status",
+            "flags": [],
+            "exits": [
+              "0",
+              "1"
+            ],
+            "json": null
+          },
+          {
+            "name": "next",
+            "flags": [
+              "--json",
+              "--claim",
+              "--area <a>",
+              "--author <u>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/debt-next.schema.json"
+          },
+          {
+            "name": "stats",
+            "flags": [
+              "--json",
+              "--by <f>"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": "schemas/cli/debt-stats.schema.json"
+          },
+          {
+            "name": "trend",
+            "flags": [
+              "--json",
+              "--by <f>",
+              "--bucket <g>",
+              "--since <date>"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": "schemas/cli/debt-trend.schema.json"
+          },
+          {
+            "name": "import",
+            "flags": [
+              "--repo <o/r>",
+              "--dry-run"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "act",
+        "ownerPlugin": "act",
+        "ownershipSource": "contract/cli.json",
+        "group": "review",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss",
+        "skill": "act",
+        "configKey": "act",
+        "spellings": [
+          "act",
+          "review act"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "facade example in Petr's refined vision",
+        "subcommands": [
+          {
+            "name": "status",
+            "flags": [
+              "--json",
+              "--pr <n>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/act-status.schema.json"
+          },
+          {
+            "name": "annotations",
+            "flags": [
+              "--json",
+              "--pr <n>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/act-annotations.schema.json"
+          },
+          {
+            "name": "dismiss",
+            "flags": [
+              "--pr <n>",
+              "--dry-run",
+              "--message <t>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "merge",
+        "ownerPlugin": "merge",
+        "ownershipSource": "contract/cli.json",
+        "group": "review",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]",
+        "skill": "act",
+        "configKey": null,
+        "spellings": [
+          "merge",
+          "review merge"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--bead <id>",
+          "--no-retro"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "ship",
+        "ownerPlugin": "ship",
+        "ownershipSource": "contract/cli.json",
+        "group": "pipeline",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle",
+        "skill": "ship",
+        "configKey": "ship",
+        "spellings": [
+          "ship",
+          "pipeline ship"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--dry-run",
+          "--json"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "status",
+            "flags": [
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "test",
+        "ownerPlugin": "test",
+        "ownershipSource": "contract/cli.json",
+        "group": "flow",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "test",
+          "flow test"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--e2e"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "convoy",
+        "ownerPlugin": "convoy",
+        "ownershipSource": "contract/cli.json",
+        "group": "flow",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Convoy execution over beads molecules: status|next|done|pour|list|run",
+        "skill": "convoy",
+        "configKey": null,
+        "spellings": [
+          "convoy",
+          "flow convoy"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "next",
+            "flags": [
+              "[mol]",
+              "--mol <id>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/convoy-next.schema.json"
+          }
+        ]
+      },
+      {
+        "name": "next",
+        "ownerPlugin": "next",
+        "ownershipSource": "contract/cli.json",
+        "group": "flow",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Claim + emit the top ready bead — the autonomous backlog loop",
+        "skill": "next",
+        "configKey": null,
+        "spellings": [
+          "next",
+          "flow next"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--list",
+          "--json",
+          "--global",
+          "--label <a,b>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/next.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "loop",
+        "ownerPlugin": "loop",
+        "ownershipSource": "contract/cli.json",
+        "group": "flow",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Autonomous backlog runner — claim → agent → gate → close → repeat",
+        "skill": "loop",
+        "configKey": "loop",
+        "spellings": [
+          "loop",
+          "flow loop"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "watchdog",
+        "ownerPlugin": "watchdog",
+        "ownershipSource": "contract/cli.json",
+        "group": "flow",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]",
+        "skill": "watchdog",
+        "configKey": null,
+        "spellings": [
+          "watchdog",
+          "flow watchdog"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/watchdog.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "pipeline",
+        "ownerPlugin": "pipeline",
+        "ownershipSource": "contract/cli.json",
+        "group": "pipeline",
+        "isGroupHost": true,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "pipeline"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
+        "subcommands": [
+          {
+            "name": "run",
+            "flags": [
+              "--formula <file>",
+              "--engines <module>",
+              "--customer <id>",
+              "--label <label>",
+              "--item <id>",
+              "--limit <n>",
+              "--max-in-flight <n>",
+              "--dry-run",
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "accept",
+            "flags": [
+              "--notes <text>",
+              "--by <id>",
+              "--run <id>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "answer",
+            "flags": [
+              "-m <text>",
+              "--message <text>",
+              "--answers-file <path>",
+              "--by <id>",
+              "--run <id>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "delegate",
+            "flags": [
+              "<item>",
+              "<spec>",
+              "--by <id>",
+              "--run <id>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "wake",
+            "flags": [
+              "--engines <module>",
+              "--formula <file>",
+              "--formula-dir <dir>",
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "fleet",
+        "ownerPlugin": "fleet",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": true,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear <account> | --all]; leases [--json | release <key>]; hosts [--json]",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "fleet"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--live",
+          "--every N"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/fleet.schema.json",
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
+        "subcommands": [
+          {
+            "name": "can-spawn",
+            "flags": [
+              "<provider>",
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "hosts",
+            "flags": [
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/fleet-hosts.schema.json"
+          },
+          {
+            "name": "leases",
+            "flags": [
+              "--json",
+              "release <key>"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": "schemas/cli/fleet-leases.schema.json"
+          },
+          {
+            "name": "walls",
+            "flags": [
+              "--json",
+              "clear <account>|--all"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": "schemas/cli/fleet-walls.schema.json"
+          }
+        ]
+      },
+      {
+        "name": "archive",
+        "ownerPlugin": "archive",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive",
+        "skill": null,
+        "configKey": "sessionStore",
+        "spellings": [
+          "archive",
+          "fleet archive"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "status",
+            "flags": [
+              "[session]",
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/archive-status.schema.json"
+          },
+          {
+            "name": "run",
+            "flags": [
+              "--dry-run",
+              "--session <s>",
+              "--dir <d>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "prune",
+            "flags": [
+              "--dry-run",
+              "--dir <d>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "sessions",
+        "ownerPlugin": "sessions",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json]",
+        "skill": null,
+        "configKey": "sessionStore",
+        "spellings": [
+          "sessions",
+          "fleet sessions"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--project",
+          "--all",
+          "--host <h>",
+          "--live",
+          "--tree"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/sessions.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "resume",
+            "flags": [
+              "<id>",
+              "--print",
+              "--last",
+              "--pick"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "mode",
+        "ownerPlugin": "mode",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]",
+        "skill": "mode",
+        "configKey": null,
+        "spellings": [
+          "mode",
+          "fleet mode"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--session <sid>",
+          "--host <h>",
+          "--mode <m>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/mode.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "get",
+            "flags": [],
+            "exits": [],
+            "json": null
+          },
+          {
+            "name": "list",
+            "flags": [],
+            "exits": [],
+            "json": null
+          },
+          {
+            "name": "clear",
+            "flags": [],
+            "exits": [],
+            "json": null
+          },
+          {
+            "name": "render",
+            "flags": [],
+            "exits": [],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "claim",
+        "ownerPlugin": "claim",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "claim",
+          "fleet claim"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--session <sid>",
+          "--host <h>",
+          "--ttl <sec>",
+          "--exclusive",
+          "--shared",
+          "--project",
+          "--resource <prefix>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": "schemas/cli/claim.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "release",
+            "flags": [],
+            "exits": [],
+            "json": null
+          },
+          {
+            "name": "list",
+            "flags": [],
+            "exits": [],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "delegate",
+        "ownerPlugin": "delegate",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)",
+        "skill": "delegate",
+        "configKey": null,
+        "spellings": [
+          "delegate",
+          "fleet delegate"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--wait",
+          "--detach",
+          "--prompt <text>",
+          "--prompt-file <file>",
+          "--provider <name>",
+          "--class <name>",
+          "--model <m>",
+          "--timeout <sec>",
+          "--connector <name>",
+          "--worktree <path>",
+          "--auto-approve",
+          "--beads-dir <dir>",
+          "--json"
+        ],
+        "exits": [
+          "0",
+          "1"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "agents",
+        "ownerPlugin": "agents",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Agent supervisor — status|up|down over the orchestrator connectors",
+        "skill": "agents",
+        "configKey": "agents",
+        "spellings": [
+          "agents",
+          "fleet agents"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "status",
+            "flags": [
+              "--json",
+              "--connector <name>"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/agents-status.schema.json"
+          }
+        ]
+      },
+      {
+        "name": "status",
+        "ownerPlugin": "status",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "The compact live board — beads + fleet + drill + git [--json|--deep]",
+        "skill": "status",
+        "configKey": null,
+        "spellings": [
+          "status",
+          "fleet status"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--deep"
+        ],
+        "exits": [
+          "0"
+        ],
+        "json": "schemas/cli/fleet-status.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "notify",
+        "ownerPlugin": "notify",
+        "ownershipSource": "contract/cli.json",
+        "group": "comms",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Drop an event into the session mailbox — drained into context by the next postTool probe",
+        "skill": "notify",
+        "configKey": null,
+        "spellings": [
+          "notify",
+          "comms notify"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "msg",
+        "ownerPlugin": "msg",
+        "ownershipSource": "contract/cli.json",
+        "group": "comms",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Message a fleet session — ledger-resolved <host>:<sid>|sid|agentId|orchestrator; inbox file on proven hosts + events record",
+        "skill": "msg",
+        "configKey": null,
+        "spellings": [
+          "msg",
+          "comms msg"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--kind <k>",
+          "--in-reply-to <r>",
+          "--key <k>"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "sinks",
+        "ownerPlugin": "sinks",
+        "ownershipSource": "contract/cli.json",
+        "group": "comms",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Outbound event sinks — list configured webhooks, send a probe [list|test]",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "sinks",
+          "comms sinks"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "watch",
+        "ownerPlugin": "watch",
+        "ownershipSource": "contract/cli.json",
+        "group": "review",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]",
+        "skill": "watch",
+        "configKey": "watch",
+        "spellings": [
+          "watch",
+          "review watch"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--once"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/watch.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "drive",
+        "ownerPlugin": "drive",
+        "ownershipSource": "contract/cli.json",
+        "group": "review",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]",
+        "skill": "drive",
+        "configKey": "drive",
+        "spellings": [
+          "drive",
+          "review drive"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "daemon",
+        "ownerPlugin": "daemon",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]",
+        "skill": "daemon",
+        "configKey": null,
+        "spellings": [
+          "daemon",
+          "fleet daemon"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "resume",
+        "ownerPlugin": "resume",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]",
+        "skill": "resume",
+        "configKey": null,
+        "spellings": [
+          "resume",
+          "fleet resume"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--json",
+          "--dry-run"
+        ],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": "schemas/cli/fleet-resume.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "serve",
+        "ownerPlugin": "serve",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]",
+        "skill": "serve",
+        "configKey": "serve",
+        "spellings": [
+          "serve",
+          "fleet serve"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
+        "subcommands": []
+      },
+      {
+        "name": "provider",
+        "ownerPlugin": "provider",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Claude-facing Messages-API plane — host listener + url|token|env wiring helpers",
+        "skill": "provider",
+        "configKey": null,
+        "spellings": [
+          "provider",
+          "fleet provider"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
+        "subcommands": []
+      },
+      {
+        "name": "mcp",
+        "ownerPlugin": "mcp",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Stdio MCP server over the read planes — bro_<plane>_<read> tools",
+        "skill": "mcp",
+        "configKey": null,
+        "spellings": [
+          "mcp",
+          "fleet mcp"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
+        "subcommands": []
+      },
+      {
+        "name": "pulse",
+        "ownerPlugin": "pulse",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- <cmd>…]",
+        "skill": "pulse",
+        "configKey": null,
+        "spellings": [
+          "pulse",
+          "fleet pulse"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "bus",
+        "ownerPlugin": "bus",
+        "ownershipSource": "contract/cli.json",
+        "group": "comms",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Local event bus — serve/publish/subscribe agent events by topic",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "bus",
+          "comms bus"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "check",
+        "ownerPlugin": "check",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Run the repo sverka workflow — per-step stats + findings [--json]",
+        "skill": "check",
+        "configKey": "check",
+        "spellings": [
+          "check"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "cleanup",
+        "ownerPlugin": "cleanup",
+        "ownershipSource": "contract/cli.json",
+        "group": "review",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "cleanup",
+          "review cleanup"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "drill",
+        "ownerPlugin": "drill",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Scoped descent over beads: down|up|current|tree|list|report|distill",
+        "skill": "drill",
+        "configKey": "drill",
+        "spellings": [
+          "drill",
+          "work drill"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "facade example in Petr's refined vision",
+        "subcommands": []
+      },
+      {
+        "name": "unwind",
+        "ownerPlugin": "unwind",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": "drill up",
+        "facade": false,
+        "external": false,
+        "summary": "Alias for `drill up`",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "unwind",
+          "work unwind"
+        ],
+        "argvPrefix": [
+          "up"
+        ],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "spelling inherits layer from drill",
+        "subcommands": []
+      },
+      {
+        "name": "queue",
+        "ownerPlugin": "queue",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "queue",
+          "work queue"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "retrospect",
+        "ownerPlugin": "retrospect",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Self-correction: capture|record|status|list|schema",
+        "skill": "wtf",
+        "configKey": null,
+        "spellings": [
+          "retrospect",
+          "self retrospect"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "wtf",
+        "ownerPlugin": "wtf",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": "retrospect capture",
+        "facade": true,
+        "external": false,
+        "summary": "Alias for `retrospect capture` — vent, verbatim",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "wtf",
+          "self wtf"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "spelling inherits layer from retrospect",
+        "subcommands": []
+      },
+      {
+        "name": "learn",
+        "ownerPlugin": "learn",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe",
+        "skill": "learn",
+        "configKey": "learn",
+        "spellings": [
+          "learn",
+          "self learn"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "profile",
+        "ownerPlugin": "profile",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Composable bro profile — core ⊕ config layers: personality + behavior [--json]",
+        "skill": null,
+        "configKey": "profile",
+        "spellings": [
+          "profile",
+          "self profile"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "goal",
+        "ownerPlugin": "goal",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Session-scoped completion goal — status|pause|resume|clear, or <condition> to set; hooks remind + judge-verdict",
+        "skill": "goal",
+        "configKey": "goal",
+        "spellings": [
+          "goal",
+          "work goal"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "skills",
+        "ownerPlugin": "skills",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]",
+        "skill": "skills",
+        "configKey": "skills",
+        "spellings": [
+          "skills",
+          "self skills"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "sync",
+            "flags": [
+              "--root <dir>",
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/skills-sync.schema.json"
+          },
+          {
+            "name": "list",
+            "flags": [
+              "--root <dir>",
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": "schemas/cli/skills-list.schema.json"
+          }
+        ]
+      },
+      {
+        "name": "judge",
+        "ownerPlugin": "judge",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Calibrated decision judge — decide smoke test over systemone + llm-judge",
+        "skill": "judge",
+        "configKey": "judge",
+        "spellings": [
+          "judge",
+          "self judge"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "dogfood",
+        "ownerPlugin": "dogfood",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict",
+        "skill": "dogfood",
+        "configKey": null,
+        "spellings": [
+          "dogfood",
+          "self dogfood"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "benchmark",
+        "ownerPlugin": "benchmark",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Paired bare-vs-BRO workflow outcome benchmarks",
+        "skill": "dogfood",
+        "configKey": null,
+        "spellings": [
+          "benchmark",
+          "self benchmark"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "guard",
+        "ownerPlugin": "guard",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Declarative prompt guards — list resolved declarations [--json]",
+        "skill": null,
+        "configKey": "guard",
+        "spellings": [
+          "guard",
+          "self guard"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "docs",
+        "ownerPlugin": "docs",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": true,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Doc-type dispatch — `bro <verb> <noun|ref>` (bro <verb> store|task)",
+        "skill": "docs",
+        "configKey": "beads",
+        "spellings": [
+          "docs"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
+        "subcommands": []
+      },
+      {
+        "name": "work",
+        "ownerPlugin": "work",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": true,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Parallel-friendly worktrees: enter|leave|list|prune",
+        "skill": "work",
+        "configKey": "stack",
+        "spellings": [
+          "work"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
+        "subcommands": []
+      },
+      {
+        "name": "stack",
+        "ownerPlugin": "stack",
+        "ownershipSource": "contract/cli.json",
+        "group": "flow",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Stacked bead→worktree→PR chains: push|list|sync|publish|merge",
+        "skill": "stack",
+        "configKey": null,
+        "spellings": [
+          "stack",
+          "flow stack"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "stamp",
+        "ownerPlugin": "stamp",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Attribute shared-output writes — record/read the last build stamp",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "stamp",
+          "work stamp"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "spec",
+        "ownerPlugin": "spec",
+        "ownershipSource": "contract/cli.json",
+        "group": "spec",
+        "isGroupHost": true,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init",
+        "skill": "sdd",
+        "configKey": "sdd",
+        "spellings": [
+          "spec"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
+        "subcommands": []
+      },
+      {
+        "name": "hooks",
+        "ownerPlugin": "hooks",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": true,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Agent lifecycle hooks",
+        "skill": null,
+        "configKey": "freshness",
+        "spellings": [
+          "hooks"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
+        "subcommands": []
+      },
+      {
+        "name": "telemetry",
+        "ownerPlugin": "telemetry",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": "hooks perf",
+        "facade": true,
+        "external": false,
+        "summary": "Hook + command latency report — perf journal rollup [--session <id>] [--json]",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "telemetry",
+          "fleet telemetry"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "spelling inherits layer from hooks",
+        "subcommands": []
+      },
+      {
+        "name": "trace",
+        "ownerPlugin": "trace",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "<ref> → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals",
+        "skill": "trace",
+        "configKey": "telemetry",
+        "spellings": [
+          "trace",
+          "fleet trace"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "otel",
+        "ownerPlugin": "otel",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)",
+        "skill": "otel",
+        "configKey": "otel",
+        "spellings": [
+          "otel",
+          "fleet otel"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [
+          "0",
+          "2"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "status",
+            "flags": [
+              "--json"
+            ],
+            "exits": [
+              "0"
+            ],
+            "json": null
+          },
+          {
+            "name": "test",
+            "flags": [
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "on",
+            "flags": [],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": null
+          },
+          {
+            "name": "off",
+            "flags": [],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "acp-worker",
+        "ownerPlugin": "acp-worker",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": true,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "ACP provider spawn unit — backends exec this; never typed",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "acp-worker"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
+        "subcommands": []
+      },
+      {
+        "name": "herdr",
+        "ownerPlugin": "herdr",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": true,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Herdr bridge — pane-facing helpers (status-view); spawned, never typed",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "herdr"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
+        "subcommands": []
+      },
+      {
+        "name": "acp",
+        "ownerPlugin": "acp",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- <agent cmd>` the cascade edge",
+        "skill": "acp",
+        "configKey": null,
+        "spellings": [
+          "acp",
+          "fleet acp"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "--provider <name>",
+          "--class <name>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2"
+        ],
+        "json": null,
+        "layer": "host-adapter",
+        "layerBasis": "host transport/protocol edge",
+        "subcommands": [
+          {
+            "name": "proxy",
+            "flags": [],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "providers",
+        "ownerPlugin": "providers",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Provider registry — models catalog as <provider>/<model> [name…]",
+        "skill": "providers",
+        "configKey": null,
+        "spellings": [
+          "providers",
+          "self providers"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "router",
+        "ownerPlugin": "router",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]",
+        "skill": "brouter",
+        "configKey": null,
+        "spellings": [
+          "router"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "setup",
+        "ownerPlugin": "setup",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Wire bro into the current repo",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "setup"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
+        "subcommands": []
+      },
+      {
+        "name": "doctor",
+        "ownerPlugin": "doctor",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "doctor"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
+        "subcommands": []
+      },
+      {
+        "name": "rig",
+        "ownerPlugin": "rig",
+        "ownershipSource": "contract/cli.json",
+        "group": "fleet",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install",
+        "skill": "rig",
+        "configKey": "rig",
+        "spellings": [
+          "rig",
+          "fleet rig"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "status",
+            "flags": [
+              "--repo <dir>",
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/rig-status.schema.json"
+          },
+          {
+            "name": "next",
+            "flags": [
+              "--json"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/rig-next.schema.json"
+          }
+        ]
+      },
+      {
+        "name": "sync",
+        "ownerPlugin": "sync",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Push/pull artifact dirs on refs/bro/data [--pull]",
+        "skill": "sync",
+        "configKey": "sync",
+        "spellings": [
+          "sync",
+          "work sync"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "sweep",
+        "ownerPlugin": "sweep",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune",
+        "skill": "sweep",
+        "configKey": "sweep",
+        "spellings": [
+          "sweep",
+          "work sweep"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": [
+          {
+            "name": "open",
+            "flags": [
+              "dry-run"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": null
+          }
+        ]
+      },
+      {
+        "name": "groom",
+        "ownerPlugin": "groom",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in)",
+        "skill": "groom",
+        "configKey": "groom",
+        "spellings": [
+          "groom",
+          "work groom"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "update",
+        "ownerPlugin": "update",
+        "ownershipSource": "contract/cli.json",
+        "group": "self",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Self-update: source checkout → build → pinned global install → refresh installed/stale host clients",
+        "skill": "update",
+        "configKey": "update",
+        "spellings": [
+          "update",
+          "self update"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
+        "subcommands": []
+      },
+      {
+        "name": "query",
+        "ownerPlugin": "query",
+        "ownershipSource": "contract/cli.json",
+        "group": "plan",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Cross-provider GraphQL plan — `bro query <plan.toml>` or `kind = \"query\"` via `bro run`",
+        "skill": "query",
+        "configKey": "query",
+        "spellings": [
+          "query",
+          "plan query"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "ask",
+        "ownerPlugin": "ask",
+        "ownershipSource": "contract/cli.json",
+        "group": "plan",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Ask advisors — `bro ask --role search \"prompt\"` or `kind = \"ask\"` via `bro run`",
+        "skill": "ask",
+        "configKey": "ask",
+        "spellings": [
+          "ask",
+          "plan ask"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "facade example in Petr's refined vision",
+        "subcommands": []
+      },
+      {
+        "name": "mesh",
+        "ownerPlugin": "mesh",
+        "ownershipSource": "contract/cli.json",
+        "group": "mesh",
+        "isGroupHost": true,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings",
+        "skill": "mesh",
+        "configKey": "mesh",
+        "spellings": [
+          "mesh"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
+        "subcommands": [
+          {
+            "name": "inbox",
+            "flags": [
+              "--json",
+              "--no-pull"
+            ],
+            "exits": [
+              "0",
+              "2"
+            ],
+            "json": "schemas/cli/mesh-inbox.schema.json"
+          },
+          {
+            "name": "wait",
+            "flags": [
+              "<thread>",
+              "--json",
+              "--no-pull"
+            ],
+            "exits": [
+              "0",
+              "1",
+              "2"
+            ],
+            "json": "schemas/cli/mesh-wait.schema.json"
+          }
+        ]
+      },
+      {
+        "name": "request",
+        "ownerPlugin": "request",
+        "ownershipSource": "contract/cli.json",
+        "group": "mesh",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "request",
+          "mesh request"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "wait",
+        "ownerPlugin": "wait",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "wait"
+        ],
+        "argvPrefix": [],
+        "flags": [
+          "external:<rig>:<id>…",
+          "--json",
+          "--every <sec>",
+          "--timeout <sec>"
+        ],
+        "exits": [
+          "0",
+          "1",
+          "2",
+          "3",
+          "4"
+        ],
+        "json": "schemas/cli/wait.schema.json",
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "run",
+        "ownerPlugin": "run",
+        "ownershipSource": "contract/cli.json",
+        "group": "plan",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Execute a plan file — `kind` routes to the owning plugin",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "run",
+          "plan run"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "exec",
+        "ownerPlugin": "exec",
+        "ownershipSource": "contract/cli.json",
+        "group": "work",
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)",
+        "skill": "exec",
+        "configKey": null,
+        "spellings": [
+          "exec",
+          "work exec"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [
+          "2",
+          "130"
+        ],
+        "json": null,
+        "layer": "implementation-plugin",
+        "layerBasis": "default behavioral plugin pending ratification",
+        "subcommands": []
+      },
+      {
+        "name": "plan",
+        "ownerPlugin": "plan",
+        "ownershipSource": "contract/cli.json",
+        "group": "plan",
+        "isGroupHost": true,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "plan"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "facade-plugin",
+        "layerBasis": "same-named group host with namespace fallthrough",
+        "subcommands": []
+      },
+      {
+        "name": "plugins",
+        "ownerPlugin": "plugins",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "The BroPlugin registry — plugins for bro (commands, skills, config)",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "plugins"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
+        "subcommands": []
+      },
+      {
+        "name": "clients",
+        "ownerPlugin": "clients",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": false,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "Agents that use bro — install matrix + adapters: list|install|uninstall <client>",
+        "skill": "clients",
+        "configKey": null,
+        "spellings": [
+          "clients"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
+        "subcommands": []
+      },
+      {
+        "name": "contract",
+        "ownerPlugin": "contract",
+        "ownershipSource": "contract/cli.json",
+        "group": null,
+        "isGroupHost": false,
+        "hidden": true,
+        "deprecated": null,
+        "flatDeprecated": null,
+        "aliasOf": null,
+        "facade": false,
+        "external": false,
+        "summary": "The CLI surface as data — dump|check|gen over the registry",
+        "skill": null,
+        "configKey": null,
+        "spellings": [
+          "contract"
+        ],
+        "argvPrefix": [],
+        "flags": [],
+        "exits": [],
+        "json": null,
+        "layer": "bootstrap-core",
+        "layerBasis": "config, contract, marketplace, or dispatch seed",
+        "subcommands": []
+      }
+    ],
+    "tree": [
+      {
+        "type": "group",
+        "name": "review",
+        "summary": "PR review loop — gates, threads, debt",
+        "commands": [
+          {
+            "name": "react",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "debt",
+            "hidden": false,
+            "subcommands": [
+              "status",
+              "next",
+              "stats",
+              "trend",
+              "import"
+            ]
+          },
+          {
+            "name": "act",
+            "hidden": false,
+            "subcommands": [
+              "status",
+              "annotations",
+              "dismiss"
+            ]
+          },
+          {
+            "name": "merge",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "watch",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "drive",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "cleanup",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "flow",
+        "summary": "scheduling & work chains — claims, loops, stacks",
+        "commands": [
+          {
+            "name": "test",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "convoy",
+            "hidden": false,
+            "subcommands": [
+              "next"
+            ]
+          },
+          {
+            "name": "next",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "loop",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "watchdog",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "stack",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "fleet",
+        "summary": "agent plane — workers, serve, the board",
+        "commands": [
+          {
+            "name": "fleet",
+            "hidden": false,
+            "subcommands": [
+              "can-spawn",
+              "hosts",
+              "leases",
+              "walls"
+            ]
+          },
+          {
+            "name": "archive",
+            "hidden": false,
+            "subcommands": [
+              "status",
+              "run",
+              "prune"
+            ]
+          },
+          {
+            "name": "sessions",
+            "hidden": false,
+            "subcommands": [
+              "resume"
+            ]
+          },
+          {
+            "name": "mode",
+            "hidden": false,
+            "subcommands": [
+              "get",
+              "list",
+              "clear",
+              "render"
+            ]
+          },
+          {
+            "name": "claim",
+            "hidden": false,
+            "subcommands": [
+              "release",
+              "list"
+            ]
+          },
+          {
+            "name": "delegate",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "agents",
+            "hidden": false,
+            "subcommands": [
+              "status"
+            ]
+          },
+          {
+            "name": "status",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "daemon",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "resume",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "serve",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "provider",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "mcp",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "pulse",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "telemetry",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "trace",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "otel",
+            "hidden": false,
+            "subcommands": [
+              "status",
+              "test",
+              "on",
+              "off"
+            ]
+          },
+          {
+            "name": "acp",
+            "hidden": false,
+            "subcommands": [
+              "proxy"
+            ]
+          },
+          {
+            "name": "rig",
+            "hidden": false,
+            "subcommands": [
+              "status",
+              "next"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "work",
+        "summary": "worktree & session mechanics",
+        "commands": [
+          {
+            "name": "drill",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "unwind",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "queue",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "goal",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "work",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "stamp",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "sync",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "sweep",
+            "hidden": false,
+            "subcommands": [
+              "open"
+            ]
+          },
+          {
+            "name": "groom",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "exec",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "self",
+        "summary": "self-correction — retro, lessons, judgment, guards",
+        "commands": [
+          {
+            "name": "retrospect",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "wtf",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "learn",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "profile",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "skills",
+            "hidden": false,
+            "subcommands": [
+              "sync",
+              "list"
+            ]
+          },
+          {
+            "name": "judge",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "dogfood",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "benchmark",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "guard",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "providers",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "update",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "comms",
+        "summary": "events & session mailbox",
+        "commands": [
+          {
+            "name": "notify",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "msg",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "sinks",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "bus",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "plan",
+        "summary": "versioned plans",
+        "commands": [
+          {
+            "name": "query",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "ask",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "run",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "plan",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "mesh",
+        "summary": "inter-rig federation",
+        "commands": [
+          {
+            "name": "mesh",
+            "hidden": false,
+            "subcommands": [
+              "inbox",
+              "wait"
+            ]
+          },
+          {
+            "name": "request",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "spec",
+        "summary": "spec-driven development",
+        "commands": [
+          {
+            "name": "spec",
+            "hidden": false,
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "type": "group",
+        "name": "pipeline",
+        "summary": "pipeline customer surface — accept verdicts, intake answers",
+        "commands": [
+          {
+            "name": "ship",
+            "hidden": false,
+            "subcommands": [
+              "status"
+            ]
+          },
+          {
+            "name": "pipeline",
+            "hidden": false,
+            "subcommands": [
+              "run",
+              "accept",
+              "answer",
+              "delegate",
+              "wake"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "ungrouped",
+        "name": null,
+        "summary": null,
+        "commands": [
+          {
+            "name": "check",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "docs",
+            "hidden": true,
+            "subcommands": []
+          },
+          {
+            "name": "hooks",
+            "hidden": true,
+            "subcommands": []
+          },
+          {
+            "name": "acp-worker",
+            "hidden": true,
+            "subcommands": []
+          },
+          {
+            "name": "herdr",
+            "hidden": true,
+            "subcommands": []
+          },
+          {
+            "name": "router",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "setup",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "doctor",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "wait",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "plugins",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "clients",
+            "hidden": false,
+            "subcommands": []
+          },
+          {
+            "name": "contract",
+            "hidden": true,
+            "subcommands": []
+          }
+        ]
+      }
+    ]
+  },
+  "facades": [
+    {
+      "name": "wtf",
+      "ownerPlugin": "wtf",
+      "group": "self",
+      "aliasOf": "retrospect capture",
+      "summary": "Alias for `retrospect capture` — vent, verbatim",
+      "argvShapeEvidence": "declared facade for retrospect capture; exact alias equivalence is not claimed"
+    },
+    {
+      "name": "telemetry",
+      "ownerPlugin": "telemetry",
+      "group": "fleet",
+      "aliasOf": "hooks perf",
+      "summary": "Hook + command latency report — perf journal rollup [--session <id>] [--json]",
+      "argvShapeEvidence": "declared facade for hooks perf; exact alias equivalence is not claimed"
+    }
+  ],
+  "groups": [
+    {
+      "name": "review",
+      "summary": "PR review loop — gates, threads, debt",
+      "hostPlugin": null,
+      "members": [
+        {
+          "plugin": "react",
+          "contributesTo": "review",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "debt",
+          "contributesTo": "review",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "act",
+          "contributesTo": "review",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "merge",
+          "contributesTo": "review",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "watch",
+          "contributesTo": "review",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "drive",
+          "contributesTo": "review",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "cleanup",
+          "contributesTo": "review",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        }
+      ]
+    },
+    {
+      "name": "flow",
+      "summary": "scheduling & work chains — claims, loops, stacks",
+      "hostPlugin": null,
+      "members": [
+        {
+          "plugin": "test",
+          "contributesTo": "flow",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "convoy",
+          "contributesTo": "flow",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "next",
+          "contributesTo": "flow",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "loop",
+          "contributesTo": "flow",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "watchdog",
+          "contributesTo": "flow",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "stack",
+          "contributesTo": "flow",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        }
+      ]
+    },
+    {
+      "name": "fleet",
+      "summary": "agent plane — workers, serve, the board",
+      "hostPlugin": "fleet",
+      "members": [
+        {
+          "plugin": "fleet",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "host",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": false,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "archive",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "sessions",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "mode",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "claim",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "delegate",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "agents",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "status",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "daemon",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "resume",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "serve",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "provider",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "mcp",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "pulse",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "telemetry",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "facade-alias",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "trace",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "otel",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "acp",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "rig",
+          "contributesTo": "fleet",
+          "hostPlugin": "fleet",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        }
+      ]
+    },
+    {
+      "name": "work",
+      "summary": "worktree & session mechanics",
+      "hostPlugin": "work",
+      "members": [
+        {
+          "plugin": "drill",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "unwind",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "alias",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "queue",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "goal",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "work",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "host",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": false,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "stamp",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "sync",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "sweep",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "groom",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "exec",
+          "contributesTo": "work",
+          "hostPlugin": "work",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        }
+      ]
+    },
+    {
+      "name": "self",
+      "summary": "self-correction — retro, lessons, judgment, guards",
+      "hostPlugin": null,
+      "members": [
+        {
+          "plugin": "retrospect",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "wtf",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "facade-alias",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "learn",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "profile",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "skills",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "judge",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "dogfood",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "benchmark",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "guard",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "providers",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "update",
+          "contributesTo": "self",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        }
+      ]
+    },
+    {
+      "name": "comms",
+      "summary": "events & session mailbox",
+      "hostPlugin": null,
+      "members": [
+        {
+          "plugin": "notify",
+          "contributesTo": "comms",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "msg",
+          "contributesTo": "comms",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "sinks",
+          "contributesTo": "comms",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "bus",
+          "contributesTo": "comms",
+          "hostPlugin": null,
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": false
+        }
+      ]
+    },
+    {
+      "name": "plan",
+      "summary": "versioned plans",
+      "hostPlugin": "plan",
+      "members": [
+        {
+          "plugin": "query",
+          "contributesTo": "plan",
+          "hostPlugin": "plan",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "ask",
+          "contributesTo": "plan",
+          "hostPlugin": "plan",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "run",
+          "contributesTo": "plan",
+          "hostPlugin": "plan",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "plan",
+          "contributesTo": "plan",
+          "hostPlugin": "plan",
+          "edge": "host",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": false,
+          "modifiesHostNamespace": false
+        }
+      ]
+    },
+    {
+      "name": "mesh",
+      "summary": "inter-rig federation",
+      "hostPlugin": "mesh",
+      "members": [
+        {
+          "plugin": "mesh",
+          "contributesTo": "mesh",
+          "hostPlugin": "mesh",
+          "edge": "host",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": false,
+          "modifiesHostNamespace": false
+        },
+        {
+          "plugin": "request",
+          "contributesTo": "mesh",
+          "hostPlugin": "mesh",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        }
+      ]
+    },
+    {
+      "name": "spec",
+      "summary": "spec-driven development",
+      "hostPlugin": "spec",
+      "members": [
+        {
+          "plugin": "spec",
+          "contributesTo": "spec",
+          "hostPlugin": "spec",
+          "edge": "host",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": false,
+          "modifiesHostNamespace": false
+        }
+      ]
+    },
+    {
+      "name": "pipeline",
+      "summary": "pipeline customer surface — accept verdicts, intake answers",
+      "hostPlugin": "pipeline",
+      "members": [
+        {
+          "plugin": "ship",
+          "contributesTo": "pipeline",
+          "hostPlugin": "pipeline",
+          "edge": "member",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": true,
+          "modifiesHostNamespace": true
+        },
+        {
+          "plugin": "pipeline",
+          "contributesTo": "pipeline",
+          "hostPlugin": "pipeline",
+          "edge": "host",
+          "hidden": false,
+          "external": false,
+          "modifiesGroupNamespace": false,
+          "modifiesHostNamespace": false
+        }
+      ]
+    }
+  ],
+  "facadeEdges": [
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "archive",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "sessions",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "mode",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "claim",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "delegate",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "agents",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "status",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "daemon",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "resume",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "serve",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "provider",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "mcp",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "pulse",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "trace",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "otel",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "acp",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "fleet",
+      "implementationPlugin": "rig",
+      "group": "fleet",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "drill",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "queue",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "goal",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "stamp",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "sync",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "sweep",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "groom",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "work",
+      "implementationPlugin": "exec",
+      "group": "work",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "plan",
+      "implementationPlugin": "query",
+      "group": "plan",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "plan",
+      "implementationPlugin": "ask",
+      "group": "plan",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "plan",
+      "implementationPlugin": "run",
+      "group": "plan",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "mesh",
+      "implementationPlugin": "request",
+      "group": "mesh",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    },
+    {
+      "facadePlugin": "pipeline",
+      "implementationPlugin": "ship",
+      "group": "pipeline",
+      "evidence": "group-member-namespace",
+      "hidden": false,
+      "external": false
+    }
+  ],
+  "skills": {
+    "entries": [
+      {
+        "name": "acp",
+        "kind": "local",
+        "path": "skills/acp",
+        "present": true,
+        "description": "Use when an ACP client (Zed, JetBrains, Neovim, or any `* acp` agent binary) should reach bro's surface or sit behind bro's hook seam — bare `bro acp` is bro-as-agent (CLI contract as slash commands, free-form prompts routed to the configured provider); `bro acp proxy -- <agent cmd>` is the cascading edge: verbatim forwarding plus session context on the first prompt. Thin wrapper over the bro CLI — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "acp"
+        ]
+      },
+      {
+        "name": "act",
+        "kind": "local",
+        "path": "skills/act",
+        "present": true,
+        "description": "Use when the user invokes /act on an open PR or a 'bro: PR #N ...' status ping arrives — the review-fix loop. The instruction program uses `bro review act status` as the only source for user-facing PR-state claims, works threads deliberately, replies or resolves, and re-checks the gate; the CLI owns the mutations. Requires `bro` (npx -y @broject/bro@0) and gh.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "react",
+          "act",
+          "merge"
+        ]
+      },
+      {
+        "name": "agents",
+        "kind": "local",
+        "path": "skills/agents",
+        "present": true,
+        "description": "Use when supervising bro-managed agents — respawn a lost worker, stop one, or check the agent plane across orchestrator connectors. Thin wrapper over `bro fleet agents` — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "agents"
+        ]
+      },
+      {
+        "name": "ask",
+        "kind": "local",
+        "path": "skills/ask",
+        "present": true,
+        "description": "Use when asking read-only advisors for parallel answers with `bro ask` or writing a `kind = \"ask\"` plan. Select by role or name and read the attributed results.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "ask"
+        ]
+      },
+      {
+        "name": "bro",
+        "kind": "local",
+        "path": "skills/bro",
+        "present": true,
+        "description": "Use when the user invokes /bro with anything — a family name (act, debt, work, drill, wtf…), a question, or a freeform prompt. Adopt the bro profile (via `bro profile`), route to the matching bro skill, and proceed under its policy. `/bro` or `/bro help` prints this help; `/bro status` runs the board.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": []
+      },
+      {
+        "name": "bro-herdr",
+        "kind": "local",
+        "path": "skills/bro-herdr",
+        "present": true,
+        "description": "Use when driving herdr agent sessions — sending a session a prompt, reading agent status, reporting agent state, or tearing a worktree down. The orchestration playbook: /goal-first prompts, composer-queue delivery, live-pane report binding, invisible metadata tokens, and the five-step teardown order.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": []
+      },
+      {
+        "name": "brouter",
+        "kind": "local",
+        "path": "skills/brouter",
+        "present": true,
+        "description": "Use when the model list a client shows is wrong, filtered, or empty — the router's served catalog, `bro router`, the route table and explain surface, or the brouter package boundary. Client model blocks (claude-code pilot) live in the client-adapters skill. Mechanics live in @broject/brouter; this skill carries the contract and policy only.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "router"
+        ]
+      },
+      {
+        "name": "check",
+        "kind": "local",
+        "path": "skills/check",
+        "present": true,
+        "description": "Use when the repo has a sverka workflow (sverka.config.ts) or the user asks to run checks/scans through bro. Thin wrapper over `bro check` — mechanics live in the CLI; this skill carries policy only.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "check"
+        ]
+      },
+      {
+        "name": "client-adapters",
+        "kind": "local",
+        "path": "skills/client-adapters",
+        "present": true,
+        "description": "Use when a thin client — Claude Code the CLI — must run on the router's agents: the served catalog rendered as the client's own model block (`bro router client <id> --write`, `client-adapters client <id>`), the claude-code pilot, `behavesAs`, or the @broject/client-adapters package boundary. Mechanics live in @broject/client-adapters; this skill carries the contract and policy only.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": []
+      },
+      {
+        "name": "clients",
+        "kind": "local",
+        "path": "skills/clients",
+        "present": true,
+        "description": "Use when checking which agents have bro installed, installing or removing the bro adapter for a client (opencode, kilo, pi, omp), or asking why a manifest client (claude, codex, cursor) does or doesn't see bro. The instruction program chooses the host-native install path and verifies the surface the host can actually run; `bro clients` owns the mechanics.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "clients"
+        ]
+      },
+      {
+        "name": "convoy",
+        "kind": "local",
+        "path": "skills/convoy",
+        "present": true,
+        "description": "Use when the user invokes /convoy or asks to run a beads workflow — a molecule's DAG of steps executed inside the agent. The instruction program sequences scheduler reads, step execution, evidence, and advancement; `bro flow convoy next` is the scheduler as code and `bro flow convoy done` advances it. Requires `bro` (npx -y @broject/bro@0) and bd.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "convoy"
+        ]
+      },
+      {
+        "name": "daemon",
+        "kind": "local",
+        "path": "skills/daemon",
+        "present": true,
+        "description": "Use when the project needs a supervisor that outlives the session — 'run the review loop forever', 'keep the fleet owned', `bro fleet daemon up`. The daemon is the long-lived process owner; `bro review watch` is the bounded observer that watches it; `bro fleet serve` is the UI surface. Thin wrapper over the bro CLI — mechanics live in `packages/cli/src/commands/daemon.ts` and `drive.ts`. Requires `bro` (npx -y @broject/bro@0) and the configured review-host CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "daemon"
+        ]
+      },
+      {
+        "name": "debt",
+        "kind": "local",
+        "path": "skills/debt",
+        "present": true,
+        "description": "Use when the user invokes /debt or asks about review debt on merged PRs. The instruction program covers harvesting, triaging, and working the ledger in the right order; `bro review debt *` owns the mechanics. Requires `bro` (npx -y @broject/bro@0) and gh.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "debt"
+        ]
+      },
+      {
+        "name": "delegate",
+        "kind": "local",
+        "path": "skills/delegate",
+        "present": true,
+        "description": "Use when an agent needs another agent — ask a question synchronously or hand off real work. `bro fleet delegate` is the one contract: --wait is a pooled ACP turn for short asks, --detach a registry spawn for real work. Thin wrapper over the bro CLI — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "delegate"
+        ]
+      },
+      {
+        "name": "docs",
+        "kind": "local",
+        "path": "skills/docs",
+        "present": true,
+        "description": "Use when reading or mutating bro documents directly — tasks (beads) and stores — through the verb-first `bro <verb> <noun|ref>` surface. Also covers the user-level global task store. Thin wrapper — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "docs"
+        ]
+      },
+      {
+        "name": "dogfood",
+        "kind": "local",
+        "path": "skills/dogfood",
+        "present": true,
+        "description": "Use when running bro's scenario-driven e2e self-test — a committed markdown runbook executed by a fresh registry agent in a scratch repo, then judged by a second agent that writes verdict.md. Thin wrapper over the bro CLI: `bro self dogfood run|status|report|scenarios` does the work. Requires `bro` (npx -y @broject/bro@0) and a configured agents.* backend for the runner/analyst spawns.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "dogfood",
+          "benchmark"
+        ]
+      },
+      {
+        "name": "drill",
+        "kind": "local",
+        "path": "skills/drill",
+        "present": true,
+        "description": "Use when the user invokes /drill or /unwind, or when a task needs scoped descent — narrower investigation frames with mandatory result+prevention memos. The instruction program governs when to descend, how narrow each frame must be, and what evidence closes it; bd owns storage and `bro work drill` owns the invariants. Requires `bro` (npx -y @broject/bro@0) and bd.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "drill"
+        ]
+      },
+      {
+        "name": "drive",
+        "kind": "local",
+        "path": "skills/drive",
+        "present": true,
+        "description": "Use when orphaned PRs need an owner — 'drive the review loop', 'watch the PRs and fix them', a post-PR supervisor. Thin wrapper over the bro CLI: `bro review drive` polls act exit gates, spawns fixer agents through the facade, and merges on green. Requires `bro` (npx -y @broject/bro@0), bd, and the configured review-host CLI (for example, `gh` or `glab`).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "drive"
+        ]
+      },
+      {
+        "name": "exec",
+        "kind": "local",
+        "path": "skills/exec",
+        "present": true,
+        "description": "Use when a shell command's result must reach the session that launched it — long builds, test runs, delayed jobs the agent should hear land. Thin wrapper over the bro CLI: `bro exec <cmd>` runs the command under `sh -c` and fires taskFinish connector probes on exit; the herdr connector's report-back prompts the pane for agent kinds without a native task-exit wake.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "exec"
+        ]
+      },
+      {
+        "name": "goal",
+        "kind": "local",
+        "path": "skills/goal",
+        "present": true,
+        "description": "Use when the session needs a persistent completion condition it keeps working toward across turns — `/goal <condition>` sets it, the stop hook reminds (or judge-verdicts) whether it was reached. `bro work goal` is the scriptable, cross-host surface (CI, spawned workers, hosts without a native command). Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "goal"
+        ]
+      },
+      {
+        "name": "groom",
+        "kind": "local",
+        "path": "skills/groom",
+        "present": true,
+        "description": "Use when the user invokes /groom or asks to reset the repo to a clean synced state — checkout the default branch, retire merged worktrees/branches; remote and bead-sweep legs opt-in. Thin wrapper over `bro groom` — mechanics live in the CLI (spec: specs/bro-zml.spec.md).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "groom"
+        ]
+      },
+      {
+        "name": "guard",
+        "kind": "local",
+        "path": "skills/guard",
+        "present": true,
+        "description": "Use when a declarative prompt contribution should fire on a hook event — a nudge conditioned on worktree state, session markers, or a judge verdict. Thin wrapper over the bro CLI: `bro self guard list` inspects what's armed, `bro self guard test` dry-runs a def against live state. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": []
+      },
+      {
+        "name": "herdr-orchestrate",
+        "kind": "local",
+        "path": "skills/herdr-orchestrate",
+        "present": true,
+        "description": "Use when an agent orchestrates worker agents through Herdr — spawn an isolated worktree workspace per task, start any supported agent kind in it, brief it, wait on semantic state, verify the gate, tear down. Provider-agnostic: the mechanics are `herdr` CLI + git worktrees; any supported agent kind is an interchangeable worker. Covers the spawn sequence, blocking waits, label-vs-state semantics, sequential budget, and teardown order. In a bro-managed repo, use `bro agents run --backend herdr` (or the matching `bro agents up` form) so claims, registry, caps, status, and down remain under bro supervision.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": []
+      },
+      {
+        "name": "judge",
+        "kind": "local",
+        "path": "skills/judge",
+        "present": true,
+        "description": "Use when judging calibrated decisions for agent loops — act triage annotation, fallback escalation. Thin wrapper over the bro CLI: `bro self judge decide` smokes the connector; the systemone → llm-judge chain lives in packages/judge. Requires `bro` (npx -y @broject/bro@0); the default systemone backend needs a TypeSafe API key, llm-judge needs its own `judge.llm` config.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "judge"
+        ]
+      },
+      {
+        "name": "learn",
+        "kind": "local",
+        "path": "skills/learn",
+        "present": true,
+        "description": "Use when a lesson should outlive the session — 'remember this for next time', capturing a drill/retro/review finding, or asking whether the store already knows the answer. The instruction program covers capture, probing before re-investigation, and promotion of durable lessons; `bro self learn` is the store and its connector injects matched lessons at lifecycle boundaries. Requires `bro` (npx -y @broject/bro@0) and bd.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "learn"
+        ]
+      },
+      {
+        "name": "loop",
+        "kind": "local",
+        "path": "skills/loop",
+        "present": true,
+        "description": "Use when the user wants the backlog worked autonomously end-to-end — 'run the backlog', 'bro flow loop', a hands-off /goal over open beads. Unlike /next (one scheduling step), `bro flow loop` IS the loop: bro claims each ready bead, spawns the configured agent in a fresh worktree, drives the act gate, closes the bead, repeats. Requires `bro` and `bd`; the agent is a providers.<name> entry (loop.provider/--provider, acp = headless) or a raw loop.agent template.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "loop"
+        ]
+      },
+      {
+        "name": "mcp",
+        "kind": "local",
+        "path": "skills/mcp",
+        "present": true,
+        "description": "Use when an MCP-capable client (Windsurf, Zed, Goose, Gemini CLI, Copilot, Claude Desktop) should read bro orchestration state as tools instead of shelling `bro` and parsing text — `bro fleet mcp` is the stdio server over the read planes. Thin wrapper over the bro CLI — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "mcp"
+        ]
+      },
+      {
+        "name": "mesh",
+        "kind": "local",
+        "path": "skills/mesh",
+        "present": true,
+        "description": "Use when federating work between bro rigs — mesh:// identity, peer bindings over local checkouts or beads-remote dolt replicas, the request → claim → done → accept/reject lifecycle, and `bro mesh inbox|wait`. Thin wrapper over `bro mesh` — mechanics live in the CLI (spec: specs/mesh/spec.md).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "mesh"
+        ]
+      },
+      {
+        "name": "mode",
+        "kind": "local",
+        "path": "skills/mode",
+        "present": true,
+        "description": "Use when the session should change how much bro does for it — `bro mode` shows/sets the per-session behavior mode (observe|plan|code|review|orchestrate). observe is passive (visibility only); the active modes opt into rehydration, gates, nudges, and connector probes. Run `bro mode code` (or plan/review/orchestrate) inside the session to activate; `bro mode off` returns to passive. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "mode"
+        ]
+      },
+      {
+        "name": "msg",
+        "kind": "local",
+        "path": "skills/msg",
+        "present": true,
+        "description": "Use when a message must reach ONE specific agent session — 'tell fixer-7 to ship it', 'ask claude:3f2a… for status'. `bro msg <session|role> <text>` resolves the target against the session ledger and delivers through the session inbox file (Tier-0 wake on that session's next hook, every mode) plus an events record. Roles: orchestrator; agentIds and sids resolve too. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "msg"
+        ]
+      },
+      {
+        "name": "next",
+        "kind": "local",
+        "path": "skills/next",
+        "present": true,
+        "description": "Use when the user says 'work the backlog', 'clean the queue', invokes /next, or sets a /goal over open beads. The instruction program performs one scheduling step deliberately: `bro flow next` claims the top ready bead and emits the work order, then the agent follows the work policy rather than improvising branch, PR, and closeout steps. Requires `bro` (npx -y @broject/bro@0) and bd.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "next"
+        ]
+      },
+      {
+        "name": "notify",
+        "kind": "local",
+        "path": "skills/notify",
+        "present": true,
+        "description": "Use when a background worker, watcher, or fixer must reach live sessions mid-turn — 'notify me when done', mailbox events, child→parent signaling. Thin wrapper over the bro CLI: `bro comms notify <text>` drops an atomic event; the notify connector's postTool probe delivers unseen drops into session context. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "notify"
+        ]
+      },
+      {
+        "name": "otel",
+        "kind": "local",
+        "path": "skills/otel",
+        "present": true,
+        "description": "Use when enabling, inspecting, or debugging bro's hook-first telemetry — 'which hooks fire in this repo', 'send hook events to an OTLP collector', per-hook payload allowlists, sampling, or reading the file sink. Thin wrapper over the bro CLI: `bro otel status|test|on|off` — mechanics live in @broject/otel emitHook on the `bro hooks` dispatch path (spec specs/bro-xgejl.md). Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "otel"
+        ]
+      },
+      {
+        "name": "provider",
+        "kind": "local",
+        "path": "skills/provider",
+        "present": true,
+        "description": "Use when Claude Code should run ON bro — `bro provider serve` is the host-level Messages-API listener (ANTHROPIC_BASE_URL target), `bro provider ensure` self-starts it, and `bro provider url|token|env` are the one-time wiring helpers. Thin wrapper over the bro CLI — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "provider"
+        ]
+      },
+      {
+        "name": "providers",
+        "kind": "local",
+        "path": "skills/providers",
+        "present": true,
+        "description": "Use when configuring or debugging bro's provider registry — `providers` in bro.config.json, provider kinds (api/acp/cli), model wire selection, `judge.provider` / `agents.<backend>.provider` references, or `bro doctor` provider rows. Mechanics live in the CLI + @broject/providers; this skill carries the contract and policy only.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "providers"
+        ]
+      },
+      {
+        "name": "pulse",
+        "kind": "local",
+        "path": "skills/pulse",
+        "present": true,
+        "description": "Use when a session needs its own watchdog cadence — 'arm the pulse', 'wake me every N', keeping an eye on long-running fleet/loop/convoy work without blind infinite waits. Thin wrapper over the bro CLI: `bro pulse <S>` is the session-owned metronome — every S seconds it ticks and drops the beat into the mailbox, which is what actually reaches the session mid-turn. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "pulse"
+        ]
+      },
+      {
+        "name": "query",
+        "kind": "local",
+        "path": "skills/query",
+        "present": true,
+        "description": "Use when writing or running a `kind = \"query\"` plan — cross-provider GraphQL fan-out over bro connectors (github/gitlab/atlassian), one merged JSON answer. Thin wrapper over `bro plan query` — mechanics live in the CLI (spec: specs/bro-14h8.1.md).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "query"
+        ]
+      },
+      {
+        "name": "resume",
+        "kind": "local",
+        "path": "skills/resume",
+        "present": true,
+        "description": "Use after a host/session restart to recover the rig — dead watches, a recorded-but-dead daemon, loop residue, lost agents, dirty worktrees. `bro fleet resume` is the post-reboot runbook as one pass. Thin wrapper over the bro CLI — mechanics live in the CLI. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "resume"
+        ]
+      },
+      {
+        "name": "retro",
+        "kind": "local",
+        "path": "skills/retro",
+        "present": true,
+        "description": "Use at session end — before the final answer or when the retro-on-stop guard fires. A short self-review checklist: uncommitted work, hand-rolled scripts that could become bro commands or beads, token/call economy, lesson capture, review-debt sweep, state assertions. Requires `bro` (npx -y @broject/bro@0) and bd.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": []
+      },
+      {
+        "name": "rig",
+        "kind": "local",
+        "path": "skills/rig",
+        "present": true,
+        "description": "Use when the rig's own bro install must stay current — 'keep the checkout fresh', a staleness check, the fetch→ff-pull→rebuild poll. Thin wrapper over the bro CLI: `bro fleet rig sync` is the pass, `bro fleet rig install` arms the freshness cadence. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "rig"
+        ]
+      },
+      {
+        "name": "sdd",
+        "kind": "local",
+        "path": "skills/sdd",
+        "present": true,
+        "description": "Use when the repo enables spec-driven development (`sdd` section in bro.config.json) or asks why bro nudges about missing specs. Thin wrapper over `bro spec` — mechanics live in the CLI; this skill carries policy only.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "spec"
+        ]
+      },
+      {
+        "name": "serve",
+        "kind": "local",
+        "path": "skills/serve",
+        "present": true,
+        "description": "Use when a thin client (TUI, webui, IDE) needs the bro facade over HTTP — `bro fleet serve` hosts the agents/fleet/snapshot planes as JSON on 127.0.0.1. Thin wrapper over the bro CLI — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "serve"
+        ]
+      },
+      {
+        "name": "ship",
+        "kind": "local",
+        "path": "skills/ship",
+        "present": true,
+        "description": "Use when the user invokes /bro:ship (Claude Code owns the bare /ship — never hijack it) or asks to ship a PR with proof that it works on the default branch. The instruction program composes the act-gated merge, post-merge evidence, proof-bundle inspection, and pipeline resume instead of treating merge as the end of work. Requires `bro` (npx -y @broject/bro@0) and gh.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "ship"
+        ]
+      },
+      {
+        "name": "skills",
+        "kind": "local",
+        "path": "skills/skills",
+        "present": true,
+        "description": "Use when the repo declares agent-skill dependencies (`skills.install` in bro.config.json) or asks how vendored skills land in .agents/skills/. The instruction program covers when to install or sync skills and how to verify the result; `bro skills` owns the mechanics.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "skills"
+        ]
+      },
+      {
+        "name": "stack",
+        "kind": "local",
+        "path": "skills/stack",
+        "present": true,
+        "description": "Use when work should land as a stacked bead→worktree→PR chain (gh-stack analogue) — `bro flow stack push` a bead onto a named stack, `bro flow stack list` the chain, `bro flow stack publish` registers the PRs as the host's stack, `bro flow stack sync` after a member merges, `bro flow stack merge` to land it, `bro flow loop --stack` to drive it. Thin wrapper over the bro CLI — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "stack"
+        ]
+      },
+      {
+        "name": "status",
+        "kind": "local",
+        "path": "skills/status",
+        "present": true,
+        "description": "Use when a thin client (pi extension, TUI, dashboard) needs bro's live project board in one read — active beads, fleet workers, drill frame, PR gate. `bro fleet status --json` is the contract; `--deep` adds the act gate (network). Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "status"
+        ]
+      },
+      {
+        "name": "sweep",
+        "kind": "local",
+        "path": "skills/sweep",
+        "present": true,
+        "description": "Use when the user invokes /sweep or asks to close stale open beads, prune/dispose of closed beads, archive bead history, or run the harvest pipeline. Thin wrapper over `bro sweep` — mechanics live in the CLI (spec: specs/bro-pj2g.1.md).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "sweep"
+        ]
+      },
+      {
+        "name": "sync",
+        "kind": "local",
+        "path": "skills/sync",
+        "present": true,
+        "description": "Use when the user invokes /sync or asks to publish/restore bro artifacts (review-debt ledger, evidence packs) across machines or agents. Thin wrapper over `bro work sync` — mechanics live in the CLI.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "sync"
+        ]
+      },
+      {
+        "name": "trace",
+        "kind": "local",
+        "path": "skills/trace",
+        "present": true,
+        "description": "Use when an operator wants the session trace journals in an OTel backend — 'send traces to Langfuse/Phoenix', cost attribution per bead/molecule, or debugging a missing OTLP export. Thin wrapper over the bro CLI: `bro trace export` pushes unexported journal lines as OTLP/HTTP-JSON spans. Requires `bro` (npx -y @broject/bro@0).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "trace"
+        ]
+      },
+      {
+        "name": "update",
+        "kind": "local",
+        "path": "skills/update",
+        "present": true,
+        "description": "Use when the user invokes /update or asks to update bro itself — the source checkout's fresh build becomes the pinned global install, then every installed/stale host client refreshes its bro plugin/adapter. Thin wrapper over `bro update` (spec: specs/bro-update.spec.md).",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "update"
+        ]
+      },
+      {
+        "name": "watch",
+        "kind": "local",
+        "path": "skills/watch",
+        "present": true,
+        "description": "Use when supervising parallel convoys/agents — 'watch the fleet', 'what needs attention', a monitor loop over mols/PRs, or a read-only watchdog tick over a lane ('watch the lane', rate walls, resets). Thin wrapper over the bro CLI: `bro review watch` is the deterministic heartbeat — one snapshot of molecules, PR exit gates, and the fleet. Requires `bro` (npx -y @broject/bro@0) and bd.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "watch"
+        ]
+      },
+      {
+        "name": "watchdog",
+        "kind": "local",
+        "path": "skills/watchdog",
+        "present": true,
+        "description": "Run the infinite read-only watchdog loop over the bro pipeline — one background tick subagent at a time, chained after each WAKE|TIMEOUT verdict; tick-0 baselines come from `bro watchdog`, never from memory.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "watchdog"
+        ]
+      },
+      {
+        "name": "work",
+        "kind": "local",
+        "path": "skills/work",
+        "present": true,
+        "description": "Use when starting work in a shared repo, when parallel agent sessions fight over one checkout, or to clean up git worktrees. The instruction program sequences isolation, ownership checks, and safe cleanup; `bro work` owns the mechanics.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "work"
+        ]
+      },
+      {
+        "name": "wtf",
+        "kind": "local",
+        "path": "skills/wtf",
+        "present": true,
+        "description": "Use when the user invokes /wtf or vents sharp frustration at the agent's own work. The instruction program turns the complaint into self-correction: capture it verbatim with `bro wtf`, record the retro plan, and fan prevention actions out to beads. Requires `bro` (npx -y @broject/bro@0) and bd.",
+        "source": null,
+        "sourceType": null,
+        "computedHash": null,
+        "commandRefs": [
+          "retrospect"
+        ]
+      },
+      {
+        "name": "configuring-codescene-mcp",
+        "kind": "locked-external",
+        "path": "skills/configuring-codescene-mcp/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "6c89bb232adcaa600cd9a9b7550e7cd007a1c6d45fa020c035aad8a0114b1802",
+        "commandRefs": []
+      },
+      {
+        "name": "explaining-code-health",
+        "kind": "locked-external",
+        "path": "skills/explaining-code-health/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "5ee8a744ccb591b3a2d198cae206462c12385cd8a38f4e445796e34a76ab61ce",
+        "commandRefs": []
+      },
+      {
+        "name": "guiding-refactoring-with-code-health",
+        "kind": "locked-external",
+        "path": "skills/guiding-refactoring-with-code-health/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "22d342392a555cfa0acbce6798771f803f81a78767e8ac41edb5c2667d52dac9",
+        "commandRefs": []
+      },
+      {
+        "name": "installing-and-activating-codescene-mcp",
+        "kind": "locked-external",
+        "path": "skills/installing-and-activating-codescene-mcp/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "e20f7d27098b7db3ea4a488ecfa461db2e29b87d5ea66ec3afb069db2f2507bb",
+        "commandRefs": []
+      },
+      {
+        "name": "making-the-business-case-for-code-health",
+        "kind": "locked-external",
+        "path": "skills/making-the-business-case-for-code-health/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "efaac27bbed91a4af28a2e66e8ef8709ef64c26a64ddc80a0815d68b4a816f14",
+        "commandRefs": []
+      },
+      {
+        "name": "prioritizing-technical-debt",
+        "kind": "locked-external",
+        "path": "skills/prioritizing-technical-debt/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "b7d02eb357f6b54dd094afbeb4605c2e4080e47c482f55ff82a62b934c39fabc",
+        "commandRefs": []
+      },
+      {
+        "name": "risk-based-testing-with-code-health",
+        "kind": "locked-external",
+        "path": "skills/risk-based-testing-with-code-health/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "c2c6af07e80b79bcd6309e063f357e8ff87ce6acc1ab9bfb9e25df26d2d828ab",
+        "commandRefs": []
+      },
+      {
+        "name": "routing-work-with-code-ownership",
+        "kind": "locked-external",
+        "path": "skills/routing-work-with-code-ownership/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "1b0f6afdc57d91fb1dfb3fcee145cbb0bf569f315f050066a85348dccc132c0a",
+        "commandRefs": []
+      },
+      {
+        "name": "safeguarding-ai-generated-code",
+        "kind": "locked-external",
+        "path": "skills/safeguarding-ai-generated-code/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "codescene-oss/codescene-mcp-server",
+        "sourceType": "github",
+        "computedHash": "a55e8c02cdee0f3790dc5ec1956cb3b4f4d851177734b57aa253e56ad7e7d6b7",
+        "commandRefs": []
+      },
+      {
+        "name": "typesafe-ai",
+        "kind": "locked-external",
+        "path": "skills/typesafe-ai/SKILL.md",
+        "present": null,
+        "description": null,
+        "source": "typesafe-ai/skills",
+        "sourceType": "github",
+        "computedHash": "15e077333436b1e63e526c7c7559202816f4848dabefd3aa3d4c91988fd181b5",
+        "commandRefs": []
+      }
+    ],
+    "missingCommandSkillRefs": []
+  },
+  "agentCommands": {
+    "manifests": [
+      {
+        "host": "agent-plugins",
+        "plugin": "bro",
+        "path": "plugin.json",
+        "role": "root-agent-plugin",
+        "skills": [],
+        "hooks": [],
+        "extensions": [],
+        "marketplacePlugins": [],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "claude",
+        "plugin": "bro",
+        "path": ".claude-plugin/plugin.json",
+        "role": "host-plugin",
+        "skills": [],
+        "hooks": [
+          "./plugins/claude/bro/hooks/hooks.json"
+        ],
+        "extensions": [],
+        "marketplacePlugins": [],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "claude",
+        "plugin": "bro",
+        "path": ".claude-plugin/marketplace.json",
+        "role": "marketplace",
+        "skills": [],
+        "hooks": [],
+        "extensions": [],
+        "marketplacePlugins": [
+          "bro (./)"
+        ],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "codex",
+        "plugin": "bro",
+        "path": ".codex-plugin/plugin.json",
+        "role": "host-plugin",
+        "skills": [
+          "./skills/"
+        ],
+        "hooks": [
+          "./plugins/codex/bro/hooks/hooks.json"
+        ],
+        "extensions": [],
+        "marketplacePlugins": [],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "codex",
+        "plugin": "bro",
+        "path": ".agents/plugins/marketplace.json",
+        "role": "marketplace",
+        "skills": [],
+        "hooks": [],
+        "extensions": [],
+        "marketplacePlugins": [
+          "bro (.)"
+        ],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "cursor",
+        "plugin": "bro",
+        "path": ".cursor-plugin/marketplace.json",
+        "role": "marketplace",
+        "skills": [],
+        "hooks": [],
+        "extensions": [],
+        "marketplacePlugins": [
+          "bro (plugins/cursor/bro)"
+        ],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "cursor",
+        "plugin": "bro",
+        "path": "plugins/cursor/bro/.cursor-plugin/plugin.json",
+        "role": "host-plugin",
+        "skills": [
+          "./skills/"
+        ],
+        "hooks": [
+          "./hooks/hooks.json"
+        ],
+        "extensions": [],
+        "marketplacePlugins": [],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "devin",
+        "plugin": "bro",
+        "path": "plugins/devin/bro/plugin.json",
+        "role": "host-plugin",
+        "skills": [],
+        "hooks": [],
+        "extensions": [],
+        "marketplacePlugins": [],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "omp",
+        "plugin": "bro",
+        "path": ".omp-plugin/marketplace.json",
+        "role": "marketplace",
+        "skills": [],
+        "hooks": [],
+        "extensions": [],
+        "marketplacePlugins": [
+          "bro (./plugins/omp/bro)"
+        ],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      },
+      {
+        "host": "omp",
+        "plugin": "bro",
+        "path": "plugins/omp/bro/package.json",
+        "role": "host-package",
+        "skills": [],
+        "hooks": [],
+        "extensions": [
+          "./bro.ts"
+        ],
+        "marketplacePlugins": [],
+        "declaredCommandCount": 0,
+        "declaredAgentCount": 0
+      }
+    ],
+    "entries": [
+      {
+        "host": "claude",
+        "plugin": "bro",
+        "invocation": "/bro:ship",
+        "name": "bro:ship",
+        "path": "commands/ship.md",
+        "manifest": null,
+        "section": "command-file",
+        "source": "conventional-file",
+        "sourceSkill": "skills/ship/SKILL.md",
+        "description": "bro ship — take a PR to proven (act-gated merge, then required checks green on the landed commit)"
+      },
+      {
+        "host": "claude",
+        "plugin": "bro",
+        "invocation": "/bro",
+        "name": "bro",
+        "path": "commands/bro.md",
+        "manifest": null,
+        "section": "command-file",
+        "source": "conventional-file",
+        "sourceSkill": "skills/bro/SKILL.md",
+        "description": "bro dispatcher — orient on the board, then hand off to the named bro family and its skill"
+      },
+      {
+        "host": "claude",
+        "plugin": "bro",
+        "invocation": "/models",
+        "name": "models",
+        "path": "commands/models.md",
+        "manifest": null,
+        "section": "command-file",
+        "source": "conventional-file",
+        "sourceSkill": null,
+        "description": "List every bro provider's models as <provider>/<model>"
+      },
+      {
+        "host": "opencode",
+        "plugin": "bro",
+        "invocation": "/bro",
+        "name": "bro",
+        "path": ".opencode/command/bro.md",
+        "manifest": null,
+        "section": "command-file",
+        "source": "conventional-file",
+        "sourceSkill": "skills/bro/SKILL.md",
+        "description": "bro dispatcher — read the canonical skill, then run bro"
+      }
+    ]
+  },
+  "hooks": [
+    {
+      "host": "claude",
+      "plugin": "bro",
+      "path": "plugins/claude/bro/hooks/hooks.json",
+      "event": "PostToolUseFailure",
+      "matcher": "Bash",
+      "command": "if _f=$(mktemp 2>/dev/null) && [ -n \"$_f\" ]; then if cat > \"$_f\"; then (\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" post-tool < \"$_f\" >/dev/null 2>&1; rm -f \"$_f\") & else rm -f \"$_f\"; fi; else \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" post-tool >/dev/null 2>&1 || true; fi",
+      "activates": "post-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "claude",
+      "plugin": "bro",
+      "path": "plugins/claude/bro/hooks/hooks.json",
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "command": "if _f=$(mktemp 2>/dev/null) && [ -n \"$_f\" ]; then if cat > \"$_f\"; then (\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" post-tool < \"$_f\" >/dev/null 2>&1; rm -f \"$_f\") & else rm -f \"$_f\"; fi; else \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" post-tool >/dev/null 2>&1 || true; fi",
+      "activates": "post-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "claude",
+      "plugin": "bro",
+      "path": "plugins/claude/bro/hooks/hooks.json",
+      "event": "PreCompact",
+      "matcher": null,
+      "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" pre-compact || true",
+      "activates": "pre-compact",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "claude",
+      "plugin": "bro",
+      "path": "plugins/claude/bro/hooks/hooks.json",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" pre-tool || true",
+      "activates": "pre-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "claude",
+      "plugin": "bro",
+      "path": "plugins/claude/bro/hooks/hooks.json",
+      "event": "SessionStart",
+      "matcher": null,
+      "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" session-start || true",
+      "activates": "session-start",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "claude",
+      "plugin": "bro",
+      "path": "plugins/claude/bro/hooks/hooks.json",
+      "event": "Stop",
+      "matcher": null,
+      "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" stop || true",
+      "activates": "stop",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "claude",
+      "plugin": "bro",
+      "path": "plugins/claude/bro/hooks/hooks.json",
+      "event": "UserPromptSubmit",
+      "matcher": null,
+      "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" prompt-submit || true",
+      "activates": "prompt-submit",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "PermissionRequest",
+      "matcher": "Bash",
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" permission || true",
+      "activates": "permission",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "PostCompact",
+      "matcher": null,
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" post-compaction || true",
+      "activates": "post-compaction",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" post-tool || true",
+      "activates": "post-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "PreCompact",
+      "matcher": null,
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" pre-compact || true",
+      "activates": "pre-compact",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" pre-tool || true",
+      "activates": "pre-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "SessionStart",
+      "matcher": "startup|resume|clear|compact",
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" session-start || true",
+      "activates": "session-start",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "Stop",
+      "matcher": null,
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" stop || true",
+      "activates": "stop",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "codex",
+      "plugin": "bro",
+      "path": "plugins/codex/bro/hooks/hooks.json",
+      "event": "UserPromptSubmit",
+      "matcher": null,
+      "command": "\"${PLUGIN_ROOT}/hooks/run.sh\" prompt-submit || true",
+      "activates": "prompt-submit",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "cursor",
+      "plugin": "bro",
+      "path": "plugins/cursor/bro/hooks/hooks.json",
+      "event": "beforeShellExecution",
+      "matcher": "^\\s*(bro|bd)(\\s|$)|^\\s*npx\\s+(-y\\s+)?@broject/bro(@[\\w.:-]+)?(\\s|$)",
+      "command": "\"${CURSOR_PLUGIN_ROOT}/hooks/run.sh\" permission || printf '%s\\n' '{\"permission\":\"ask\"}'",
+      "activates": "permission",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "cursor",
+      "plugin": "bro",
+      "path": "plugins/cursor/bro/hooks/hooks.json",
+      "event": "beforeSubmitPrompt",
+      "matcher": null,
+      "command": "\"${CURSOR_PLUGIN_ROOT}/hooks/run.sh\" prompt-submit || true",
+      "activates": "prompt-submit",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "cursor",
+      "plugin": "bro",
+      "path": "plugins/cursor/bro/hooks/hooks.json",
+      "event": "postToolUseFailure",
+      "matcher": "^Shell$",
+      "command": "\"${CURSOR_PLUGIN_ROOT}/hooks/run.sh\" post-tool || true",
+      "activates": "post-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "cursor",
+      "plugin": "bro",
+      "path": "plugins/cursor/bro/hooks/hooks.json",
+      "event": "postToolUse",
+      "matcher": "^Shell$",
+      "command": "\"${CURSOR_PLUGIN_ROOT}/hooks/run.sh\" post-tool || true",
+      "activates": "post-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "cursor",
+      "plugin": "bro",
+      "path": "plugins/cursor/bro/hooks/hooks.json",
+      "event": "preCompact",
+      "matcher": null,
+      "command": "\"${CURSOR_PLUGIN_ROOT}/hooks/run.sh\" pre-compact || true",
+      "activates": "pre-compact",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "cursor",
+      "plugin": "bro",
+      "path": "plugins/cursor/bro/hooks/hooks.json",
+      "event": "sessionStart",
+      "matcher": null,
+      "command": "\"${CURSOR_PLUGIN_ROOT}/hooks/run.sh\" session-start || true",
+      "activates": "session-start",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "cursor",
+      "plugin": "bro",
+      "path": "plugins/cursor/bro/hooks/hooks.json",
+      "event": "stop",
+      "matcher": null,
+      "command": "\"${CURSOR_PLUGIN_ROOT}/hooks/run.sh\" stop || true",
+      "activates": "stop",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "hooks.json",
+      "event": "PermissionRequest",
+      "matcher": "^exec$",
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" permission || true",
+      "activates": "permission",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "plugins/devin/bro/hooks.json",
+      "event": "PermissionRequest",
+      "matcher": "^exec$",
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" permission || true",
+      "activates": "permission",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "hooks.json",
+      "event": "PostCompaction",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" post-compaction || true",
+      "activates": "post-compaction",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "plugins/devin/bro/hooks.json",
+      "event": "PostCompaction",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" post-compaction || true",
+      "activates": "post-compaction",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "hooks.json",
+      "event": "PostToolUse",
+      "matcher": "^exec$",
+      "command": "if _f=$(mktemp 2>/dev/null) && [ -n \"$_f\" ]; then if cat > \"$_f\"; then (\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" post-tool < \"$_f\"; rm -f \"$_f\") </dev/null >/dev/null 2>&1 & else rm -f \"$_f\"; fi; fi; exit 0",
+      "activates": "post-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "plugins/devin/bro/hooks.json",
+      "event": "PostToolUse",
+      "matcher": "^exec$",
+      "command": "if _f=$(mktemp 2>/dev/null) && [ -n \"$_f\" ]; then if cat > \"$_f\"; then (\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" post-tool < \"$_f\"; rm -f \"$_f\") </dev/null >/dev/null 2>&1 & else rm -f \"$_f\"; fi; fi; exit 0",
+      "activates": "post-tool",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "hooks.json",
+      "event": "SessionStart",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" session-start || true",
+      "activates": "session-start",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "plugins/devin/bro/hooks.json",
+      "event": "SessionStart",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" session-start || true",
+      "activates": "session-start",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "hooks.json",
+      "event": "Stop",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" stop || true",
+      "activates": "stop",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "plugins/devin/bro/hooks.json",
+      "event": "Stop",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" stop || true",
+      "activates": "stop",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "hooks.json",
+      "event": "UserPromptSubmit",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" prompt-submit || true",
+      "activates": "prompt-submit",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "devin",
+      "plugin": "bro",
+      "path": "plugins/devin/bro/hooks.json",
+      "event": "UserPromptSubmit",
+      "matcher": null,
+      "command": "\"${DEVIN_PLUGIN_ROOT}/hooks/run.sh\" prompt-submit || true",
+      "activates": "prompt-submit",
+      "activation": "launcher-command",
+      "source": "hooks-json"
+    },
+    {
+      "host": "omp",
+      "plugin": "bro",
+      "path": "plugins/omp/bro/hooks/pre/permission.ts",
+      "event": "pre/permission",
+      "matcher": null,
+      "command": null,
+      "activates": "pre/permission",
+      "activation": "host-module",
+      "source": "host-module-convention"
+    }
+  ]
+}

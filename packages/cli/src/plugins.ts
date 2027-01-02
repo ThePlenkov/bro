@@ -951,6 +951,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'wtf',
     group: 'self',
     aliasOf: 'retrospect capture',
+    facade: true,
     summary: 'Alias for `retrospect capture` — vent, verbatim',
     // bare `bro wtf` has nothing to capture — report open wtfs instead
     run: argv => runRetrospectCommand(argv.length === 0 ? ['status'] : ['capture', ...argv]),
@@ -1081,6 +1082,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'telemetry',
     group: 'fleet',
     aliasOf: 'hooks perf',
+    facade: true,
     summary: 'Hook + command latency report — perf journal rollup [--session <id>] [--json]',
     run: argv => {
       // a help request never runs the report: the plane reads the perf
@@ -1620,6 +1622,7 @@ const PLUGIN_FIELD_CHECKS = [
   check('contract', 'must be a CliContract (flags/exits/subs maps)', isCliContract),
   check('group', 'must be a string', isString),
   check('aliasOf', 'must be a string', isString),
+  check('facade', 'must be true when present', v => v === true),
   check('hidden', 'must be a boolean', isBoolean),
   check('external', 'must be a boolean', isBoolean),
 ] as const satisfies ReadonlyArray<readonly [keyof BroPlugin, (v: unknown) => string | undefined]>;
