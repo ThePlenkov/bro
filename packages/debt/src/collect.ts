@@ -1,18 +1,20 @@
 /**
  * Collect unresolved review threads from a merged PR into DebtRecords.
- * The pure classification/conversion pipeline lives in @broject/debt-core;
+ * The pure classification/conversion pipeline lives in ./core/review.ts;
  * this module is the bro adapter that loads bro's author-policy config and
  * reads thread evidence through the review-host facade.
  */
 import type { ReviewFacade, ReviewThread } from '@broject/core';
-import { collectThreads as collectThreadsCore, type CollectPrResult } from '@broject/debt-core';
+import type { AuthorPolicy } from './core/model.ts';
+import { collectThreads as collectThreadsCore, type CollectPrResult } from './core/review.ts';
 import { loadAuthorPolicy } from './store.ts';
 
-export { classifyThread } from '@broject/debt-core';
-export type { CollectPrResult } from '@broject/debt-core';
+export { classifyThread } from './core/review.ts';
+export type { CollectPrResult } from './core/review.ts';
 
 /** Bro-facing twin of the pure core pipeline — same evidence and result,
- *  with `AuthorPolicy` loaded from the effective bro config in `cwd`. */
+ *  with `AuthorPolicy` either supplied explicitly or loaded from the
+ *  effective bro config in `cwd`. */
 export function collectThreads(opts: {
   meta: { title: string; url: string; mergedAt: string; mergeSha: string };
   threads: ReviewThread[];
@@ -20,6 +22,7 @@ export function collectThreads(opts: {
   runId: string;
   threadAuthor?: string | null;
   cwd?: string;
+  config?: AuthorPolicy;
   harvestedAt?: string;
 }): CollectPrResult {
   return collectThreadsCore({
@@ -27,7 +30,7 @@ export function collectThreads(opts: {
     threads: opts.threads,
     pr: opts.pr,
     runId: opts.runId,
-    config: loadAuthorPolicy(opts.cwd),
+    config: opts.config ?? loadAuthorPolicy(opts.cwd),
     threadAuthor: opts.threadAuthor ?? null,
     harvestedAt: opts.harvestedAt,
   });

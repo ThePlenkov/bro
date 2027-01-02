@@ -1,6 +1,6 @@
 /**
  * Compatibility surface for the debt model — the canonical definitions
- * live in @broject/debt-core so non-bro tooling can consume them without
+ * live in ./core/model.ts so non-bro tooling can consume them without
  * bro's config, store, or beads machinery.
  */
 export type {
@@ -11,4 +11,4 @@ export type {
   DebtStatus,
   DebtSummary,
   LedgerOverlay,
-} from '@broject/debt-core';
+} from './core/model.ts';
